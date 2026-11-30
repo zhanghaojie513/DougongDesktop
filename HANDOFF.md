@@ -4,7 +4,7 @@
 > 目标：读完之后能立刻构建、跑检查、知道现在停在哪、下一步做什么。
 >
 > 写于 2026-11-05，2026-11-06 修订（Mac 实测结论 + Arc 0.4.0 + 组件重扫）。
-> **当前状态：147 条检查全绿（架构守卫 92 + 无头 UI 55），构建 0 警告 0 错误。**
+> **当前状态：158 条检查全绿（架构守卫 93 + 无头 UI 65），构建 0 警告 0 错误。**
 
 ---
 
@@ -52,7 +52,7 @@ scripts/rebuild.sh DougongDesktop.slnx Release
 scripts/all-checks.sh
 ```
 
-**期望**：`ALL CHECKS PASS`，架构守卫 92 条 + 无头 UI 55 条（两者正向/反证都对齐）。
+**期望**：`ALL CHECKS PASS`，架构守卫 93 条 + 无头 UI 65 条（两者正向/反证都对齐）。
 
 `all-checks.sh` 做两件事——正向跑一遍，再用 `--break=<slug>` 逐条破坏，
 确认**每条检查真的会红**。反证不生效会被判 FAIL（"检查抓不到真违规"）。
@@ -76,6 +76,10 @@ DOUGONG_UI_SELFTEST=1 src/DougongDesktop.App/bin/Release/net11.0/DougongDesktop.
 | `DOUGONG_UI_SELFTEST=1` | 灌入 13 条样本消息（含审批、流式、超长工具输出） |
 | `DOUGONG_UI_APPROVAL=1` | 走真实 `ShowApproval` 路径，验证输入区待决锁 |
 | `DOUGONG_UI_QUESTION=1` | 走真实 `ShowUserQuestion` 路径，验证附着式多题提问卡片与草稿（P8d D2） |
+| `DOUGONG_UI_GOAL=1` | 在输入区顶部注入示例会话目标，验证目标上下文条带（P8d D6） |
+| `DOUGONG_UI_JOBS=1` | 注入示例后台任务与流式输出，验证可展开后台任务托盘（P8d D5） |
+| `DOUGONG_UI_SKILL=1` | 注入示例 Skill 斜杠命令与 Skill 调用卡片（P8d D7） |
+| `DOUGONG_UI_DELIVERABLE=1` | 注入示例回合交付物与行级 diff（P8d D3） |
 | `DOUGONG_UI_STRESS=N` | 灌 N 条，验证虚拟化（1000 条只建少量容器） |
 | `DOUGONG_UI_NAV=1` | 驱动目录导航：根 → `src/` → 回退，验证累加与复位 |
 | `DOUGONG_UI_RUNNING=1\|2` | `1` 只看运行状态行；`2` 走完整流程（起→停→标已停止） |
@@ -224,7 +228,7 @@ Mac 上直接 `./scripts/rebuild.sh` 就是 `permission denied`。
 
 ## 五、当前进度
 
-### 总览（147 条检查全绿）
+### 总览（158 条检查全绿）
 
 | 阶段 | 状态 |
 |---|---|
@@ -233,11 +237,11 @@ Mac 上直接 `./scripts/rebuild.sh` 就是 `permission denied`。
 | P8b 会话与输入 | ✅ 5/6（引用来源无数据） |
 | **P8g 中区会话域** | 🟡 **15 ✅ / 1 🟡 / 1 ⬜ / 6 ➖** |
 | P8c 设置域 | ✅ 6 ✅ / 1 ⏳ / 1 ➖ |
-| P8d 会话增强 | 🟡 3 ✅ / 4 ⬜ |
-| P8e 插件体系 | 🟡 4 ✅ / 1 🟡 / 3 ⬜ |
+| P8d 会话增强 | ✅ 7/7（100%） |
+| P8e 插件体系 | 🟡 5 ✅ / 1 🟡 / 2 ⬜ |
 | P8f 终端与浏览器 | 🟡 4 ✅ / 1 ⬜ |
 
-**总体完成度 83%**（48✅ / 2🟡 / 9⬜，不含 ⏳ 与 ➖）。
+**总体完成度 92%**（53✅ / 2🟡 / 4⬜，不含 ⏳ 与 ➖）。
 
 详见 `docs/dsh-parity-progress.md`（状态清单）与
 `docs/dsh-parity-spec.md`（规格，含 §7.5 中区会话域全部出处行号）。
@@ -430,5 +434,5 @@ b142d43 feat(p8g): 中区会话域纳入 1:1 复刻范围（9 项）+ 跨平台�
 f96dab2 feat(p8b): 附件栏——Arc 自带完整链路，删掉多余的抽象
 ```
 
-**当前状态**：147 条检查全绿，构建 0 警告 0 错误，
+**当前状态**：158 条检查全绿，构建 0 警告 0 错误，
 Arc `1.3.2-preview.6`，Avalonia `12.2.0`，SDK `0.2.0-alpha.1`。

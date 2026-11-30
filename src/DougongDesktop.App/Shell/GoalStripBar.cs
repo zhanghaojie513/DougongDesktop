@@ -1,0 +1,202 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using DougongDesktop.Ipc;
+using DougongDesktop.Ui.Core;
+using TKCode.Arc;
+using ArcButton = TKCode.Arc.Button;
+
+namespace DougongDesktop.App.Shell;
+
+/// <summary>
+/// 输入区顶部的会话目标条带（P8d D6：composer 上下文条带）。
+/// </summary>
+/// <remarks>
+/// <b>无目标时不占位</b>（<c>IsVisible = false</c>），避免在普通短对话里凭空多出一条横杠；
+/// 当模型调用 <c>create_goal</c> / <c>update_goal</c> 或用户设置会话目标后紧贴输入区上沿浮现，
+/// 展示目标摘要、阶段徽章、轮次预算与快捷操作（暂停 / 继续 / 完成 / 清除）。
+/// </remarks>
+public sealed class GoalStripBar : UserControl
+{
+    private readonly Border _phaseBadge;
+    private readonly TextBlock _phaseText;
+    private readonly TextBlock _objectiveText;
+    private readonly TextBlock _roundText;
+    private readonly TextBlock _blockedText;
+    private readonly ArcButton _pauseButton;
+    private readonly ArcButton _resumeButton;
+    private readonly ArcButton _completeButton;
+    private readonly ArcButton _clearButton;
+
+    /// <summary>用户点击条带上的快捷动作按钮。</summary>
+    public event Action<GoalCommandAction>? ActionRequested;
+
+    /// <summary>当前展示的目标快照；无目标时为 null。</summary>
+    public SessionGoalSnapshot? CurrentGoal { get; private set; }
+
+    /// <summary>最近一次投影结果（供无头检查断言状态）。</summary>
+    public GoalStripView CurrentView { get; private set; } = GoalStripProjection.Hidden;
+
+    public ArcButton PauseButton => _pauseButton;
+    public ArcButton ResumeButton => _resumeButton;
+    public ArcButton CompleteButton => _completeButton;
+    public ArcButton ClearButton => _clearButton;
+
+    public GoalStripBar()
+    {
+        IsVisible = false;
+
+        _phaseText = new TextBlock
+        {
+            FontSize = 11,
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        _phaseBadge = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _phaseText,
+        };
+
+        _objectiveText = new TextBlock
+        {
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+
+        _roundText = new TextBlock
+        {
+            FontSize = 11,
+            FontFamily = DshTheme.MonoFont,
+            Opacity = 0.7,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        _blockedText = new TextBlock
+        {
+            FontSize = 11,
+            IsVisible = false,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = DshTheme.Brush(DshTheme.Warning),
+            Margin = new Thickness(20, 2, 0, 0),
+        };
+
+        _pauseButton = MakeActionButton("暂停", GoalCommandAction.Pause);
+        _resumeButton = MakeActionButton("继续", GoalCommandAction.Resume);
+        _completeButton = MakeActionButton("完成", GoalCommandAction.Complete);
+        _clearButton = MakeActionButton("清除", GoalCommandAction.Clear);
+
+        var leftInfo = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
+            ColumnSpacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var icon = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Target,
+            Size = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(icon, 0);
+        leftInfo.Children.Add(icon);
+
+        Grid.SetColumn(_phaseBadge, 1);
+        leftInfo.Children.Add(_phaseBadge);
+
+        Grid.SetColumn(_objectiveText, 2);
+        leftInfo.Children.Add(_objectiveText);
+
+        Grid.SetColumn(_roundText, 3);
+        leftInfo.Children.Add(_roundText);
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _pauseButton, _resumeButton, _completeButton, _clearButton },
+        };
+
+        var topRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+        };
+        Grid.SetColumn(leftInfo, 0);
+        topRow.Children.Add(leftInfo);
+        Grid.SetColumn(actions, 1);
+        topRow.Children.Add(actions);
+
+        Content = new Border
+        {
+            Margin = new Thickness(0, 0, 0, 6),
+            Padding = new Thickness(10, 6),
+            CornerRadius = new CornerRadius(8),
+            BorderBrush = DshTheme.Brush(DshTheme.BorderL3),
+            BorderThickness = new Thickness(1),
+            Background = DshTheme.Brush(DshTheme.Layer2),
+            Child = new StackPanel
+            {
+                Spacing = 2,
+                Children = { topRow, _blockedText },
+            },
+        };
+    }
+
+    /// <summary>按会话目标快照刷新条带；传入 null 时隐藏不占位。</summary>
+    public void Apply(SessionGoalSnapshot? goal)
+    {
+        CurrentGoal = goal;
+        var view = GoalStripProjection.Project(goal);
+        CurrentView = view;
+        IsVisible = view.IsVisible;
+
+        if (!view.IsVisible)
+            return;
+
+        _phaseText.Text = view.PhaseLabel;
+        _objectiveText.Text = view.Objective;
+        ToolTip.SetTip(_objectiveText, view.Objective);
+        _roundText.Text = view.RoundSummary;
+
+        var badgeColor = view.Phase switch
+        {
+            GoalPhaseKind.Active => DshTheme.BrandPrimary,
+            GoalPhaseKind.Blocked => DshTheme.Warning,
+            GoalPhaseKind.Complete => DshTheme.LabelPrimary,
+            _ => DshTheme.LabelSecondary,
+        };
+        _phaseBadge.Background = new SolidColorBrush(DshTheme.WithAlpha(badgeColor, 26));
+        _phaseText.Foreground = new SolidColorBrush(badgeColor);
+
+        _blockedText.Text = view.BlockedDetail;
+        _blockedText.IsVisible = !string.IsNullOrWhiteSpace(view.BlockedDetail);
+
+        _pauseButton.IsVisible = view.CanPause;
+        _resumeButton.IsVisible = view.CanResume;
+        _completeButton.IsVisible = view.CanComplete;
+        _clearButton.IsVisible = view.CanClear;
+    }
+
+    private ArcButton MakeActionButton(string label, GoalCommandAction action)
+    {
+        var btn = new ArcButton
+        {
+            Content = label,
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+        };
+        btn.Click += (_, _) => ActionRequested?.Invoke(action);
+        return btn;
+    }
+}

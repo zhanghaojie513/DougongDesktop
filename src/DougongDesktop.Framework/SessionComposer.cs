@@ -417,6 +417,8 @@ public sealed class SessionComposer : IDisposable
         // 只有 createRuntime 才有 accessor。用一个稍后赋值的闭包变量绕开——
         // 子 agent 只会在回合真正运行时被派发，那时 accessor 早就赋好了。
         IDispatcherAccessor? dispatcherAccessorRef = null;
+        var sessionGoal = new SessionGoal();
+        var sessionJobs = new JobRegistry(workspace);
 
         var kernelHost = await KernelAgentHost.CreateAsync(
             store,
@@ -436,7 +438,9 @@ public sealed class SessionComposer : IDisposable
                         client!,
                         dispatcherAccessorRef!,
                         resolvedStore),
-                    askUserQuestion);
+                    askUserQuestion,
+                    sessionGoal,
+                    sessionJobs);
                 return Task.FromResult<IToolDispatcher>(dispatcher);
             },
             createRuntime: (dispatcherAccessor, resolvedStore) =>
@@ -480,7 +484,7 @@ public sealed class SessionComposer : IDisposable
         var runtime = kernelHost.ResolveRuntime();
 
         return new SessionRuntime(
-            sessionId, title, workspace, runtime, _options.Model, nextSequence);
+            sessionId, title, workspace, runtime, _options.Model, nextSequence, sessionGoal, sessionJobs);
     }
 
     /// <summary>
@@ -542,11 +546,30 @@ public sealed class SessionComposer : IDisposable
         SubagentRegistry registry,
         string sessionId,
         Func<AgentRunRequest, IAgentRuntime> subagentRuntimeFactory,
-        Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>>? askUserQuestion = null)
+        Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>>? askUserQuestion = null,
+        SessionGoal? sessionGoal = null,
+        JobRegistry? sessionJobs = null)
     {
         dispatcher.Register(new ReadFileTool(workspace));
         dispatcher.Register(new ListDirectoryTool(workspace));
         dispatcher.Register(PlanTools.Create());
+
+        if (sessionGoal is not null)
+        {
+            dispatcher.Register(new CreateGoalTool(sessionGoal));
+            dispatcher.Register(new GetGoalTool(sessionGoal));
+            dispatcher.Register(new UpdateGoalTool(sessionGoal));
+        }
+
+        if (sessionJobs is not null)
+        {
+            dispatcher.Register(new JobStartTool(sessionJobs, sessionId));
+            dispatcher.Register(new JobOutputTool(sessionJobs));
+            dispatcher.Register(new JobStopTool(sessionJobs));
+            dispatcher.Register(new JobListTool(sessionJobs, sessionId));
+        }
+
+        dispatcher.Register(new SkillTool(CreateSkillDiscovery(workspace)));
 
         if (askUserQuestion is not null)
             dispatcher.Register(new AskUserQuestionTool(askUserQuestion, sessionId));
@@ -556,6 +579,45 @@ public sealed class SessionComposer : IDisposable
         dispatcher.Register(new SubagentTool(registry, subagentRuntimeFactory, sessionId, ""));
         dispatcher.Register(new SubagentListTool(registry));
         dispatcher.Register(new SubagentResultTool(registry));
+    }
+
+    /// <summary>按优先级构建当前工作区与用户目录的 SDK <see cref="SkillDiscovery"/>。</summary>
+    public static SkillDiscovery CreateSkillDiscovery(string workspace)
+    {
+        var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var roots = new List<SkillRoot>();
+
+        if (!string.IsNullOrWhiteSpace(workspace))
+        {
+            var fullWs = Path.GetFullPath(workspace);
+            roots.Add(new SkillRoot(1, "workspace", Path.Combine(fullWs, ".dougong", "skills")));
+            roots.Add(new SkillRoot(2, "workspace-agents", Path.Combine(fullWs, ".agents", "skills")));
+        }
+
+        if (!string.IsNullOrWhiteSpace(userHome))
+        {
+            roots.Add(new SkillRoot(3, "user", Path.Combine(userHome, ".dougong-desktop", "skills")));
+            roots.Add(new SkillRoot(4, "user-agents", Path.Combine(userHome, ".agents", "skills")));
+        }
+
+        return new SkillDiscovery(roots);
+    }
+
+    /// <summary>扫描当前工作区与用户目录的 Skill 清单并投影为 IPC <see cref="SkillInfo"/>。</summary>
+    public static IReadOnlyList<SkillInfo> DiscoverSkills(string workspace)
+    {
+        var catalog = CreateSkillDiscovery(workspace).Discover();
+        return
+        [
+            .. catalog.Skills.Select(s => new SkillInfo(
+                Name: s.Name,
+                Description: s.Description,
+                WhenToUse: string.IsNullOrWhiteSpace(s.WhenToUse) ? null : s.WhenToUse,
+                Source: s.Source,
+                UserInvocable: s.UserInvocable,
+                ModelInvocable: s.ModelInvocable,
+                Path: s.Path)),
+        ];
     }
 
     public void Dispose() => _client?.Dispose();

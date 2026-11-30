@@ -47,6 +47,9 @@ public sealed class AskUserQuestionCard : UserControl
 
     /// <summary>请求 Id。</summary>
     public string RequestId => _request.RequestId;
+    public string SessionId => _request.SessionId;
+    public string Header => _request.Questions.FirstOrDefault()?.Header ?? "澄清提问";
+    public bool HasResponded => _resolved;
 
     /// <summary>是否已作答、跳过或超时。</summary>
     public bool IsResolved => _resolved || IsExpired;
@@ -189,8 +192,13 @@ public sealed class AskUserQuestionCard : UserControl
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => Tick();
-        _timer.Start();
-        Tick();
+        _timerText.Text = UserQuestionTimer.Format(DateTimeOffset.Now - _createdAt, request.ExpiresAt - DateTimeOffset.Now);
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (!_resolved) _timer.Start();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -429,7 +437,7 @@ public sealed class AskUserQuestionCard : UserControl
         _cancelButton.IsEnabled = !IsResolved;
     }
 
-    private void Complete(UserQuestionResponse response)
+    private void Complete(UserQuestionResponse response, bool expired = false)
     {
         _resolved = true;
         _timer.Stop();
@@ -441,12 +449,12 @@ public sealed class AskUserQuestionCard : UserControl
 
         _resolvedSummary.Text = UserQuestionDraft.SummarizeResponse(_request.Questions, response);
         _resolvedSummary.IsVisible = true;
-        _timerText.Text = response.Cancelled ? "已跳过" : "已提交";
+        _timerText.Text = expired ? "已超时" : response.Cancelled ? "已跳过" : "已提交";
 
         Responded?.Invoke(response);
     }
 
-    private void Tick()
+    internal void Tick()
     {
         if (_resolved) return;
 
@@ -456,13 +464,8 @@ public sealed class AskUserQuestionCard : UserControl
 
         if (remaining <= TimeSpan.Zero)
         {
-            _timer.Stop();
-            _timerText.Text = "已超时";
-            _questionTabs.IsVisible = false;
-            _questionBody.IsVisible = false;
-            _footerBar.IsVisible = false;
-            _resolvedSummary.Text = "提问等待已超时，请重新触发或继续对话。";
-            _resolvedSummary.IsVisible = true;
+            Complete(new UserQuestionResponse(RequestId, [], Cancelled: true,
+                CancelReason: "提问等待已超时"), expired: true);
             return;
         }
 

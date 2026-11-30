@@ -203,13 +203,38 @@ public sealed record FileReadEvent : ServerEvent
 /// </remarks>
 // 判别器在 DesktopPolymorphism 登记（特性必须挂基类）。
 // [JsonDerivedType(typeof(WorkspaceChangedEvent), "fs/changed")]
+/// <summary>单个工作区文件的改动类型（P8d D3 交付物卡片）。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<WorkspaceFileChangeKind>))]
+public enum WorkspaceFileChangeKind
+{
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// <summary>回合结束时单个文件的结构化改动与可选统一差异（P8d D3）。</summary>
+public sealed record WorkspaceFileDiff(
+    string Path,
+    WorkspaceFileChangeKind Kind,
+    long? BeforeLength,
+    long? AfterLength,
+    int LinesAdded = 0,
+    int LinesRemoved = 0,
+    string? UnifiedDiff = null,
+    bool IsBinary = false,
+    string? Truncated = null);
+
 public sealed record WorkspaceChangedEvent : ServerEvent
 {
+    public string? SessionId { get; init; }
     /// <summary>变更描述。空串表示本回合没有改动。</summary>
     public required string Diff { get; init; }
 
     /// <summary>是否有改动。由 <see cref="Diff"/> 是否为空推得，单独给出便于界面判断。</summary>
     public required bool HasChanges { get; init; }
+
+    /// <summary>结构化文件改动与行级统一差异（P8d D3 交付物卡片；无文本差异时可为 null）。</summary>
+    public IReadOnlyList<WorkspaceFileDiff>? Files { get; init; }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -322,4 +347,150 @@ public sealed record UserQuestionRequestedEvent : ServerEvent
 public sealed record RespondUserQuestionCommand : ClientCommand
 {
     public required UserQuestionResponse Response { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 会话目标条带（goal，P8d D6）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>会话目标阶段（与 SDK <c>GoalPhase</c> 一一对应）。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<GoalPhaseKind>))]
+public enum GoalPhaseKind
+{
+    Active,
+    Paused,
+    Blocked,
+    Complete,
+}
+
+/// <summary>客户端对目标条带发起的控制动作。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<GoalCommandAction>))]
+public enum GoalCommandAction
+{
+    Create,
+    Edit,
+    Pause,
+    Resume,
+    Complete,
+    Clear,
+}
+
+/// <summary>会话目标的线上快照（null 表示当前会话无激活目标）。</summary>
+public sealed record SessionGoalSnapshot(
+    string Id,
+    int Revision,
+    string Objective,
+    GoalPhaseKind Phase,
+    int RoundsStarted,
+    int MaxGoalRounds,
+    string? BlockedCode = null,
+    string? BlockedMessage = null);
+
+/// <summary>会话目标变化推送（判别器 <c>goal/updated</c>）。</summary>
+public sealed record GoalUpdatedEvent : ServerEvent
+{
+    public required string SessionId { get; init; }
+    public SessionGoalSnapshot? Goal { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>用户从目标条带控制当前会话目标（判别器 <c>goal/update</c>）。</summary>
+public sealed record UpdateGoalCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public required GoalCommandAction Action { get; init; }
+    public string? Objective { get; init; }
+    public int? MaxGoalRounds { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 后台任务列表与流式输出（P8d D5）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>后台任务运行状态（与 SDK <c>JobState</c> 一一对应）。</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<BackgroundJobState>))]
+public enum BackgroundJobState
+{
+    Running,
+    Finished,
+    Rejected,
+}
+
+/// <summary>单条后台任务的元数据快照。</summary>
+public sealed record BackgroundJobInfo(
+    string Id,
+    string Owner,
+    string Command,
+    BackgroundJobState State,
+    DateTimeOffset StartedAt,
+    int? ExitCode = null,
+    long NextCursor = 0,
+    int TotalBytes = 0,
+    int OmittedBytes = 0,
+    string? Diagnostic = null);
+
+/// <summary>查询某会话的后台任务清单（判别器 <c>job/list</c>）。</summary>
+public sealed record ListJobsCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+}
+
+/// <summary>按游标增量拉取某个后台任务的流式输出（判别器 <c>job/read</c>）。</summary>
+public sealed record ReadJobOutputCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public required string JobId { get; init; }
+    public long Cursor { get; init; }
+}
+
+/// <summary>请求停止一个运行中的后台任务（判别器 <c>job/stop</c>）。</summary>
+public sealed record StopJobCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public required string JobId { get; init; }
+}
+
+/// <summary>后台任务列表响应/推送（判别器 <c>job/listed</c>）。</summary>
+public sealed record JobsListedEvent : ServerEvent
+{
+    public required string SessionId { get; init; }
+    public required IReadOnlyList<BackgroundJobInfo> Jobs { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>后台任务增量输出与最新状态（判别器 <c>job/output</c>）。</summary>
+public sealed record JobOutputEvent : ServerEvent
+{
+    public required string SessionId { get; init; }
+    public required BackgroundJobInfo Job { get; init; }
+    public string OutputDelta { get; init; } = string.Empty;
+    public string? Error { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// Skill 发现与引用（P8d D7）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>一条可被 `/` 引用或模型调用的 Skill 元数据。</summary>
+public sealed record SkillInfo(
+    string Name,
+    string Description,
+    string? WhenToUse,
+    string Source,
+    bool UserInvocable,
+    bool ModelInvocable,
+    string? Path = null);
+
+/// <summary>扫描当前工作区与用户目录下的 Skill 目录（判别器 <c>skill/list</c>）。</summary>
+public sealed record ListSkillsCommand : ClientCommand
+{
+    /// <summary>可选工作区根路径；null 时沿用引擎默认工作区。</summary>
+    public string? Workspace { get; init; }
+}
+
+/// <summary>返回当前可用的 Skill 清单（判别器 <c>skill/listed</c>）。</summary>
+public sealed record SkillsListedEvent : ServerEvent
+{
+    public required IReadOnlyList<SkillInfo> Skills { get; init; }
+    public string? Error { get; init; }
 }

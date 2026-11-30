@@ -55,6 +55,8 @@ public sealed class SessionRuntime : IAsyncDisposable
     private string? _currentReasoningItemId;
 
     private readonly Func<long> _nextSequence;
+    private readonly SessionGoal _goal;
+    private readonly JobRegistry _jobs;
 
     /// <param name="nextSequence">
     /// 序号分配器。**必须由宿主提供全局唯一计数器**——
@@ -67,7 +69,9 @@ public sealed class SessionRuntime : IAsyncDisposable
         string workspace,
         IAgentRuntime runtime,
         string? modelName,
-        Func<long> nextSequence)
+        Func<long> nextSequence,
+        SessionGoal? goal = null,
+        JobRegistry? jobs = null)
     {
         SessionId = sessionId;
         Title = title;
@@ -75,7 +79,118 @@ public sealed class SessionRuntime : IAsyncDisposable
         ModelName = modelName;
         _runtime = runtime;
         _nextSequence = nextSequence;
+        _goal = goal ?? new SessionGoal();
+        _jobs = jobs ?? new JobRegistry(workspace);
     }
+
+    /// <summary>本会话持有的后台任务注册表（与 job_start/job_output/job_stop/job_list 共用同一实例）。</summary>
+    public JobRegistry Jobs => _jobs;
+
+    /// <summary>列出当前会话的全部后台任务快照。</summary>
+    public IReadOnlyList<BackgroundJobInfo> ListJobs() =>
+        [.. _jobs.List(SessionId).Select(ToProtocolJob)];
+
+    /// <summary>按游标增量读取指定后台任务的输出与最新状态。</summary>
+    public (BackgroundJobInfo Job, string OutputDelta) ReadJobOutput(string jobId, long cursor)
+    {
+        var snap = _jobs.Read(jobId, cursor);
+        return (ToProtocolJob(snap), snap.Output ?? string.Empty);
+    }
+
+    /// <summary>停止指定运行中的后台任务并返回最新状态。</summary>
+    public BackgroundJobInfo StopJob(string jobId) =>
+        ToProtocolJob(_jobs.Stop(jobId));
+
+    private static BackgroundJobInfo ToProtocolJob(JobSnapshot snapshot) => new(
+        Id: snapshot.Id,
+        Owner: snapshot.Owner,
+        Command: snapshot.Command,
+        State: snapshot.State switch
+        {
+            JobState.Running => BackgroundJobState.Running,
+            JobState.Finished => BackgroundJobState.Finished,
+            JobState.Rejected => BackgroundJobState.Rejected,
+            _ => BackgroundJobState.Finished,
+        },
+        StartedAt: snapshot.StartedAt,
+        ExitCode: snapshot.ExitCode,
+        NextCursor: snapshot.NextCursor,
+        TotalBytes: snapshot.TotalBytes,
+        OmittedBytes: snapshot.OmittedBytes,
+        Diagnostic: snapshot.Diagnostic);
+
+    /// <summary>本会话持有的目标状态机（与 create_goal/update_goal/get_goal 共用同一实例）。</summary>
+    public SessionGoal Goal => _goal;
+
+    /// <summary>把当前 SDK <see cref="GoalSnapshot"/> 投影成 IPC 线上快照；无目标返回 null。</summary>
+    public SessionGoalSnapshot? CurrentGoalSnapshot() => ToProtocolGoal(_goal.Current);
+
+    /// <summary>把客户端目标条带的动作应用到 <see cref="SessionGoal"/> 并返回最新快照。</summary>
+    public (SessionGoalSnapshot? Goal, string? Error) ApplyGoalCommand(UpdateGoalCommand command)
+    {
+        if (command.Action == GoalCommandAction.Create)
+        {
+            if (string.IsNullOrWhiteSpace(command.Objective))
+                return (CurrentGoalSnapshot(), "创建目标时必须提供非空目标内容。");
+
+            var created = _goal.Create(command.Objective.Trim(), command.MaxGoalRounds);
+            return (ToProtocolGoal(created), null);
+        }
+
+        var current = _goal.Current;
+        if (current is null)
+            return (null, "当前会话没有激活的目标。");
+
+        var sdkAction = command.Action switch
+        {
+            GoalCommandAction.Edit => GoalAction.Edit,
+            GoalCommandAction.Pause => GoalAction.Pause,
+            GoalCommandAction.Resume => GoalAction.Resume,
+            GoalCommandAction.Complete => GoalAction.Complete,
+            GoalCommandAction.Clear => GoalAction.Clear,
+            _ => GoalAction.Edit,
+        };
+
+        var result = _goal.Update(new GoalUpdateRequest(
+            current.Id,
+            current.Revision,
+            sdkAction,
+            command.Objective,
+            command.MaxGoalRounds,
+            null,
+            null));
+
+        return result switch
+        {
+            GoalUpdateResult.Succeeded => (CurrentGoalSnapshot(), null),
+            GoalUpdateResult.Cleared => (null, null),
+            GoalUpdateResult.NotFound => (null, "目标不存在。"),
+            GoalUpdateResult.VersionConflict => (CurrentGoalSnapshot(), "目标版本冲突，请重试。"),
+            GoalUpdateResult.TooEarlyToBlock => (CurrentGoalSnapshot(), "当前轮次不足，暂不能标记阻塞。"),
+            GoalUpdateResult.ReasonRequired => (CurrentGoalSnapshot(), "该操作需要提供原因。"),
+            _ => (CurrentGoalSnapshot(), $"未知目标操作：{command.Action}"),
+        };
+    }
+
+    private static SessionGoalSnapshot? ToProtocolGoal(GoalSnapshot? snapshot) =>
+        snapshot is null
+            ? null
+            : new SessionGoalSnapshot(
+                Id: snapshot.Id,
+                Revision: snapshot.Revision,
+                Objective: snapshot.Objective,
+                Phase: snapshot.Phase switch
+                {
+                    GoalPhase.Active => GoalPhaseKind.Active,
+                    GoalPhase.Paused => GoalPhaseKind.Paused,
+                    GoalPhase.Blocked => GoalPhaseKind.Blocked,
+                    GoalPhase.Complete => GoalPhaseKind.Complete,
+                    _ => GoalPhaseKind.Active,
+                },
+                RoundsStarted: snapshot.RoundsStarted,
+                MaxGoalRounds: snapshot.MaxGoalRounds,
+                BlockedCode: snapshot.BlockedReason?.Code,
+                BlockedMessage: snapshot.BlockedReason?.Message);
 
     public string SessionId { get; }
 
@@ -126,7 +241,8 @@ public sealed class SessionRuntime : IAsyncDisposable
     public async Task RunTurnAsync(
         string userInput,
         Func<ServerEvent, Task> emit,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? userSkill = null)
     {
         var turnId = $"turn-{Guid.NewGuid():N}"[..13];
         var turn = new TurnSnapshot(turnId, DateTimeOffset.Now, TurnStatus.Running, []);
@@ -151,11 +267,19 @@ public sealed class SessionRuntime : IAsyncDisposable
                 TurnId = turnId,
             }).ConfigureAwait(false);
 
+            var lastGoalFingerprint = GoalFingerprint();
+            var lastJobsFingerprint = JobsFingerprint();
+            if (_goal.Current?.Phase == GoalPhase.Active)
+            {
+                _goal.BeginRound();
+                lastGoalFingerprint = await EmitGoalIfChangedAsync(lastGoalFingerprint, emit).ConfigureAwait(false);
+            }
+
             // 用户输入作为第一条条目出现，先于任何模型输出。
             await AppendItemAsync(turnId, new UserMessageItem
             {
                 At = DateTimeOffset.Now,
-               Id = NextItemId(),
+                Id = NextItemId(),
                 Text = userInput,
             }, emit).ConfigureAwait(false);
 
@@ -164,8 +288,30 @@ public sealed class SessionRuntime : IAsyncDisposable
             // 工具调用必须保留配对，否则 provider 会拒掉整轮。
             var history = BuildHistory();
 
+            var modelInput = userInput;
+            if (userSkill is not null)
+            {
+                var definition = await SessionComposer.CreateSkillDiscovery(Workspace)
+                    .LoadAsync(userSkill, _currentTurn.Token).ConfigureAwait(false);
+                var available = definition is not null && definition.Metadata.UserInvocable;
+                var error = available ? null : $"Skill「{userSkill}」不存在或不允许用户调用。";
+                await AppendItemAsync(turnId, new ToolCallItem
+                {
+                    At = DateTimeOffset.Now,
+                    Id = NextItemId(),
+                    InvocationId = Guid.NewGuid().ToString("N"),
+                    ToolName = "skill",
+                    ArgumentsJson = JsonSerializer.Serialize(new { name = userSkill }),
+                    Status = available ? ToolCallStatus.Succeeded : ToolCallStatus.Failed,
+                    ResultText = available ? definition!.Content : null,
+                    Diagnostic = error,
+                }, emit).ConfigureAwait(false);
+                if (error is not null) throw new InvalidOperationException(error);
+                modelInput = $"{userInput}\n\n以下为用户选定的 Skill 说明：\n{definition!.Content}";
+            }
+
             var request = new AgentRunRequest(
-                SessionId, turnId, history, userInput);
+                SessionId, turnId, history, modelInput);
 
             var outcome = AgentRunOutcome.Completed;
             string? diagnostic = null;
@@ -191,6 +337,8 @@ public sealed class SessionRuntime : IAsyncDisposable
 
                     case EventProjection.Projection.ToolCompleted completed:
                         await UpdateToolCallAsync(turnId, completed.Result, emit).ConfigureAwait(false);
+                        lastGoalFingerprint = await EmitGoalIfChangedAsync(lastGoalFingerprint, emit).ConfigureAwait(false);
+                        lastJobsFingerprint = await EmitJobsIfChangedAsync(lastJobsFingerprint, emit).ConfigureAwait(false);
                         break;
 
                     case EventProjection.Projection.Signal signal:
@@ -277,7 +425,48 @@ public sealed class SessionRuntime : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         _currentTurn?.Dispose();
+        _jobs.Dispose();
         return ValueTask.CompletedTask;
+    }
+
+    private string JobsFingerprint()
+    {
+        var list = _jobs.List(SessionId);
+        if (list.Count == 0) return string.Empty;
+        return string.Join("|", list.Select(j => $"{j.Id}:{(int)j.State}:{j.ExitCode}:{j.TotalBytes}"));
+    }
+
+    private async Task<string> EmitJobsIfChangedAsync(string previous, Func<ServerEvent, Task> emit)
+    {
+        var current = JobsFingerprint();
+        if (string.Equals(current, previous, StringComparison.Ordinal)) return previous;
+
+        await emit(new JobsListedEvent
+        {
+            Sequence = NextSequence(),
+            SessionId = SessionId,
+            Jobs = ListJobs(),
+        }).ConfigureAwait(false);
+        return current;
+    }
+
+    private (string? Id, int Revision, int Rounds) GoalFingerprint() =>
+        _goal.Current is { } g ? (g.Id, g.Revision, g.RoundsStarted) : (null, -1, -1);
+
+    private async Task<(string? Id, int Revision, int Rounds)> EmitGoalIfChangedAsync(
+        (string? Id, int Revision, int Rounds) previous,
+        Func<ServerEvent, Task> emit)
+    {
+        var current = GoalFingerprint();
+        if (current == previous) return previous;
+
+        await emit(new GoalUpdatedEvent
+        {
+            Sequence = NextSequence(),
+            SessionId = SessionId,
+            Goal = CurrentGoalSnapshot(),
+        }).ConfigureAwait(false);
+        return current;
     }
 
     // ── 内部：条目维护 ───────────────────────────────────────

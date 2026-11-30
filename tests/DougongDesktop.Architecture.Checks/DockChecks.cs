@@ -317,35 +317,30 @@ internal static class DockChecks
 
         try
         {
-            var modify = Path.Combine(root, "modify.txt");
-            var remove = Path.Combine(root, "remove.txt");
-            var added = Path.Combine(root, "added.txt");
-
+            var sessionRoot = Directory.CreateDirectory(Path.Combine(root, "session")).FullName;
+            var modify = Path.Combine(sessionRoot, "modify.txt");
+            var remove = Path.Combine(sessionRoot, "remove.txt");
+            var added = Path.Combine(sessionRoot, "added.txt");
             File.WriteAllText(modify, "before");
             File.WriteAllText(remove, "will be gone");
-
-            string[] Scan() => Directory
-                .EnumerateFiles(root, "*", SearchOption.AllDirectories)
-                .ToArray();
-
-            var beforePaths = Scan();
-            var beforeSet = Dougong.Agent.FileVersionSet.Capture(beforePaths);
+            var before = WorkspaceDiff.Capture(sessionRoot);
+            File.WriteAllText(Path.Combine(root, "unrelated.txt"), "outside session");
 
             // 回合中的三种改动
             File.WriteAllText(modify, "after — longer content");
             File.Delete(remove);
             File.WriteAllText(added, "brand new");
 
-            var afterPaths = Scan();
+
 
             if (inject)
             {
                 // 反证：改用 SDK 的 Diff（实测它只报第一个变化）。
                 // 期望这里**真的漏掉**某些改动，从而让检查判红——那才证明
                 // "不用 SDK Diff"这个决定是有必要的。
-                var sdkUnion = beforePaths.Union(afterPaths, StringComparer.OrdinalIgnoreCase).ToArray();
+                var sdkUnion = before.Paths.Union(Directory.EnumerateFiles(sessionRoot), StringComparer.OrdinalIgnoreCase).ToArray();
                 var sdkNow = Dougong.Agent.FileVersionSet.Capture(sdkUnion);
-                var sdkDiff = beforeSet.Diff(sdkNow) ?? "";
+                var sdkDiff = before.Versions.Diff(sdkNow) ?? "";
 
                 if (!sdkDiff.Contains("modify.txt", StringComparison.Ordinal))
                     return "反证注入失败：SDK Diff 连修改都没报出来";
@@ -357,12 +352,11 @@ internal static class DockChecks
                 return "反证注入失败：SDK Diff 居然报全了";
             }
 
-            var union = beforePaths.Union(afterPaths, StringComparer.OrdinalIgnoreCase).ToArray();
-            var nowSet = Dougong.Agent.FileVersionSet.Capture(union);
-
-            var changes = WorkspaceDiff.Compare(beforeSet.Files, nowSet.Files);
+            var changes = WorkspaceDiff.ChangesSince(before);
             var described = WorkspaceDiff.Describe(changes);
 
+            if (described.Contains("unrelated.txt", StringComparison.Ordinal))
+                return "其他工作区的改动不应出现在会话快照";
             if (!described.Contains("modify.txt", StringComparison.Ordinal))
                 return "修改的文件必须出现在改动里";
 
@@ -650,11 +644,20 @@ internal static class DockChecks
             (typeof(ListDirectoryCommand), typeof(ClientCommand), "fs/list"),
             (typeof(ReadFileCommand), typeof(ClientCommand), "fs/read"),
             (typeof(RespondUserQuestionCommand), typeof(ClientCommand), "question/respond"),
+            (typeof(UpdateGoalCommand), typeof(ClientCommand), "goal/update"),
+            (typeof(ListJobsCommand), typeof(ClientCommand), "job/list"),
+            (typeof(ReadJobOutputCommand), typeof(ClientCommand), "job/read"),
+            (typeof(StopJobCommand), typeof(ClientCommand), "job/stop"),
+            (typeof(ListSkillsCommand), typeof(ClientCommand), "skill/list"),
             (typeof(ListModelsCommand), typeof(ClientCommand), "model/list"),
             (typeof(DirectoryListedEvent), typeof(ServerEvent), "fs/listed"),
             (typeof(FileReadEvent), typeof(ServerEvent), "fs/file"),
             (typeof(WorkspaceChangedEvent), typeof(ServerEvent), "fs/changed"),
             (typeof(UserQuestionRequestedEvent), typeof(ServerEvent), "question/requested"),
+            (typeof(GoalUpdatedEvent), typeof(ServerEvent), "goal/updated"),
+            (typeof(JobsListedEvent), typeof(ServerEvent), "job/listed"),
+            (typeof(JobOutputEvent), typeof(ServerEvent), "job/output"),
+            (typeof(SkillsListedEvent), typeof(ServerEvent), "skill/listed"),
             (typeof(ModelsListedEvent), typeof(ServerEvent), "model/listed"),
         };
 

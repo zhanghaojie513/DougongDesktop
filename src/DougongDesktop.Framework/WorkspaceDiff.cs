@@ -1,4 +1,6 @@
+using System.Text;
 using Dougong.Agent;
+using DougongDesktop.Ipc;
 
 namespace DougongDesktop.Framework;
 
@@ -28,6 +30,271 @@ namespace DougongDesktop.Framework;
 /// </remarks>
 public static class WorkspaceDiff
 {
+    private const int MaxSnapshotFileBytes = 128 * 1024;
+    private const long MaxSnapshotTotalBytes = 8 * 1024 * 1024;
+    private const int MaxDiffLinesPerSide = 400;
+
+    public sealed record Snapshot(
+        string Workspace,
+        FileVersionSet Versions,
+        string[] Paths,
+        IReadOnlyDictionary<string, string>? TextContents = null);
+
+    public static Snapshot Capture(string workspace)
+    {
+        var root = Path.GetFullPath(workspace);
+        try
+        {
+            var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                { ".git", "bin", "obj", "node_modules", ".vs", ".idea" };
+            var paths = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+                .Where(path => !Path.GetRelativePath(root, path)
+                    .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    .Any(skipped.Contains))
+                .Take(20_000)
+                .ToArray();
+
+            // 为中小型文本文件保留回合前原文快照（单文件 ≤ 128 KB、总预算 ≤ 8 MB），
+            // 弥补 SDK FileVersion 不存原文的数据缺口，使 P8d D3 交付物卡片能渲染真实行级 diff。
+            var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            long budget = 0;
+            foreach (var path in paths)
+            {
+                if (budget >= MaxSnapshotTotalBytes) break;
+                if (TryReadUtf8Text(path, out var content, out var bytesRead))
+                {
+                    texts[Path.GetFullPath(path)] = content;
+                    budget += bytesRead;
+                }
+            }
+
+            return new Snapshot(root, FileVersionSet.Capture(paths), paths, texts);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[host] 文件快照失败：{ex.Message}");
+            return new Snapshot(root, FileVersionSet.Empty, []);
+        }
+    }
+
+    public static IReadOnlyList<Change> ChangesSince(Snapshot before)
+    {
+        var after = Capture(before.Workspace);
+        var paths = before.Paths.Union(after.Paths, StringComparer.OrdinalIgnoreCase).ToArray();
+        return Compare(before.Versions.Files, FileVersionSet.Capture(paths).Files);
+    }
+
+    /// <summary>
+    /// 计算回合前后的结构化文件交付物与行级统一差异（P8d D3）。
+    /// </summary>
+    public static IReadOnlyList<WorkspaceFileDiff> DiffFilesSince(
+        Snapshot before,
+        IReadOnlyList<Change>? precomputedChanges = null)
+    {
+        var changes = precomputedChanges ?? ChangesSince(before);
+        if (changes.Count == 0) return [];
+
+        var results = new List<WorkspaceFileDiff>(changes.Count);
+        foreach (var change in changes)
+        {
+            var fullPath = Path.GetFullPath(change.Path);
+            var relPath = Path.GetRelativePath(before.Workspace, fullPath).Replace('\\', '/');
+            var kind = change.Kind switch
+            {
+                ChangeKind.Added => WorkspaceFileChangeKind.Added,
+                ChangeKind.Deleted => WorkspaceFileChangeKind.Deleted,
+                _ => WorkspaceFileChangeKind.Modified,
+            };
+
+            string? beforeText = null;
+            var hasBeforeText = change.Kind != ChangeKind.Added
+                && before.TextContents is not null
+                && before.TextContents.TryGetValue(fullPath, out beforeText);
+
+            string? afterText = null;
+            var afterBinary = false;
+            var afterTooLarge = false;
+            if (change.Kind != ChangeKind.Deleted && File.Exists(fullPath))
+            {
+                var info = new FileInfo(fullPath);
+                if (info.Length > MaxSnapshotFileBytes)
+                {
+                    afterTooLarge = true;
+                }
+                else if (TryReadUtf8Text(fullPath, out var txt, out _))
+                {
+                    afterText = txt;
+                }
+                else
+                {
+                    afterBinary = true;
+                }
+            }
+
+            if (afterBinary)
+            {
+                results.Add(new WorkspaceFileDiff(
+                    relPath, kind, change.BeforeLength, change.AfterLength,
+                    IsBinary: true));
+                continue;
+            }
+
+            if (afterTooLarge)
+            {
+                results.Add(new WorkspaceFileDiff(
+                    relPath, kind, change.BeforeLength, change.AfterLength,
+                    Truncated: $"文件超过 {MaxSnapshotFileBytes / 1024} KB，未生成行级差异。"));
+                continue;
+            }
+
+            if (change.Kind == ChangeKind.Modified && !hasBeforeText)
+            {
+                results.Add(new WorkspaceFileDiff(
+                    relPath, kind, change.BeforeLength, change.AfterLength,
+                    Truncated: "回合前原文超出快照预算或为二进制，未生成行级差异。"));
+                continue;
+            }
+
+            var (added, removed, unified, truncated) = BuildUnifiedDiff(
+                beforeText ?? string.Empty,
+                afterText ?? string.Empty);
+
+            results.Add(new WorkspaceFileDiff(
+                relPath,
+                kind,
+                change.BeforeLength,
+                change.AfterLength,
+                LinesAdded: added,
+                LinesRemoved: removed,
+                UnifiedDiff: unified,
+                IsBinary: false,
+                Truncated: truncated));
+        }
+
+        return results;
+    }
+
+    /// <summary>对两段文本做基于 LCS 的行级统一差异（带 3 行上下文与精确增删行数）。</summary>
+    public static (int Added, int Removed, string UnifiedDiff, string? Truncated) BuildUnifiedDiff(
+        string beforeText, string afterText)
+    {
+        var oldLines = SplitLines(beforeText);
+        var newLines = SplitLines(afterText);
+
+        string? truncated = null;
+        if (oldLines.Length > MaxDiffLinesPerSide || newLines.Length > MaxDiffLinesPerSide)
+        {
+            oldLines = oldLines.Take(MaxDiffLinesPerSide).ToArray();
+            newLines = newLines.Take(MaxDiffLinesPerSide).ToArray();
+            truncated = $"内容超过 {MaxDiffLinesPerSide} 行，仅展示前 {MaxDiffLinesPerSide} 行的差异。";
+        }
+
+        var m = oldLines.Length;
+        var n = newLines.Length;
+        var lcs = new int[m + 1, n + 1];
+
+        for (var i = m - 1; i >= 0; i--)
+        {
+            for (var j = n - 1; j >= 0; j--)
+            {
+                lcs[i, j] = string.Equals(oldLines[i], newLines[j], StringComparison.Ordinal)
+                    ? lcs[i + 1, j + 1] + 1
+                    : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
+            }
+        }
+
+        var ops = new List<(char Op, string Line)>(m + n);
+        int oi = 0, ni = 0;
+        var added = 0;
+        var removed = 0;
+
+        while (oi < m && ni < n)
+        {
+            if (string.Equals(oldLines[oi], newLines[ni], StringComparison.Ordinal))
+            {
+                ops.Add((' ', oldLines[oi]));
+                oi++;
+                ni++;
+            }
+            else if (lcs[oi + 1, ni] >= lcs[oi, ni + 1])
+            {
+                ops.Add(('-', oldLines[oi]));
+                removed++;
+                oi++;
+            }
+            else
+            {
+                ops.Add(('+', newLines[ni]));
+                added++;
+                ni++;
+            }
+        }
+
+        while (oi < m) { ops.Add(('-', oldLines[oi++])); removed++; }
+        while (ni < n) { ops.Add(('+', newLines[ni++])); added++; }
+
+        // 按 3 行上下文裁剪出有变更的 hunk
+        const int context = 3;
+        var keep = new bool[ops.Count];
+        for (var k = 0; k < ops.Count; k++)
+        {
+            if (ops[k].Op == ' ') continue;
+            var start = Math.Max(0, k - context);
+            var end = Math.Min(ops.Count - 1, k + context);
+            for (var idx = start; idx <= end; idx++) keep[idx] = true;
+        }
+
+        var sb = new StringBuilder();
+        var inHunk = false;
+        for (var k = 0; k < ops.Count; k++)
+        {
+            if (!keep[k])
+            {
+                inHunk = false;
+                continue;
+            }
+
+            if (!inHunk)
+            {
+                if (sb.Length > 0) sb.AppendLine("@@ ... @@");
+                inHunk = true;
+            }
+
+            sb.Append(ops[k].Op).Append(' ').AppendLine(ops[k].Line);
+        }
+
+        return (added, removed, sb.ToString().TrimEnd('\r', '\n'), truncated);
+    }
+
+    private static string[] SplitLines(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return [];
+        return text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+    }
+
+    private static bool TryReadUtf8Text(string fullPath, out string content, out int bytesRead)
+    {
+        content = string.Empty;
+        bytesRead = 0;
+        try
+        {
+            var info = new FileInfo(fullPath);
+            if (!info.Exists || info.Length > MaxSnapshotFileBytes) return false;
+
+            var bytes = File.ReadAllBytes(fullPath);
+            var probe = Math.Min(bytes.Length, 4096);
+            if (Array.IndexOf(bytes, (byte)0, 0, probe) >= 0) return false;
+
+            content = Encoding.UTF8.GetString(bytes);
+            bytesRead = bytes.Length;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>一条文件改动。</summary>
     /// <param name="Path">文件完整路径。</param>
     /// <param name="Kind">改动类型。</param>

@@ -391,11 +391,13 @@ public sealed class ConversationView : UserControl
         Grid.SetRow(grid, 1);
         root.Children.Add(grid);
 
-        // 审批区与提问附着区在消息流下方、输入区上方：不遮挡输入框（P6 / P8d D2），
+        // 后台任务托盘、交付物卡片、审批区与提问附着区在消息流下方、输入区上方：不遮挡输入框（P6 / P8d D2 / D3 / D5），
         // 也不被虚拟化回收
+        Deliverables.IsVisible = false;
+        Deliverables.DismissRequested += () => Deliverables.Apply(null);
         var attachedDock = new StackPanel
         {
-            Children = { _approvalHost, _questionHost },
+            Children = { BackgroundTasks, Deliverables, _approvalHost, _questionHost },
         };
         Grid.SetRow(attachedDock, 2);
         root.Children.Add(attachedDock);
@@ -918,26 +920,63 @@ public sealed class ConversationView : UserControl
     private readonly Dictionary<string, ApprovalCard> _approvalCards = new(StringComparer.Ordinal);
 
     private readonly StackPanel _questionHost = new();
-    private readonly Dictionary<string, AskUserQuestionCard> _questionCards = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<AskUserQuestionCard>> _sessionQuestions = new(StringComparer.Ordinal);
+    private string? _questionSessionId;
+    public event Action<UserQuestionResponse>? QuestionResponded;
 
     /// <summary>跨重建保留提问草稿的仓库（P8d D2）。</summary>
     public UserQuestionDraftStore QuestionDrafts { get; } = new();
 
-    /// <summary>当前未答复的提问卡片。</summary>
-    public IReadOnlyDictionary<string, AskUserQuestionCard> PendingQuestions => _questionCards;
+    /// <summary>后台任务列表与可展开流式输出面板（P8d D5，无任务时不占位）。</summary>
+    public BackgroundTasksBar BackgroundTasks { get; } = new();
+
+    /// <summary>回合交付物卡片（P8d D3，无文件改动时不占位，支持展开行级 diff 与直达预览）。</summary>
+    public DeliverableCard Deliverables { get; } = new(allowDismiss: true);
 
     /// <summary>插入一张附着式提问卡片（位于输入区上方，不进虚拟化列表）。</summary>
-    public void AddQuestion(AskUserQuestionCard card)
+    public AskUserQuestionCard AddQuestion(UserQuestionRequest request)
     {
-        _questionCards[card.RequestId] = card;
-        _questionHost.Children.Add(card);
+        if (!_sessionQuestions.TryGetValue(request.SessionId, out var cards))
+            _sessionQuestions[request.SessionId] = cards = [];
+        var existing = cards.Find(candidate => candidate.RequestId == request.RequestId);
+        if (existing is not null) return existing;
 
-        _stickToBottom = true;
-        QueueScrollToBottom();
+        var card = new AskUserQuestionCard(request, QuestionDrafts);
+
+        cards.Add(card);
+        card.Responded += response =>
+        {
+            QuestionResponded?.Invoke(response);
+            if (_questionSessionId == card.SessionId) RefreshQuestions();
+        };
+        if (_questionSessionId == card.SessionId) RefreshQuestions();
+        return card;
     }
 
-    /// <summary>将提问卡片从待决集合摘除（卡片本身保留在界面展示已回复摘要）。</summary>
-    public void ResolveQuestion(string requestId) => _questionCards.Remove(requestId);
+    public void SelectQuestionSession(string? sessionId)
+    {
+        _questionSessionId = sessionId;
+        RefreshQuestions();
+    }
+
+    private void RefreshQuestions()
+    {
+        _questionHost.Children.Clear();
+        AskUserQuestionCard? pending = null;
+        if (_questionSessionId is { } id && _sessionQuestions.TryGetValue(id, out var cards))
+        {
+            foreach (var card in cards)
+            {
+                _questionHost.Children.Add(card);
+                if (card.HasResponded) continue;
+                pending = card;
+                break;
+            }
+        }
+
+        Composer.SetQuestionPending(pending is not null, pending?.Header);
+        pending?.Tick();
+    }
 
     /// <summary>
     /// 更新条目（流式文本追加、工具状态变化）。
@@ -1517,10 +1556,23 @@ public sealed class ConversationView : UserControl
         return button;
     }
 
+    private IReadOnlyList<SkillInfo> _knownSkills = [];
+    private ContextMenuRegistry? _contextMenus;
+
+    /// <summary>注入当前工作区与用户目录发现的 Skill 清单（用于补全调用卡片的来源与描述，P8d D7）。</summary>
+    public void SetKnownSkills(IReadOnlyList<SkillInfo> skills) =>
+        _knownSkills = skills ?? [];
+
+    /// <summary>绑定右键菜单扩展注册表（P8e E8），供消息流中的用户/助手消息挂载右键菜单。</summary>
+    public void BindContextMenus(ContextMenuRegistry registry) =>
+        _contextMenus = registry ?? throw new ArgumentNullException(nameof(registry));
+
     private Control BuildItem(ConversationItem item) => item switch
     {
         UserMessageItem user => BuildUserMessage(user),
         AssistantMessageItem assistant => BuildAssistantMessage(assistant),
+        IpcToolCallItem tool when SkillProjection.IsSkillToolCall(tool) =>
+            new SkillInvocationCard(SkillProjection.ProjectInvocation(tool, _knownSkills)),
         IpcToolCallItem tool => BuildToolCall(tool),
         PlanItem plan => BuildPlan(plan),
         NoticeItem notice => BuildNotice(notice),
@@ -1588,7 +1640,7 @@ public sealed class ConversationView : UserControl
 
         }
 
-        return new Border
+        var container = new Border
         {
             Margin = new Thickness(
                 ConversationMetrics.Gutter,
@@ -1597,6 +1649,23 @@ public sealed class ConversationView : UserControl
                 ConversationMetrics.GapDefault),
             Child = stack,
         };
+
+        if (_contextMenus is not null)
+        {
+            var msgId = item.Id;
+            var msgText = item.Text;
+            ContextMenuBuilder.Attach(
+                container,
+                _contextMenus,
+                () => new ContextMenuTarget(
+                    Surface: ContextMenuSurfaces.ConversationMessage,
+                    TargetId: msgId,
+                    DisplayText: msgText,
+                    Role: "user"),
+                onError: (id, ex) => Console.Error.WriteLine($"[context-menu] {id} 失败：{ex.Message}"));
+        }
+
+        return container;
     }
 
     private Control BuildAssistantMessage(AssistantMessageItem item)
@@ -1664,7 +1733,7 @@ public sealed class ConversationView : UserControl
 
         // 相邻 assistant 消息之间 12px（dsh ChatView.module.css:77-93）。
         // 原来统一 6px：连续几条助手消息会挤成一坨，读起来分不清边界。
-        return new Border
+        var container = new Border
         {
             Margin = new Thickness(
                 ConversationMetrics.Gutter, ConversationMetrics.GapAssistant,
@@ -1672,6 +1741,23 @@ public sealed class ConversationView : UserControl
             Padding = new Thickness(2, 4),
             Child = stack,
         };
+
+        if (_contextMenus is not null)
+        {
+            var msgId = item.Id;
+            var msgText = item.Text;
+            ContextMenuBuilder.Attach(
+                container,
+                _contextMenus,
+                () => new ContextMenuTarget(
+                    Surface: ContextMenuSurfaces.ConversationMessage,
+                    TargetId: msgId,
+                    DisplayText: msgText,
+                    Role: "assistant"),
+                onError: (id, ex) => Console.Error.WriteLine($"[context-menu] {id} 失败：{ex.Message}"));
+        }
+
+        return container;
     }
 
     /// <summary>用户对某条消息做了评价。</summary>

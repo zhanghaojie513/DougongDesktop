@@ -26,12 +26,18 @@ public sealed class UiExtensionLoader : IDisposable
     private readonly SlotRegistry _slots;
     private readonly Action<string> _log;
     private readonly List<LoadedExtension> _loaded = [];
+    private readonly ContextMenuRegistry? _contextMenus;
 
-    public UiExtensionLoader(SlotRegistry slots, Action<string>? log = null, DiagnosticsLog? diagnostics = null)
+    public UiExtensionLoader(
+        SlotRegistry slots,
+        Action<string>? log = null,
+        DiagnosticsLog? diagnostics = null,
+        ContextMenuRegistry? contextMenus = null)
     {
         _slots = slots;
         _log = log ?? (_ => { });
         _diagnostics = diagnostics;
+        _contextMenus = contextMenus;
     }
 
     /// <summary>
@@ -196,6 +202,26 @@ public sealed class UiExtensionLoader : IDisposable
             return ExtensionLoadResult.Failed(fileName, $"注册失败：{ex.Message}");
         }
 
+        IDisposable? menuHandle = null;
+        if (_contextMenus is not null && extension is IContextMenuContributor contributor)
+        {
+            try
+            {
+                // 强制标为 Installed，不信任插件自报 Origin
+                var normalized = contributor.GetContextMenuContributions()
+                    .Select(c => c with { Origin = origin });
+                menuHandle = _contextMenus.RegisterMany(normalized);
+            }
+            catch (Exception ex)
+            {
+                _log($"[ui-plugin] {extension.Id} 注册右键菜单失败（已隔离）：{ex.Message}");
+            }
+        }
+
+        var combinedHandle = menuHandle is null
+            ? handle
+            : new CombinedHandle(handle, menuHandle);
+
         RecordDiag(extension, "register", registerStarted, new Dictionary<string, object?>
         {
             ["outcome"] = "Succeeded",
@@ -203,11 +229,23 @@ public sealed class UiExtensionLoader : IDisposable
             ["priority"] = priority,
         });
 
-        var loaded = new LoadedExtension(extension, context, handle, fileName, origin);
+        var loaded = new LoadedExtension(extension, context, combinedHandle, fileName, origin);
         _loaded.Add(loaded);
         _log($"[ui-plugin] 已加载 {extension.Id}（{extension.DisplayName}）→ {extension.SlotKey}");
 
         return ExtensionLoadResult.Loaded(fileName, extension.Id, extension.DisplayName);
+    }
+
+    private sealed class CombinedHandle(IDisposable first, IDisposable second) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            second.Dispose();
+            first.Dispose();
+        }
     }
 
     /// <summary>

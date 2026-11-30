@@ -121,6 +121,16 @@ public sealed class RightDock : UserControl, IDisposable
     /// <summary>向右栏 tab 注册表注册一个自定义或覆写面板；释放返回句柄即可卸载。</summary>
     public IDisposable RegisterTab(RightDockTabDescriptor descriptor) => _tabRegistry.Register(descriptor);
 
+    private ContextMenuRegistry? _contextMenus;
+
+    /// <summary>绑定右键菜单扩展注册表（P8e E8），供文件树行动态挂载右键菜单。</summary>
+    public void BindContextMenus(ContextMenuRegistry registry)
+    {
+        _contextMenus = registry ?? throw new ArgumentNullException(nameof(registry));
+        if (_latestDirectory is not null)
+            SetTabContent(Keys.Files, BuildFilesTab(_latestDirectory));
+    }
+
     /// <summary>
     /// 将 <see cref="ReservedSlots.RightDockTabs"/> 插件槽位桥接到 <see cref="TabRegistry"/>，
     /// 使第三方 UI 插件无需修改 RightDock 源码即可贡献右栏 tab。
@@ -621,6 +631,21 @@ public sealed class RightDock : UserControl, IDisposable
             else
                 button.Click += (_, _) => FileSelected?.Invoke(path);
 
+            if (_contextMenus is not null)
+            {
+                var capturedName = entry.Name;
+                var capturedIsDir = entry.IsDirectory;
+                ContextMenuBuilder.Attach(
+                    button,
+                    _contextMenus,
+                    () => new ContextMenuTarget(
+                        Surface: ContextMenuSurfaces.FileTreeItem,
+                        TargetId: path,
+                        DisplayText: capturedName,
+                        IsDirectory: capturedIsDir),
+                    onError: (id, ex) => Console.Error.WriteLine($"[context-menu] {id} 失败：{ex.Message}"));
+            }
+
             list.Children.Add(button);
         }
 
@@ -713,6 +738,23 @@ public sealed class RightDock : UserControl, IDisposable
         {
             return Hint("本回合没有改动文件。\n\n" +
                         "（比对的是文件内容哈希，改动后又改回去不会被误报。）");
+        }
+
+        // P8d D3：有结构化文件交付物时，直接渲染可展开行级 diff + 预览直达的 DeliverableCard
+        if (_latestDiff.Files is { Count: > 0 } files)
+        {
+            var card = new DeliverableCard(allowDismiss: false);
+            card.Apply(files);
+            card.OpenFileRequested += path => FileSelected?.Invoke(path);
+
+            return new ScrollArea
+            {
+                Content = card,
+                Orientation = ScrollAreaOrientation.Vertical,
+                OverlayScrollbarMode = ScrollAreaScrollbarMode.Always,
+                FadeLength = 0,
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            };
         }
 
         var list = new StackPanel { Spacing = 6, Margin = new Thickness(9, 8) };

@@ -103,6 +103,16 @@ public static class Program
         failures += Check("plugins-view-shows-load-diagnostics-and-actions", PluginsViewShowsLoadDiagnosticsAndActions);
         failures += Check("user-question-ipc-and-draft-roundtrip", UserQuestionIpcAndDraftRoundtrip);
         failures += Check("ask-user-question-card-attaches-and-submits", AskUserQuestionCardAttachesAndSubmits);
+        failures += Check("goal-strip-ipc-and-projection", GoalStripIpcAndProjection);
+        failures += Check("composer-goal-strip-renders-and-dispatches", ComposerGoalStripRendersAndDispatches);
+        failures += Check("background-jobs-ipc-and-streaming-store", BackgroundJobsIpcAndStreamingStore);
+        failures += Check("background-tasks-bar-expands-streams-and-stops", BackgroundTasksBarExpandsStreamsAndStops);
+        failures += Check("skill-ipc-and-slash-command-projection", SkillIpcAndSlashCommandProjection);
+        failures += Check("skill-invocation-card-renders-and-expands", SkillInvocationCardRendersAndExpands);
+        failures += Check("context-menu-registry-orders-overrides-and-unloads", ContextMenuRegistryOrdersOverridesAndUnloads);
+        failures += Check("context-menu-builder-attaches-to-dock-and-conversation", ContextMenuBuilderAttachesToDockAndConversation);
+        failures += Check("deliverable-diff-roundtrips-and-projects-hunks", DeliverableDiffRoundtripsAndProjectsHunks);
+        failures += Check("deliverable-card-expands-diff-and-opens-preview", DeliverableCardExpandsDiffAndOpensPreview);
 
         Console.WriteLine();
         Console.WriteLine(failures == 0
@@ -2243,6 +2253,36 @@ public static class Program
         // ask_user_question 附着卡片：真实支持多题切换、单选/多选/自定义输入、提交与超时锁定，与'无卡片'冲突。
         "ask-user-question-card-attaches-and-submits" => VerifyAskUserQuestionCardCounterProof(),
 
+        // 目标条带契约与投影：真实往返 goal/update & goal/updated 并按四阶段投影动作，与'无目标条带'冲突。
+        "goal-strip-ipc-and-projection" => VerifyGoalStripProjectionCounterProof(),
+
+        // 输入区目标条带控件：真实隐藏无目标、渲染阶段徽章/轮次/阻塞原因并转发按钮动作，与'无条带控件'冲突。
+        "composer-goal-strip-renders-and-dispatches" => VerifyComposerGoalStripCounterProof(),
+
+        // 后台任务契约与流式缓冲：真实往返 job/list|read|stop 并按游标防重追加，与'无后台任务仓储'冲突。
+        "background-jobs-ipc-and-streaming-store" => VerifyBackgroundJobStoreCounterProof(),
+
+        // 后台任务托盘控件：真实折叠/展开流式输出（ScrollArea + CopyButton）并触发停止动作，与'无后台任务面板'冲突。
+        "background-tasks-bar-expands-streams-and-stops" => VerifyBackgroundTasksBarCounterProof(),
+
+        // Skill 契约与斜杠投影：真实往返 skill/list|listed、过滤不可触发项并生成 skill:<name>，与'无 Skill 投影'冲突。
+        "skill-ipc-and-slash-command-projection" => VerifySkillProjectionCounterProof(),
+
+        // Skill 调用卡片：真实渲染 /skill 徽标、来源、状态、复制与可展开正文，与'退回通用卡片'冲突。
+        "skill-invocation-card-renders-and-expands" => VerifySkillInvocationCardCounterProof(),
+
+        // 右键菜单注册表：真实支持多表面/通配符、优先级覆写、异常隔离与插件卸载零残留，与'无扩展点'冲突。
+        "context-menu-registry-orders-overrides-and-unloads" => VerifyContextMenuRegistryCounterProof(),
+
+        // 右键菜单构建器：真实挂载到 RightDock 文件树并按分组插入分隔线与触发回调，与'无右键菜单'冲突。
+        "context-menu-builder-attaches-to-dock-and-conversation" => VerifyContextMenuBuilderCounterProof(),
+
+        // 交付物差异与投影：真实往返 WorkspaceChangedEvent.Files 并解析增删改/二进制/逐行 hunk，与'无行级 diff 数据'冲突。
+        "deliverable-diff-roundtrips-and-projects-hunks" => VerifyDeliverableProjectionCounterProof(),
+
+        // 交付物卡片控件：真实展开行级差异并转发预览打开事件，与'纯文本变更描述'冲突。
+        "deliverable-card-expands-diff-and-opens-preview" => VerifyDeliverableCardCounterProof(),
+
         _ => null,
     };
 
@@ -3434,21 +3474,11 @@ public static class Program
     {
         var conv = new ConversationView();
         var req = BuildSampleQuestionRequest(DateTimeOffset.Now.AddMinutes(5));
-        var card = new AskUserQuestionCard(req, conv.QuestionDrafts);
 
         UserQuestionResponse? submitted = null;
-        card.Responded += r =>
-        {
-            submitted = r;
-            conv.ResolveQuestion(req.RequestId);
-            conv.Composer.SetQuestionPending(false);
-        };
-
-        conv.AddQuestion(card);
-        conv.Composer.SetQuestionPending(true, "部署方式");
-
-        if (!conv.PendingQuestions.ContainsKey(req.RequestId))
-            return "AddQuestion 后 PendingQuestions 未登记该卡片";
+        conv.QuestionResponded += response => submitted = response;
+        conv.SelectQuestionSession(req.SessionId);
+        var card = conv.AddQuestion(req);
         if (!conv.Composer.IsQuestionPending)
             return "SetQuestionPending(true) 后 Composer.IsQuestionPending 应为 true";
 
@@ -3468,6 +3498,13 @@ public static class Program
         if (card.SubmitButton.IsEnabled)
             return "仅答完 1/2 题时提交按钮不应启用";
 
+        conv.SelectQuestionSession("session-b");
+        if (conv.Composer.IsQuestionPending || conv.GetLogicalDescendants().Contains(card))
+            return "其他会话不能显示本会话的提问或保留输入锁";
+        conv.SelectQuestionSession(req.SessionId);
+        if (!conv.Composer.IsQuestionPending || !card.Draft.GetSelected("q1").SequenceEqual(["独立安装包"]))
+            return "回到原会话后必须恢复草稿和输入锁";
+
         // 切到第 2 题（多选 + 自定义补充）
         card.SelectQuestion(1);
         if (card.ActiveQuestionIndex != 1)
@@ -3485,7 +3522,7 @@ public static class Program
 
         if (submitted is null || submitted.Cancelled || submitted.Answers.Count != 2)
             return "点击提交后未回传完整的 2 题 UserQuestionResponse";
-        if (!card.IsResolved || conv.PendingQuestions.Count != 0 || conv.Composer.IsQuestionPending)
+        if (!card.IsResolved || conv.Composer.IsQuestionPending)
             return "提交后卡片状态、待决集合或输入区锁未解除";
         if (conv.QuestionDrafts.Count != 0)
             return "提交后应清空对应 RequestId 的草稿";
@@ -3494,11 +3531,23 @@ public static class Program
 
         // 超时请求必须立即锁定且拒绝提交
         var expiredReq = BuildSampleQuestionRequest(DateTimeOffset.Now.AddSeconds(-2));
-        var expiredCard = new AskUserQuestionCard(expiredReq);
+        submitted = null;
+        var expiredCard = conv.AddQuestion(expiredReq with { RequestId = "expired" });
+        if (submitted is not { RequestId: "expired", Cancelled: true } || conv.Composer.IsQuestionPending)
+            return "提问超时应结束请求并解除输入锁";
         if (!expiredCard.IsExpired || !expiredCard.IsResolved || expiredCard.TimerText != "已超时")
             return $"已过期请求应立刻进入超时锁定态（expired={expiredCard.IsExpired}, timer={expiredCard.TimerText}）";
         if (expiredCard.Submit())
             return "已超时卡片不应允许提交";
+
+        conv.SelectQuestionSession("session-b");
+        conv.AddQuestion(expiredReq with { RequestId = "queued-expired" });
+        var next = conv.AddQuestion(req with { RequestId = "queued-next" });
+        conv.SelectQuestionSession(req.SessionId);
+        if (submitted?.RequestId != "queued-expired" || !conv.Composer.IsQuestionPending
+            || !conv.GetLogicalDescendants().Contains(next))
+            return "回到原会话时应自动跳过已超时问题并显示队列中的下一题";
+        next.Cancel();
 
         return null;
     }
@@ -3552,6 +3601,781 @@ public static class Program
         card.ToggleOption("q2", "无头 UI 检查");
         return card.SubmitButton.IsEnabled && card.QuestionTabs.Items.Count == 2
             ? "AskUserQuestionCard 确已支持多题切换与提交启用，与'卡片未实现'冲突——断言能发现差异"
+            : null;
+    }
+
+    /// <summary>
+    /// 目标条带 IPC 往返与四阶段投影（P8d D6）。
+    /// </summary>
+    private static string? GoalStripIpcAndProjection()
+    {
+        var opts = DesktopProtocol.Json;
+
+        ClientCommand cmd = new UpdateGoalCommand
+        {
+            RequestId = "r-goal-1",
+            SessionId = "sess-1",
+            Action = GoalCommandAction.Pause,
+        };
+        var cmdJson = System.Text.Json.JsonSerializer.Serialize(cmd, typeof(ClientCommand), opts);
+        var cmdBack = System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(cmdJson, opts) as UpdateGoalCommand;
+        if (cmdBack is null || cmdBack.Action != GoalCommandAction.Pause || cmdBack.SessionId != "sess-1")
+            return $"UpdateGoalCommand 往返失败：{cmdJson}";
+
+        var active = new SessionGoalSnapshot("g1", 1, "补齐 D6 目标条带", GoalPhaseKind.Active, 2, 8);
+        ServerEvent evt = new GoalUpdatedEvent
+        {
+            Sequence = 15,
+            SessionId = "sess-1",
+            Goal = active,
+        };
+        var evtJson = System.Text.Json.JsonSerializer.Serialize(evt, typeof(ServerEvent), opts);
+        var evtBack = System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(evtJson, opts) as GoalUpdatedEvent;
+        if (evtBack is null || evtBack.Goal?.Objective != "补齐 D6 目标条带" || evtBack.Goal.Phase != GoalPhaseKind.Active)
+            return $"GoalUpdatedEvent 往返失败：{evtJson}";
+
+        if (GoalStripProjection.Project(null).IsVisible)
+            return "无目标时 GoalStripProjection 应返回 IsVisible=false";
+
+        var vActive = GoalStripProjection.Project(active);
+        if (!vActive.IsVisible || vActive.PhaseLabel != "进行中" || vActive.RoundSummary != "第 2/8 轮"
+            || !vActive.CanPause || vActive.CanResume || !vActive.CanComplete || !vActive.CanClear)
+        {
+            return $"Active 投影异常：{vActive}";
+        }
+
+        var vPaused = GoalStripProjection.Project(active with { Phase = GoalPhaseKind.Paused });
+        if (vPaused.PhaseLabel != "已暂停" || vPaused.CanPause || !vPaused.CanResume || !vPaused.CanComplete)
+            return $"Paused 投影异常：{vPaused}";
+
+        var vBlocked = GoalStripProjection.Project(new SessionGoalSnapshot(
+            "g1", 2, "补齐 D6 目标条带", GoalPhaseKind.Blocked, 8, 8, "missing_env", "缺少 API Key"));
+        if (vBlocked.PhaseLabel != "已阻塞"
+            || !vBlocked.RoundSummary.Contains("已达上限", StringComparison.Ordinal)
+            || vBlocked.BlockedDetail?.Contains("缺少 API Key", StringComparison.Ordinal) != true
+            || !vBlocked.CanResume || vBlocked.CanComplete)
+        {
+            return $"Blocked 投影异常：{vBlocked}";
+        }
+
+        var vComplete = GoalStripProjection.Project(active with { Phase = GoalPhaseKind.Complete });
+        if (vComplete.PhaseLabel != "已完成" || vComplete.CanPause || vComplete.CanResume || vComplete.CanComplete || !vComplete.CanClear)
+            return $"Complete 投影异常：{vComplete}";
+
+        return null;
+    }
+
+    /// <summary>
+    /// Composer 目标条带控件（P8d D6）：验证默认隐藏不占位、应用目标后展示徽章/轮次/阻塞详情并转发快捷操作。
+    /// </summary>
+    private static string? ComposerGoalStripRendersAndDispatches()
+    {
+        var composer = new Composer();
+        if (composer.GoalStrip.IsVisible)
+            return "无目标时 Composer.GoalStrip 必须默认隐藏（IsVisible=false）";
+
+        var actions = new List<GoalCommandAction>();
+        composer.GoalActionRequested += a => actions.Add(a);
+
+        var active = new SessionGoalSnapshot("g1", 1, "完成会话增强 D6", GoalPhaseKind.Active, 3, 10);
+        composer.SetGoal(active);
+
+        if (!composer.GoalStrip.IsVisible)
+            return "SetGoal(active) 后 GoalStrip 仍不可见";
+        if (!composer.GoalStrip.PauseButton.IsVisible
+            || composer.GoalStrip.ResumeButton.IsVisible
+            || !composer.GoalStrip.CompleteButton.IsVisible
+            || !composer.GoalStrip.ClearButton.IsVisible)
+        {
+            return "Active 状态下目标条带按钮显隐不符合预期";
+        }
+        if (composer.GoalStrip.PauseButton.Variant != ButtonVariant.Ghost)
+            return $"目标条带动作按钮 Variant 期望 Ghost，实际 {composer.GoalStrip.PauseButton.Variant}";
+
+        var texts = CollectTexts(composer.GoalStrip).ToArray();
+        if (!texts.Any(t => t.Contains("进行中", StringComparison.Ordinal))
+            || !texts.Any(t => t.Contains("完成会话增强 D6", StringComparison.Ordinal))
+            || !texts.Any(t => t.Contains("第 3/10 轮", StringComparison.Ordinal)))
+        {
+            return "Active 目标条带缺少阶段/目标正文/轮次文本";
+        }
+
+        composer.GoalStrip.PauseButton.RaiseEvent(
+            new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+
+        var blocked = new SessionGoalSnapshot("g1", 2, "完成会话增强 D6", GoalPhaseKind.Blocked, 4, 10, "auth", "需登录");
+        composer.SetGoal(blocked);
+        if (!composer.GoalStrip.ResumeButton.IsVisible || composer.GoalStrip.PauseButton.IsVisible)
+            return "Blocked 状态下应显示「继续」并隐藏「暂停」";
+        if (!CollectTexts(composer.GoalStrip).Any(t => t.Contains("需登录", StringComparison.Ordinal)))
+            return "Blocked 状态下未展示阻塞原因文本";
+
+        composer.GoalStrip.ResumeButton.RaiseEvent(
+            new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+
+        if (!actions.SequenceEqual([GoalCommandAction.Pause, GoalCommandAction.Resume]))
+            return $"目标条带按钮点击事件序列异常：[{string.Join(", ", actions)}]";
+
+        composer.SetGoal(null);
+        if (composer.GoalStrip.IsVisible)
+            return "SetGoal(null) 后 GoalStrip 未重新隐藏";
+
+        // 从两个新会话入口分别离开带目标和任务的会话，再投递旧会话的延迟响应。
+        var window = new DougongDesktop.App.Views.MainWindow();
+        const System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var type = window.GetType();
+        var conversation = (ConversationView)type.GetField("_conversation", flags)!.GetValue(window)!;
+        void Invoke(string method, object argument) =>
+            type.GetMethod(method, flags)!.Invoke(window, [argument]);
+        var goal = new GoalUpdatedEvent { Sequence = 1, SessionId = "old", Goal = active };
+        var job = new BackgroundJobInfo("job", "old", "echo ok", BackgroundJobState.Finished, DateTimeOffset.Now);
+        var jobs = new JobsListedEvent { Sequence = 2, SessionId = "old", Jobs = [job] };
+        var output = new JobOutputEvent { Sequence = 3, SessionId = "old", Job = job, OutputDelta = "" };
+
+        foreach (var fromPalette in new[] { false, true })
+        {
+            Invoke("SelectSession", "old");
+            Invoke("OnEngineEvent", goal);
+            Invoke("OnEngineEvent", jobs);
+            if (!conversation.Composer.GoalStrip.IsVisible || !conversation.BackgroundTasks.IsVisible)
+                return "当前会话应显示自己的目标和任务";
+            if (fromPalette) Invoke("RunCommand", CommandPaletteModule.NewSession);
+            else Invoke("OnSidebarSelect", SidebarView.NewSessionKey);
+            Invoke("OnEngineEvent", goal);
+            Invoke("OnEngineEvent", jobs);
+            Invoke("OnEngineEvent", output);
+            if (conversation.Composer.GoalStrip.IsVisible || conversation.BackgroundTasks.IsVisible)
+                return "新会话不应残留旧目标或被延迟任务响应重新填入";
+        }
+
+        return null;
+    }
+
+    private static string? VerifyGoalStripProjectionCounterProof()
+    {
+        var active = new SessionGoalSnapshot("g1", 1, "目标", GoalPhaseKind.Active, 1, 5);
+        var view = GoalStripProjection.Project(active);
+        return view.IsVisible && view.PhaseLabel == "进行中" && view.CanPause
+            ? "GoalStripProjection 确已把 Active 目标投影为可见进行中状态，与'未实现投影'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyComposerGoalStripCounterProof()
+    {
+        var composer = new Composer();
+        composer.SetGoal(new SessionGoalSnapshot("g1", 1, "目标", GoalPhaseKind.Active, 1, 5));
+        return composer.GoalStrip.IsVisible && composer.GoalStrip.PauseButton.IsVisible
+            ? "Composer.GoalStrip 确已在输入区上方渲染并展示暂停按钮，与'无目标条带'冲突——断言能发现差异"
+            : null;
+    }
+
+    /// <summary>
+    /// 后台任务 IPC 往返与流式游标去重缓冲（P8d D5）。
+    /// </summary>
+    private static string? BackgroundJobsIpcAndStreamingStore()
+    {
+        var opts = DesktopProtocol.Json;
+
+        ClientCommand listCmd = new ListJobsCommand { RequestId = "r-jl", SessionId = "s1" };
+        ClientCommand readCmd = new ReadJobOutputCommand { RequestId = "r-jr", SessionId = "s1", JobId = "j1", Cursor = 42 };
+        ClientCommand stopCmd = new StopJobCommand { RequestId = "r-js", SessionId = "s1", JobId = "j1" };
+
+        if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(
+                System.Text.Json.JsonSerializer.Serialize(listCmd, typeof(ClientCommand), opts), opts) is not ListJobsCommand)
+            return "ListJobsCommand 往返失败";
+        if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(
+                System.Text.Json.JsonSerializer.Serialize(readCmd, typeof(ClientCommand), opts), opts) is not ReadJobOutputCommand { Cursor: 42 })
+            return "ReadJobOutputCommand 往返失败";
+        if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(
+                System.Text.Json.JsonSerializer.Serialize(stopCmd, typeof(ClientCommand), opts), opts) is not StopJobCommand { JobId: "j1" })
+            return "StopJobCommand 往返失败";
+
+        var t0 = DateTimeOffset.Now;
+        var doneJob = new BackgroundJobInfo("j-done", "s1", "echo ok", BackgroundJobState.Finished, t0.AddMinutes(-1), ExitCode: 0, NextCursor: 3, TotalBytes: 3);
+        var runJob = new BackgroundJobInfo("j-run", "s1", "dotnet watch", BackgroundJobState.Running, t0.AddSeconds(-30), NextCursor: 0, TotalBytes: 0);
+
+        ServerEvent listEvt = new JobsListedEvent { Sequence = 20, SessionId = "s1", Jobs = [doneJob, runJob] };
+        ServerEvent outEvt = new JobOutputEvent { Sequence = 21, SessionId = "s1", Job = runJob with { NextCursor = 6, TotalBytes = 6 }, OutputDelta = "line1\n" };
+
+        if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(
+                System.Text.Json.JsonSerializer.Serialize(listEvt, typeof(ServerEvent), opts), opts) is not JobsListedEvent { Jobs.Count: 2 })
+            return "JobsListedEvent 往返失败";
+        if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(
+                System.Text.Json.JsonSerializer.Serialize(outEvt, typeof(ServerEvent), opts), opts) is not JobOutputEvent { OutputDelta: "line1\n" })
+            return "JobOutputEvent 往返失败";
+
+        var store = new BackgroundJobStore();
+        store.ApplyList([doneJob, runJob]);
+        if (store.Entries[0].Info.Id != "j-run")
+            return "运行中任务应排在已完成任务之前";
+
+        store.ToggleExpanded("j-run");
+        store.ApplyOutput(runJob with { NextCursor = 6, TotalBytes = 6 }, "line1\n");
+        store.ApplyOutput(runJob with { NextCursor = 6, TotalBytes = 6 }, "line1\n");
+        // 停止确认没有正文，不能消费日志；两个从零开始的响应可能相互重叠。
+        store.ApplyOutput(runJob with { NextCursor = 12, TotalBytes = 12 }, "");
+        store.ApplyOutput(runJob with { NextCursor = 12, TotalBytes = 12 }, "line1\nline2\n");
+        // 重复/过期游标不得重复追加
+        store.ApplyOutput(runJob with { NextCursor = 6, TotalBytes = 6 }, "DUP\n");
+
+        // 列表刷新必须保留输出缓冲、游标与展开状态
+        store.ApplyList([doneJob, runJob with { NextCursor = 12, TotalBytes = 12 }]);
+        var entry = store.Find("j-run");
+        if (entry is null || !entry.IsExpanded || entry.Cursor != 12 || entry.Output != "line1\nline2\n")
+            return $"流式输出或刷新保留异常（expanded={entry?.IsExpanded}, cursor={entry?.Cursor}, out={entry?.Output}）";
+
+        return null;
+    }
+
+    /// <summary>
+    /// 后台任务托盘控件（P8d D5）：默认隐藏不占位，展开后展示任务行、增量流式输出（ScrollArea + CopyButton）与停止按钮。
+    /// </summary>
+    private static string? BackgroundTasksBarExpandsStreamsAndStops()
+    {
+        var conv = new ConversationView();
+        var bar = conv.BackgroundTasks;
+        if (bar.IsVisible)
+            return "无后台任务时 BackgroundTasksBar 必须隐藏不占位";
+
+        var polls = new List<(string Id, long Cursor)>();
+        var stops = new List<string>();
+        bar.OutputPollRequested += (id, cursor) => polls.Add((id, cursor));
+        bar.StopRequested += id => stops.Add(id);
+
+        var t0 = DateTimeOffset.Now;
+        var running = new BackgroundJobInfo("j-run", "s1", "dotnet build -c Release", BackgroundJobState.Running, t0, NextCursor: 0, TotalBytes: 0);
+        var finished = new BackgroundJobInfo("j-ok", "s1", "echo done", BackgroundJobState.Finished, t0.AddSeconds(-20), ExitCode: 0, NextCursor: 5, TotalBytes: 5);
+
+        bar.ApplyList([running, finished]);
+        if (!bar.IsVisible || bar.IsTrayExpanded)
+            return "收到后台任务后托盘应可见且初始保持收起汇总条";
+        if (!CollectTexts(bar).Any(t => t.Contains("1 个运行中 / 共 2 个", StringComparison.Ordinal)))
+            return "托盘汇总行未显示「1 个运行中 / 共 2 个」";
+
+        // 展开运行中任务的输出面板 → 自动展开托盘并按游标 0 发起首轮拉取
+        bar.ToggleJobOutput("j-run");
+        if (!bar.IsTrayExpanded || polls.Count != 1 || polls[0] != ("j-run", 0))
+            return $"ToggleJobOutput 未触发首轮游标拉取（expanded={bar.IsTrayExpanded}, polls={polls.Count}）";
+
+        bar.ApplyOutput(running with { NextCursor = 10, TotalBytes = 10 }, "Step 1 OK\n");
+        bar.ApplyOutput(running with { NextCursor = 20, TotalBytes = 20 }, "Step 2 OK\n");
+
+        var scroll = bar.GetLogicalDescendants().OfType<ScrollArea>().FirstOrDefault();
+        if (scroll is null)
+            return "展开的流式输出面板未使用 Arc ScrollArea";
+
+        var copyBtn = bar.GetLogicalDescendants().OfType<CopyButton>().FirstOrDefault();
+        if (copyBtn is null || copyBtn.Value != "Step 1 OK\nStep 2 OK\n")
+            return $"流式输出面板缺少绑定完整输出的 Arc CopyButton（实际 Value={copyBtn?.Value ?? "(null)"}）";
+
+        var stopBtn = bar.GetLogicalDescendants()
+            .OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => b.Content?.ToString() == "停止");
+        if (stopBtn is null || stopBtn.Variant != ButtonVariant.Danger)
+            return "运行中任务缺少 Danger 变体的「停止」Arc Button";
+
+        stopBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (!stops.SequenceEqual(["j-run"]))
+            return $"点击「停止」未触发 StopRequested(j-run)，实际 [{string.Join(", ", stops)}]";
+
+        bar.ApplyList([running with { State = BackgroundJobState.Finished, NextCursor = 25 }]);
+        if (polls.Last() != ("j-run", 20))
+            return "已展开任务停止时应从已读位置补拉最终日志";
+        bar.ApplyOutput(running with { State = BackgroundJobState.Finished, NextCursor = 25 }, "done\n");
+        if (bar.Store.Find("j-run")?.Output != "Step 1 OK\nStep 2 OK\ndone\n")
+            return "停止任务后最终日志未完整保留";
+
+        bar.Clear();
+        if (bar.IsVisible || bar.Store.TotalCount != 0)
+            return "Clear() 后 BackgroundTasksBar 未清空并隐藏";
+
+        return null;
+    }
+
+    private static string? VerifyBackgroundJobStoreCounterProof()
+    {
+        var store = new BackgroundJobStore();
+        var job = new BackgroundJobInfo("j1", "s1", "echo hi", BackgroundJobState.Running, DateTimeOffset.Now);
+        store.ApplyList([job]);
+        store.ApplyOutput(job with { NextCursor = 3, TotalBytes = 3 }, "hi\n");
+        return store.Find("j1")?.Output == "hi\n"
+            ? "BackgroundJobStore 确已按游标增量追加流式输出，与'无流式输出缓冲'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyBackgroundTasksBarCounterProof()
+    {
+        var bar = new BackgroundTasksBar();
+        var job = new BackgroundJobInfo("j1", "s1", "echo hi", BackgroundJobState.Running, DateTimeOffset.Now);
+        bar.ApplyList([job]);
+        bar.ToggleJobOutput("j1");
+        return bar.IsVisible && bar.IsTrayExpanded && bar.GetLogicalDescendants().OfType<ScrollArea>().Any()
+            ? "BackgroundTasksBar 确已展开并通过 Arc ScrollArea 渲染输出，与'无后台任务面板'冲突——断言能发现差异"
+            : null;
+    }
+
+    /// <summary>
+    /// Skill IPC 往返与 `/` 斜杠命令投影（P8d D7）。
+    /// </summary>
+    private static string? SkillIpcAndSlashCommandProjection()
+    {
+        var opts = DesktopProtocol.Json;
+
+        ClientCommand cmd = new ListSkillsCommand { RequestId = "r-sk", Workspace = "/tmp/ws" };
+        if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(
+                System.Text.Json.JsonSerializer.Serialize(cmd, typeof(ClientCommand), opts), opts)
+            is not ListSkillsCommand { Workspace: "/tmp/ws" })
+        {
+            return "ListSkillsCommand 往返失败";
+        }
+
+        ClientCommand start = new StartTurnCommand
+        {
+            RequestId = "r-start", SessionId = "s", Input = "/user-only 检查发布", UserSkill = "user-only",
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(start, opts);
+        if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(json, opts)
+            is not StartTurnCommand { UserSkill: "user-only", Input: "/user-only 检查发布" })
+            return "用户显式选择的 Skill 与附加文本必须同时抵达引擎";
+
+        var skills = new SkillInfo[]
+        {
+            new("code-review", "架构复审", "提交前", "workspace", UserInvocable: true, ModelInvocable: true),
+            new("internal-only", "仅模型内部用", null, "user", UserInvocable: false, ModelInvocable: true),
+            new("code-review", "重复项应去重", null, "user", UserInvocable: true, ModelInvocable: true),
+        };
+
+        ServerEvent evt = new SkillsListedEvent { Sequence = 30, Skills = skills };
+        if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(
+                System.Text.Json.JsonSerializer.Serialize(evt, typeof(ServerEvent), opts), opts)
+            is not SkillsListedEvent { Skills.Count: 3 })
+        {
+            return "SkillsListedEvent 往返失败";
+        }
+
+        var slash = SkillProjection.ToSlashCommands(skills);
+        if (slash.Count != 1 || slash[0].CommandId != "skill:code-review" || slash[0].Name != "code-review")
+            return $"SkillProjection.ToSlashCommands 过滤/去重异常（count={slash.Count}）";
+
+        if (!SkillProjection.TryParseSkillCommandId("skill:code-review", out var parsedName) || parsedName != "code-review")
+            return "TryParseSkillCommandId 未解析出 code-review";
+        if (SkillProjection.TryParseSkillCommandId("clear", out _))
+            return "内置命令 clear 不应被误判为 Skill 命令";
+
+        var prompt = SkillProjection.FormatInvocationPrompt("code-review", "检查 MainWindow.cs");
+        if (!prompt.Contains("code-review", StringComparison.Ordinal) || !prompt.Contains("MainWindow.cs", StringComparison.Ordinal))
+            return $"FormatInvocationPrompt 输出异常：{prompt}";
+
+        var skillCall = new DougongDesktop.Ipc.ToolCallItem
+        {
+            Id = "t1", At = DateTimeOffset.Now, InvocationId = "i1", ToolName = "skill",
+            ArgumentsJson = "{\"name\":\"code-review\"}", Status = DougongDesktop.Ipc.ToolCallStatus.Succeeded,
+        };
+        var readCall = skillCall with { ToolName = "read_file" };
+        if (!SkillProjection.IsSkillToolCall(skillCall) || SkillProjection.IsSkillToolCall(readCall))
+            return "IsSkillToolCall 识别异常";
+
+        return null;
+    }
+
+    /// <summary>
+    /// Skill 调用卡片（P8d D7）：验证专用卡片展示 `/name` 徽标、来源、状态、复制与可展开正文。
+    /// </summary>
+    private static string? SkillInvocationCardRendersAndExpands()
+    {
+        var known = new SkillInfo[]
+        {
+            new("code-review", "按架构守卫检查变更", null, "workspace", true, true),
+        };
+
+        var tool = new DougongDesktop.Ipc.ToolCallItem
+        {
+            Id = "sk-1",
+            At = DateTimeOffset.Now,
+            InvocationId = "inv-sk-1",
+            ToolName = "skill",
+            ArgumentsJson = "{\"name\":\"code-review\",\"arguments\":\"src/App\"}",
+            ResultText = "# Code Review\n步骤 1：核对分层边界\n步骤 2：核对反证",
+            Status = DougongDesktop.Ipc.ToolCallStatus.Succeeded,
+            ExecutionElapsed = TimeSpan.FromMilliseconds(220),
+        };
+
+        var view = SkillProjection.ProjectInvocation(tool, known);
+        var card = new SkillInvocationCard(view);
+
+        var texts = CollectTexts(card).ToArray();
+        if (!texts.Any(t => t.Contains("/code-review", StringComparison.Ordinal)))
+            return "SkillInvocationCard 缺少 `/code-review` 技能徽标";
+        if (!texts.Any(t => t.Contains("已加载", StringComparison.Ordinal)))
+            return "SkillInvocationCard 缺少中文状态「已加载」";
+        if (!texts.Any(t => t.Contains("工作区 Skill", StringComparison.Ordinal)))
+            return "SkillInvocationCard 缺少来源标签「工作区 Skill」";
+        if (!card.GetLogicalDescendants().OfType<CopyButton>().Any())
+            return "SkillInvocationCard 缺少 Arc CopyButton";
+        if (!card.GetLogicalDescendants().OfType<ScrollArea>().Any())
+            return "SkillInvocationCard 缺少用于长正文的 Arc ScrollArea";
+
+        if (card.IsExpanded || card.ExpandButton is null)
+            return "有正文结果时卡片应默认收起且提供展开按钮";
+
+        card.ExpandButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (!card.IsExpanded || card.ExpandButton.Content?.ToString() != "收起")
+            return "点击「查看内容」后未展开详情面板";
+
+        card.ExpandButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (card.IsExpanded || card.ExpandButton.Content?.ToString() != "查看内容")
+            return "再次点击「收起」后未收起详情面板";
+
+        return null;
+    }
+
+    private static string? VerifySkillProjectionCounterProof()
+    {
+        var slash = SkillProjection.ToSlashCommands(
+            [new SkillInfo("code-review", "复审", null, "workspace", true, true)]);
+        return slash.Count == 1 && slash[0].CommandId == "skill:code-review"
+            ? "SkillProjection 确已把用户可触发 Skill 投影为 skill:code-review，与'无 Skill 斜杠命令'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifySkillInvocationCardCounterProof()
+    {
+        var tool = new DougongDesktop.Ipc.ToolCallItem
+        {
+            Id = "sk-cp", At = DateTimeOffset.Now, InvocationId = "inv-cp", ToolName = "skill",
+            ArgumentsJson = "{\"name\":\"code-review\"}", ResultText = "body", Status = DougongDesktop.Ipc.ToolCallStatus.Succeeded,
+        };
+        var card = new SkillInvocationCard(SkillProjection.ProjectInvocation(tool));
+        return CollectTexts(card).Any(t => t.Contains("/code-review", StringComparison.Ordinal)) && card.ExpandButton is not null
+            ? "SkillInvocationCard 确已渲染 /code-review 专用卡片与展开按钮，与'无专用调用卡片'冲突——断言能发现差异"
+            : null;
+    }
+
+    /// <summary>
+    /// 右键菜单扩展点注册表（P8e E8）：验证多表面过滤、通配符、优先级覆写、条件异常隔离与插件卸载零残留。
+    /// </summary>
+    private static string? ContextMenuRegistryOrdersOverridesAndUnloads()
+    {
+        var registry = new ContextMenuRegistry();
+
+        registry.Register(new ContextMenuContribution(
+            "builtin.open", ContextMenuSurfaces.FileTreeItem, "进入目录", _ => { },
+            Group: "primary", Order: 10, Priority: 100, When: t => t.IsDirectory, Origin: SlotOccupantOrigin.BuiltIn));
+        registry.Register(new ContextMenuContribution(
+            "builtin.preview", ContextMenuSurfaces.FileTreeItem, "预览文件", _ => { },
+            Group: "primary", Order: 10, Priority: 100, When: t => !t.IsDirectory, Origin: SlotOccupantOrigin.BuiltIn));
+        registry.Register(new ContextMenuContribution(
+            "builtin.copy", ContextMenuSurfaces.Any, "复制标识", _ => { },
+            Group: "clipboard", Order: 50, Priority: 100, Origin: SlotOccupantOrigin.BuiltIn));
+
+        // 故障插件谓词：抛异常时只隐藏自身，不能破坏其余菜单
+        var errors = new List<string>();
+        registry.Register(new ContextMenuContribution(
+            "bad.when", ContextMenuSurfaces.FileTreeItem, "会崩的项", _ => { },
+            When: _ => throw new InvalidOperationException("boom")));
+
+        var fileTarget = new ContextMenuTarget(ContextMenuSurfaces.FileTreeItem, "src/App.cs", "App.cs", IsDirectory: false);
+        var fileGroups = registry.ResolveGroups(fileTarget, (id, _) => errors.Add(id));
+        if (fileGroups.Count != 2)
+            return $"文件目标期望 2 个分组（primary + clipboard），实际 {fileGroups.Count}";
+        if (fileGroups[0][0].Contribution.Id != "builtin.preview" || fileGroups[1][0].Contribution.Id != "builtin.copy")
+            return "文件目标分组排序或可见性过滤异常";
+        if (!errors.Contains("bad.when"))
+            return "故障 When 谓词未被隔离并上报 onError";
+
+        var dirTarget = new ContextMenuTarget(ContextMenuSurfaces.FileTreeItem, "src", "src", IsDirectory: true);
+        var dirGroups = registry.ResolveGroups(dirTarget);
+        if (dirGroups.Count != 2 || dirGroups[0][0].Contribution.Id != "builtin.open")
+            return "目录目标应显示「进入目录」而非「预览文件」";
+
+        // 第三方插件经 UiExtensionLoader 自动注册右键菜单（强制标 Installed）并可覆写内置项；卸载后零残留恢复原项
+        var slots = new SlotRegistry();
+        AppShell.DeclareSlots(slots);
+        using var loader = new UiExtensionLoader(slots, contextMenus: registry);
+        var plugin = new FakeContextMenuPlugin();
+        var regResult = loader.Register(plugin, "/tmp/MenuExt.dll");
+        if (regResult.Status != ExtensionLoadStatus.Loaded)
+            return $"菜单插件注册失败：{regResult.Status} {regResult.Reason}";
+
+        var overridden = registry.ResolveGroups(fileTarget);
+        var primaryItem = overridden[0].FirstOrDefault(i => i.Contribution.Id == "builtin.preview");
+        if (primaryItem is null || primaryItem.Contribution.Label != "插件增强预览" || primaryItem.Contribution.Origin != SlotOccupantOrigin.Installed)
+            return "插件低 Priority 覆写未生效或 Origin 未被加载器强制标为 Installed";
+        if (!overridden.SelectMany(g => g).Any(i => i.Contribution.Id == "ext.inspect"))
+            return "插件新增的 ext.inspect 菜单项未出现";
+
+        loader.Unload(plugin.Id);
+        var restored = registry.ResolveGroups(fileTarget);
+        if (restored.SelectMany(g => g).Any(i => i.Contribution.Id == "ext.inspect"))
+            return "插件卸载后 ext.inspect 仍残留在 ContextMenuRegistry 中";
+        if (restored[0][0].Contribution.Label != "预览文件")
+            return "插件卸载后未恢复被覆写的内置「预览文件」项";
+
+        return null;
+    }
+
+    private sealed class FakeContextMenuPlugin : IDesktopUiExtension, IContextMenuContributor
+    {
+        public string Id => "ext.menu-plugin";
+        public string DisplayName => "菜单扩展插件";
+        public string SlotKey => ReservedSlots.RightDockTabs;
+        public string? SlotKeyValue => null;
+        public Control Build() => new TextBlock { Text = "menu-ext" };
+
+        public IEnumerable<ContextMenuContribution> GetContextMenuContributions() =>
+        [
+            new ContextMenuContribution(
+                "builtin.preview", ContextMenuSurfaces.FileTreeItem, "插件增强预览", _ => { },
+                Group: "primary", Order: 10, Priority: 50, When: t => !t.IsDirectory,
+                // 刻意伪造 BuiltIn：加载器必须强制覆写为 Installed
+                Origin: SlotOccupantOrigin.BuiltIn),
+            new ContextMenuContribution(
+                "ext.inspect", ContextMenuSurfaces.FileTreeItem, "插件检查文件", _ => { },
+                Group: "plugin", Order: 80, Priority: 500, When: t => !t.IsDirectory),
+        ];
+    }
+
+    /// <summary>
+    /// 右键菜单构建器与宿主绑定（P8e E8）：验证 RightDock 文件树与 ConversationView 均挂接 ContextMenu、
+    /// 分组间自动插 Separator、点击触发目标回调且隔离异常。
+    /// </summary>
+    private static string? ContextMenuBuilderAttachesToDockAndConversation()
+    {
+        var registry = new ContextMenuRegistry();
+        string? clickedPath = null;
+        var errorCaptured = false;
+
+        registry.Register(new ContextMenuContribution(
+            "file.preview", ContextMenuSurfaces.FileTreeItem, "预览文件",
+            t => clickedPath = t.TargetId,
+            Group: "primary", Order: 10, When: t => !t.IsDirectory));
+        registry.Register(new ContextMenuContribution(
+            "file.copy", ContextMenuSurfaces.FileTreeItem, "复制路径",
+            _ => throw new InvalidOperationException("clipboard-unavailable"),
+            Group: "clipboard", Order: 20));
+
+        using var dock = new RightDock();
+        dock.BindContextMenus(registry);
+        dock.ApplyDirectory(new DirectoryListedEvent
+        {
+            Sequence = 1,
+            Path = "src",
+            Entries =
+            [
+                new DirectoryEntry("App", true, 0),
+                new DirectoryEntry("Program.cs", false, 64),
+            ],
+        });
+
+        var fileButtons = dock.GetLogicalDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .Where(b => b.ContextMenu is not null)
+            .ToArray();
+        if (fileButtons.Length < 2)
+            return $"RightDock 文件树行应全部挂接 ContextMenu，实际仅 {fileButtons.Length} 行";
+
+        var menu = fileButtons[1].ContextMenu!;
+        var target = new ContextMenuTarget(ContextMenuSurfaces.FileTreeItem, "src/Program.cs", "Program.cs", IsDirectory: false);
+        var count = ContextMenuBuilder.Rebuild(menu, registry, target, (_, _) => errorCaptured = true);
+        if (count != 2)
+            return $"期望构建 2 条菜单项，实际 {count}";
+
+        // 2 个分组之间应有 1 条 Separator，总 Items = 3（MenuItem, Separator, MenuItem）
+        if (menu.Items.Count != 3 || menu.Items[1] is not Separator)
+            return $"分组分隔线异常（Items.Count={menu.Items.Count}）";
+
+        var previewItem = (MenuItem)menu.Items[0]!;
+        previewItem.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        if (clickedPath != "src/Program.cs")
+            return $"点击「预览文件」未触发目标回调（实际 clickedPath={clickedPath ?? "(null)"}）";
+
+        // 故障菜单项执行被隔离，不抛未捕获异常
+        var copyItem = (MenuItem)menu.Items[2]!;
+        copyItem.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        if (!errorCaptured)
+            return "故障菜单项抛异常时未走异常隔离上报 onError";
+
+        // ConversationView 同样可绑定右键菜单扩展注册表
+        var conv = new ConversationView();
+        conv.BindContextMenus(registry);
+        var msgRegistryHit = registry.Register(new ContextMenuContribution(
+            "msg.copy", ContextMenuSurfaces.ConversationMessage, "复制消息文本", _ => { }));
+        var msgMenu = new Avalonia.Controls.ContextMenu();
+        var msgCount = ContextMenuBuilder.Rebuild(
+            msgMenu,
+            registry,
+            new ContextMenuTarget(ContextMenuSurfaces.ConversationMessage, "m1", "你好", Role: "user"));
+        msgRegistryHit.Dispose();
+        if (msgCount != 1)
+            return $"消息表面期望 1 条菜单项，实际 {msgCount}";
+
+        return null;
+    }
+
+    private static string? VerifyContextMenuRegistryCounterProof()
+    {
+        var reg = new ContextMenuRegistry();
+        reg.Register(new ContextMenuContribution("a", ContextMenuSurfaces.FileTreeItem, "项A", _ => { }));
+        var groups = reg.ResolveGroups(new ContextMenuTarget(ContextMenuSurfaces.FileTreeItem, "f.cs"));
+        return groups.Count == 1 && groups[0][0].Contribution.Id == "a"
+            ? "ContextMenuRegistry 确已按表面解析注册菜单项，与'无扩展点注册表'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyContextMenuBuilderCounterProof()
+    {
+        var reg = new ContextMenuRegistry();
+        reg.Register(new ContextMenuContribution("a", ContextMenuSurfaces.FileTreeItem, "A", _ => { }, Group: "g1", Order: 1));
+        reg.Register(new ContextMenuContribution("b", ContextMenuSurfaces.FileTreeItem, "B", _ => { }, Group: "g2", Order: 2));
+        var menu = new Avalonia.Controls.ContextMenu();
+        var n = ContextMenuBuilder.Rebuild(menu, reg, new ContextMenuTarget(ContextMenuSurfaces.FileTreeItem, "f.cs"));
+        return n == 2 && menu.Items.Count == 3 && menu.Items[1] is Separator
+            ? "ContextMenuBuilder 确已构建 2 项并插 1 条分组 Separator，与'无右键菜单构建'冲突——断言能发现差异"
+            : null;
+    }
+
+    /// <summary>
+    /// 交付物协议往返与行级 diff 投影（P8d D3）。
+    /// </summary>
+    private static string? DeliverableDiffRoundtripsAndProjectsHunks()
+    {
+        var files = new WorkspaceFileDiff[]
+        {
+            new("src/New.cs", WorkspaceFileChangeKind.Added, null, 64, LinesAdded: 2, LinesRemoved: 0, UnifiedDiff: "+ class New\n+ { }"),
+            new("src/App.cs", WorkspaceFileChangeKind.Modified, 100, 120, LinesAdded: 1, LinesRemoved: 1, UnifiedDiff: "@@ ... @@\n  line0\n- old\n+ new"),
+            new("docs/old.md", WorkspaceFileChangeKind.Deleted, 40, null, LinesAdded: 0, LinesRemoved: 1, UnifiedDiff: "- obsolete"),
+            new("assets/icon.png", WorkspaceFileChangeKind.Modified, 512, 640, IsBinary: true),
+        };
+
+        ServerEvent evt = new WorkspaceChangedEvent
+        {
+            Sequence = 41,
+            SessionId = "s1",
+            Diff = "4 个文件变动",
+            HasChanges = true,
+            Files = files,
+        };
+
+        var json = System.Text.Json.JsonSerializer.Serialize(evt, typeof(ServerEvent), DesktopProtocol.Json);
+        var back = System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(json, DesktopProtocol.Json) as WorkspaceChangedEvent;
+        if (back?.Files is not { Count: 4 } || back.Files[1].LinesAdded != 1 || !back.Files[3].IsBinary)
+            return $"WorkspaceChangedEvent.Files 往返失败：{json}";
+
+        var summary = DeliverableProjection.Project(back.Files);
+        if (summary.TotalFiles != 4 || summary.AddedCount != 1 || summary.ModifiedCount != 2 || summary.DeletedCount != 1)
+            return $"DeliverableSummary 分类统计异常（{summary.Headline}）";
+        if (summary.TotalLinesAdded != 3 || summary.TotalLinesRemoved != 2)
+            return $"总增删行期望 +3/-2，实际 +{summary.TotalLinesAdded}/-{summary.TotalLinesRemoved}";
+        if (summary.Files[2].CanOpenPreview)
+            return "已删除文件不应允许打开预览";
+        if (!summary.Files[1].CanOpenPreview || !summary.Files[1].HasInlineDiff)
+            return "修改的文本文件应允许预览且带内联行级 diff";
+        if (summary.Files[1].DiffLines.Count != 4
+            || summary.Files[1].DiffLines[0].Kind != DeliverableDiffLineKind.HunkHeader
+            || summary.Files[1].DiffLines[2].Kind != DeliverableDiffLineKind.Removed
+            || summary.Files[1].DiffLines[3].Kind != DeliverableDiffLineKind.Added)
+        {
+            return "ParseUnifiedDiff 行级分类异常";
+        }
+        if (summary.Files[3].Note?.Contains("二进制", StringComparison.Ordinal) != true)
+            return "二进制交付物应如实说明未生成行级差异";
+
+        return null;
+    }
+
+    /// <summary>
+    /// 交付物卡片控件（P8d D3）：同时验证 ConversationView 附着交付卡与 RightDock 改动 tab 的行级 diff 展开与预览直达。
+    /// </summary>
+    private static string? DeliverableCardExpandsDiffAndOpensPreview()
+    {
+        var conv = new ConversationView();
+        if (conv.Deliverables.IsVisible)
+            return "无交付物时 ConversationView.Deliverables 必须默认隐藏";
+
+        var files = new WorkspaceFileDiff[]
+        {
+            new("src/App.cs", WorkspaceFileChangeKind.Modified, 100, 120, LinesAdded: 1, LinesRemoved: 1, UnifiedDiff: "- oldLine\n+ newLine"),
+            new("docs/old.md", WorkspaceFileChangeKind.Deleted, 40, null, LinesAdded: 0, LinesRemoved: 1, UnifiedDiff: "- gone"),
+        };
+
+        string? openedFromConv = null;
+        conv.Deliverables.OpenFileRequested += p => openedFromConv = p;
+        conv.Deliverables.Apply(files);
+
+        if (!conv.Deliverables.IsVisible || conv.Deliverables.Summary.TotalFiles != 2)
+            return "Apply(files) 后交付物卡片未显示";
+
+        var diffBtn = conv.Deliverables.GetLogicalDescendants()
+            .OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => b.Content?.ToString() == "差异");
+        if (diffBtn is null)
+            return "交付物卡片缺少「差异」展开按钮";
+
+        diffBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (!conv.Deliverables.ExpandedPaths.Contains("src/App.cs"))
+            return "点击「差异」后未展开 src/App.cs 的行级 diff";
+        if (!conv.Deliverables.GetLogicalDescendants().OfType<CopyButton>().Any())
+            return "展开行级 diff 后缺少 Arc CopyButton";
+        if (!CollectTexts(conv.Deliverables).Any(t => t.Contains("+ newLine", StringComparison.Ordinal)))
+            return "展开行级 diff 后未渲染新增行文本";
+
+        var previewBtn = conv.Deliverables.GetLogicalDescendants()
+            .OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => b.Content?.ToString() == "预览");
+        if (previewBtn is null)
+            return "可预览文件缺少「预览」按钮";
+
+        previewBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (openedFromConv != "src/App.cs")
+            return $"点击「预览」未触发 OpenFileRequested(src/App.cs)，实际 {openedFromConv ?? "(null)"}";
+
+        // RightDock「改动」tab 同步渲染 DeliverableCard 并转发预览点击到 FileSelected
+        using var dock = new RightDock();
+        string? openedFromDock = null;
+        dock.FileSelected += p => openedFromDock = p;
+        dock.ApplyWorkspaceChanges(new WorkspaceChangedEvent
+        {
+            Sequence = 42,
+            Diff = "修改：src/App.cs",
+            HasChanges = true,
+            Files = files,
+        });
+        dock.SelectTab(RightDock.Keys.Changes);
+
+        var dockCard = dock.GetLogicalDescendants().OfType<DeliverableCard>().FirstOrDefault();
+        if (dockCard is null)
+            return "RightDock「改动」tab 未渲染 DeliverableCard";
+
+        var dockPreviewBtn = dockCard.GetLogicalDescendants()
+            .OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => b.Content?.ToString() == "预览");
+        if (dockPreviewBtn is null)
+            return "RightDock DeliverableCard 缺少「预览」按钮";
+
+        dockPreviewBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (openedFromDock != "src/App.cs")
+            return $"RightDock DeliverableCard 点击「预览」未转发到 FileSelected（实际 {openedFromDock ?? "(null)"}）";
+
+        return null;
+    }
+
+    private static string? VerifyDeliverableProjectionCounterProof()
+    {
+        var summary = DeliverableProjection.Project(
+            [new WorkspaceFileDiff("a.cs", WorkspaceFileChangeKind.Modified, 10, 20, 2, 1, "- a\n+ b\n+ c")]);
+        return summary.TotalFiles == 1 && summary.Files[0].HasInlineDiff
+            ? "DeliverableProjection 确已产出结构化交付物与内联行级 diff，与'无行级 diff 数据'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyDeliverableCardCounterProof()
+    {
+        var card = new DeliverableCard();
+        card.Apply([new WorkspaceFileDiff("a.cs", WorkspaceFileChangeKind.Modified, 10, 20, 1, 1, "- a\n+ b")]);
+        card.ToggleDiff("a.cs");
+        return card.IsVisible && card.GetLogicalDescendants().OfType<CopyButton>().Any()
+            ? "DeliverableCard 确已展开行级 diff 并挂接 CopyButton，与'仅纯文本变更描述'冲突——断言能发现差异"
             : null;
     }
 

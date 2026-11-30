@@ -38,6 +38,8 @@ internal static class ToolChecks
         failures += Case("tool-null-duration-stays-null", slug => NullDurationStaysNull(breakMode == slug));
         failures += Case("reasoning-separate-from-text", slug => ReasoningSeparate(breakMode == slug));
         failures += Case("plan-replaces-wholesale", slug => PlanReplacesWholesale(breakMode == slug));
+        failures += Case("user-only-skill-loads-on-explicit-invocation", slug =>
+            ExplicitSkillAsync(breakMode == slug).GetAwaiter().GetResult());
         failures += Case("plan-tool-comes-from-sdk", slug => PlanToolFromSdk(breakMode == slug));
         failures += Case("caps-table-beats-guess", slug => CapsBeatsGuess(breakMode == slug));
         failures += Case("max-output-never-eats-context", slug => MaxOutputNeverEatsContext(breakMode == slug));
@@ -45,6 +47,54 @@ internal static class ToolChecks
         failures += Case("caps-no-pathological-out-ge-ctx", slug => NoPathologicalData(breakMode == slug));
 
         return failures;
+    }
+
+    private sealed class RecordingRuntime : IAgentRuntime
+    {
+        public List<string> Inputs { get; } = [];
+
+        public async IAsyncEnumerable<AgentEvent> RunAsync(AgentRunRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Inputs.Add(request.UserInput);
+            await Task.CompletedTask;
+            yield break;
+        }
+    }
+
+    private static async Task<string?> ExplicitSkillAsync(bool inject)
+    {
+        var workspace = Directory.CreateTempSubdirectory("desktop-skill-");
+        try
+        {
+            var bundle = workspace.CreateSubdirectory(".agents/skills/check-user-skill");
+            var file = Path.Combine(bundle.FullName, "SKILL.md");
+            const string skill = "check-user-skill";
+            const string body = "校验工程中的发布清单";
+            var content = $"---\nname: {skill}\ndescription: 回归验证\ndisable-model-invocation: true\nuser-invocable: true\n---\n{body}";
+            await File.WriteAllTextAsync(file, content);
+            var recorder = new RecordingRuntime();
+            long sequence = 0;
+            await using var session = new SessionRuntime("s", "回归", workspace.FullName, recorder, null, () => ++sequence);
+            var events = new List<ServerEvent>();
+            Task Emit(ServerEvent evt) { events.Add(evt); return Task.CompletedTask; }
+
+            await session.RunTurnAsync("/check-user-skill 检查发布", Emit, default, inject ? null : skill);
+            if (recorder.Inputs.Count != 1 || !recorder.Inputs[0].Contains(body) || !recorder.Inputs[0].Contains("检查发布"))
+                return "用户专用 Skill 的正文或附带任务未到达模型入口";
+            if (!events.OfType<ItemAddedEvent>().Any(e => e.Item is ToolCallItem { Status: ToolCallStatus.Succeeded, ToolName: "skill" }))
+                return "缺少用户加载 Skill 的成功卡片";
+
+            await File.WriteAllTextAsync(file, content.Replace("user-invocable: true", "user-invocable: false"));
+            await session.RunTurnAsync("/check-user-skill", Emit, default, skill);
+            if (recorder.Inputs.Count != 1 || events.OfType<TurnCompletedEvent>().Last().Status != TurnStatus.Failed)
+                return "Skill 禁用用户调用后仍然进入模型回合";
+            return null;
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
     }
 
     /// <summary>

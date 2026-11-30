@@ -73,7 +73,12 @@ for check in tool-categories-match-dsh-name-table group-title-matches-dsh-compos
              fs-read-roundtrips-and-classifies-previews right-dock-previews-markdown-code-and-binary \
              right-dock-tab-registry-supports-plugins-and-overrides right-dock-surface-remembers-tab-per-session \
              plugin-manager-lists-bundles-and-unloads plugins-view-shows-load-diagnostics-and-actions \
-             user-question-ipc-and-draft-roundtrip ask-user-question-card-attaches-and-submits; do
+             user-question-ipc-and-draft-roundtrip ask-user-question-card-attaches-and-submits \
+             goal-strip-ipc-and-projection composer-goal-strip-renders-and-dispatches \
+             background-jobs-ipc-and-streaming-store background-tasks-bar-expands-streams-and-stops \
+             skill-ipc-and-slash-command-projection skill-invocation-card-renders-and-expands \
+             context-menu-registry-orders-overrides-and-unloads context-menu-builder-attaches-to-dock-and-conversation \
+             deliverable-diff-roundtrips-and-projects-hunks deliverable-card-expands-diff-and-opens-preview; do
   printf '%-42s ' "$check"
   if "$DOTNET" run --project tests/DougongDesktop.Ui.Headless.Checks \
         -c Release --no-build -- --break="$check" > /dev/null 2>&1; then
@@ -113,6 +118,7 @@ checks="$checks resync-command-roundtrips resync-request-carries-session diag-ui
 # 第三条防过度兜底：改成 catch(Exception) 才会红。
 checks="$checks readloop-unknown-event-keeps-connection readloop-unknown-command-keeps-connection"
 checks="$checks readloop-bug-is-not-swallowed readloop-missing-field-is-not-skipped"
+checks="$checks user-only-skill-loads-on-explicit-invocation"
 checks="$checks tool-durations-passed-through tool-null-duration-stays-null"
 checks="$checks reasoning-separate-from-text plan-replaces-wholesale plan-tool-comes-from-sdk"
 checks="$checks caps-table-beats-guess max-output-never-eats-context budget-check-comes-from-sdk"

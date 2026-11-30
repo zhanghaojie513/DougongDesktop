@@ -300,6 +300,11 @@ public enum NoticeLevel
 [JsonDerivedType(typeof(ReadFileCommand), "fs/read")]
 [JsonDerivedType(typeof(SubmitFeedbackCommand), "feedback/submit")]
 [JsonDerivedType(typeof(RespondUserQuestionCommand), "question/respond")]
+[JsonDerivedType(typeof(UpdateGoalCommand), "goal/update")]
+[JsonDerivedType(typeof(ListJobsCommand), "job/list")]
+[JsonDerivedType(typeof(ReadJobOutputCommand), "job/read")]
+[JsonDerivedType(typeof(StopJobCommand), "job/stop")]
+[JsonDerivedType(typeof(ListSkillsCommand), "skill/list")]
 public abstract record ClientCommand
 {
     /// <summary>请求 Id。响应里原样带回，客户端据此配对。</summary>
@@ -336,6 +341,7 @@ public sealed record StartTurnCommand : ClientCommand
 {
     public required string SessionId { get; init; }
     public required string Input { get; init; }
+    public string? UserSkill { get; init; }
 }
 
 /// <summary>取消正在跑的回合。</summary>
@@ -437,6 +443,10 @@ public sealed record CancelSubagentCommand : ClientCommand
 [JsonDerivedType(typeof(FileReadEvent), "fs/file")]
 [JsonDerivedType(typeof(WorkspaceChangedEvent), "fs/changed")]
 [JsonDerivedType(typeof(UserQuestionRequestedEvent), "question/requested")]
+[JsonDerivedType(typeof(GoalUpdatedEvent), "goal/updated")]
+[JsonDerivedType(typeof(JobsListedEvent), "job/listed")]
+[JsonDerivedType(typeof(JobOutputEvent), "job/output")]
+[JsonDerivedType(typeof(SkillsListedEvent), "skill/listed")]
 public abstract record ServerEvent
 {
     /// <summary>连接内全局单调序号。客户端据此检测缺口。</summary>

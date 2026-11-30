@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
+using Avalonia.Input.Platform;
 using Avalonia.VisualTree;
 using DougongDesktop.App.Services;
 using DougongDesktop.App.Shell;
@@ -22,6 +23,7 @@ namespace DougongDesktop.App.Views;
 public sealed class MainWindow : TKCode.Arc.ArcWindow
 {
     private readonly SlotRegistry _slots = new();
+    private readonly ContextMenuRegistry _contextMenus = new();
     private readonly AppShellViewModel _vm = new();
 
     /// <summary>
@@ -31,7 +33,8 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// 新建会话时正文要先挂起：会话 Id 由服务端生成并随
     /// <c>SessionOpenedEvent</c> 回来，在那之前发不出回合。
     /// </remarks>
-    private string? _pendingFirstMessage;
+    private readonly Dictionary<string, (string Text, string? Skill)> _pendingFirstMessages = new();
+    private string? _selectedCreateRequest;
 
     /// <summary>
     /// 排队等待显示的审批。
@@ -41,9 +44,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// 队列存在只是为了不丢请求——丢了就是"静默卡死"。
     /// </remarks>
     private readonly Queue<ApprovalRequest> _approvalQueue = new();
-
-    /// <summary>排队等待显示的用户提问请求（P8d D2，与审批一样保持单一待决锁）。</summary>
-    private readonly Queue<UserQuestionRequest> _questionQueue = new();
 
     /// <summary>命令面板的占位者 Id（不进 <see cref="BuiltInModules.All"/>，见注册处注释）。</summary>
     private const string CommandPaletteSlug = "builtin.command-palette";
@@ -86,6 +86,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     private string? _activePluginDir;
     private string _pluginDirSource = "未配置";
 
+    /// <summary>已发现的 Skill 清单（用于 `/` 斜杠命令补全与调用卡片，P8d D7）。</summary>
+    private IReadOnlyList<SkillInfo> _discoveredSkills = [];
+
     /// <summary>
     /// 最近一次的模型目录。
     /// </summary>
@@ -114,7 +117,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// 精确性不影响功能。**但它会随检查数变化**——改检查数时这里要同步，
     /// `settingsDiagnosticsReportsCheckCount` 那条无头检查会盯着。
     /// </remarks>
-    private const int ArchitectureCheckCount = 92;
+    private const int ArchitectureCheckCount = 93;
 
     public MainWindow()
     {
@@ -180,12 +183,16 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
         AppShell.DeclareSlots(_slots);
         _rightDock.BindPluginSlot(_slots);
+        _rightDock.BindContextMenus(_contextMenus);
+        _conversation.BindContextMenus(_contextMenus);
+        RegisterBuiltInContextMenus();
         // 带诊断日志：uiPlugin 的 register/build/render 三段耗时写 diagnostics.jsonl。
         // P3b 台账 #5 要求的埋点——第三方插件涌入前才拿得到这份数据。
         _uiPlugins = new UiExtensionLoader(
             _slots,
             msg => Console.Error.WriteLine(msg),
-            new DiagnosticsLog());
+            new DiagnosticsLog(),
+            _contextMenus);
         RegisterBuiltInModules();
 
         var shell = new AppShell(_slots, _vm);
@@ -216,11 +223,17 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             bar.LeftContent = left;
 
         // 输入区 → 引擎。三段式：确保有会话 → 发回合 → 把本地消息先显示出来
+        _conversation.QuestionResponded += response => _ = RespondUserQuestionAsync(response);
         _conversation.MessageSubmitted += text => _ = SubmitAsync(text);
 
-        // 斜杠命令：/ 开头能选的是"全局动作"，与会话状态无关
+        // 斜杠命令：/ 开头能选的是"全局动作" + 已发现的 Skill（P8d D7）
         _conversation.Composer.SetCommands(BuildSlashCommands());
-        _conversation.Composer.CommandInvoked += RunSlashCommand;
+        _conversation.Composer.CommandWithTextInvoked += RunSlashCommandWithText;
+        _conversation.Composer.GoalActionRequested += action => _ = SendGoalActionAsync(action);
+        _conversation.BackgroundTasks.RefreshRequested += () => _ = RequestJobsListAsync();
+        _conversation.BackgroundTasks.OutputPollRequested += (jobId, cursor) => _ = RequestJobOutputAsync(jobId, cursor);
+        _conversation.BackgroundTasks.StopRequested += jobId => _ = StopJobAsync(jobId);
+        _conversation.Deliverables.OpenFileRequested += path => _ = RequestFilePreviewAsync(path);
 
         // 用户在 composer 里换了模型：只记日志。
         // 真正切换需要重开会话（模型是会话级参数），那是 P8d 的事——
@@ -299,6 +312,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         // 提问卡片自检（P8d D2）：走真实 ShowUserQuestion 路径，验证附着卡片 + 多题草稿 + 计时等待
         if (Environment.GetEnvironmentVariable("DOUGONG_UI_QUESTION") is "1")
         {
+            _conversation.SelectQuestionSession("sess-live");
             ShowUserQuestion(new UserQuestionRequest(
                 RequestId: "q-selftest",
                 SessionId: "sess-live",
@@ -328,6 +342,102 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                         MultiSelect: true),
                 ],
                 ExpiresAt: DateTimeOffset.Now.AddMinutes(10)));
+        }
+
+        // 目标条带自检（P8d D6）：无 provider 时也能预览输入区顶部的目标上下文条带
+        if (Environment.GetEnvironmentVariable("DOUGONG_UI_GOAL") is "1")
+        {
+            _conversation.Composer.SetGoal(new SessionGoalSnapshot(
+                Id: "goal-selftest",
+                Revision: 2,
+                Objective: "完成 P8d 会话增强并保持全部架构与无头 UI 检查全绿",
+                Phase: GoalPhaseKind.Active,
+                RoundsStarted: 2,
+                MaxGoalRounds: 8));
+        }
+
+        // 后台任务自检（P8d D5）：灌入运行中与已完成任务及流式输出，便于无 provider 预览
+        if (Environment.GetEnvironmentVariable("DOUGONG_UI_JOBS") is "1")
+        {
+            var runningJob = new BackgroundJobInfo(
+                Id: "job-build-1",
+                Owner: "sess-selftest",
+                Command: "dotnet build DougongDesktop.slnx -c Release",
+                State: BackgroundJobState.Running,
+                StartedAt: DateTimeOffset.Now.AddSeconds(-18),
+                NextCursor: 92,
+                TotalBytes: 92);
+            var doneJob = new BackgroundJobInfo(
+                Id: "job-test-0",
+                Owner: "sess-selftest",
+                Command: "bash scripts/all-checks.sh",
+                State: BackgroundJobState.Finished,
+                StartedAt: DateTimeOffset.Now.AddMinutes(-2),
+                ExitCode: 0,
+                NextCursor: 48,
+                TotalBytes: 48);
+            _conversation.BackgroundTasks.ApplyList([runningJob, doneJob]);
+            _conversation.BackgroundTasks.ApplyOutput(runningJob, "正在确定要还原的项目…\nDougongDesktop.App -> bin/Release/net11.0/DougongDesktop.App.dll\n");
+            _conversation.BackgroundTasks.ToggleJobOutput(runningJob.Id);
+        }
+
+        // Skill 引用与调用卡片自检（P8d D7）
+        if (Environment.GetEnvironmentVariable("DOUGONG_UI_SKILL") is "1")
+        {
+            ApplyDiscoveredSkills(
+            [
+                new SkillInfo(
+                    Name: "code-review",
+                    Description: "按项目架构守卫检查变更与边界违规",
+                    WhenToUse: "提交前复审代码变更",
+                    Source: "workspace",
+                    UserInvocable: true,
+                    ModelInvocable: true),
+            ]);
+            _conversation.Add(new IpcToolCallItem
+            {
+                Id = "skill-selftest-1",
+                At = DateTimeOffset.Now,
+                InvocationId = "inv-skill-1",
+                ToolName = "skill",
+                ArgumentsJson = "{\"name\":\"code-review\",\"arguments\":\"src/DougongDesktop.App\"}",
+                ResultText = "# Code Review Skill\n1. 检查分层边界\n2. 核对反证检查\n3. 确认 0 警告 0 错误",
+                Status = IpcToolCallStatus.Succeeded,
+                ExecutionElapsed = TimeSpan.FromMilliseconds(180),
+            });
+        }
+
+        // 交付物卡片自检（P8d D3）：无 provider 时也能预览文件改动与行级 diff
+        if (Environment.GetEnvironmentVariable("DOUGONG_UI_DELIVERABLE") is "1")
+        {
+            var sampleFiles = new WorkspaceFileDiff[]
+            {
+                new(
+                    Path: "src/DougongDesktop.App/Shell/DeliverableCard.cs",
+                    Kind: WorkspaceFileChangeKind.Added,
+                    BeforeLength: null,
+                    AfterLength: 2048,
+                    LinesAdded: 4,
+                    LinesRemoved: 0,
+                    UnifiedDiff: "+ public sealed class DeliverableCard : UserControl\n+ {\n+     public DeliverableSummary Summary { get; private set; }\n+ }"),
+                new(
+                    Path: "docs/dsh-parity-progress.md",
+                    Kind: WorkspaceFileChangeKind.Modified,
+                    BeforeLength: 12000,
+                    AfterLength: 12320,
+                    LinesAdded: 1,
+                    LinesRemoved: 1,
+                    UnifiedDiff: "- | D3 | ⬜ | 交付物卡片 |\n+ | D3 | ✅ | 交付物卡片 |"),
+            };
+            _conversation.Deliverables.Apply(sampleFiles);
+            _conversation.Deliverables.ToggleDiff("docs/dsh-parity-progress.md");
+            _rightDock.ApplyWorkspaceChanges(new WorkspaceChangedEvent
+            {
+                Sequence = 0,
+                Diff = "新增：DeliverableCard.cs\n修改：docs/dsh-parity-progress.md",
+                HasChanges = true,
+                Files = sampleFiles,
+            });
         }
 
         // 压力模式：验证虚拟化（1000 条只该构建少量容器）
@@ -513,6 +623,119 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         }
 
         RegisterCommandPalette();
+    }
+
+    /// <summary>注册内置右键菜单项（P8e E8：文件树与消息流表面，供第三方插件同表面追加或按低 Priority 覆写）。</summary>
+    private void RegisterBuiltInContextMenus()
+    {
+        const int BuiltIn = 100;
+        const SlotOccupantOrigin Origin = SlotOccupantOrigin.BuiltIn;
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.file.open-dir",
+            Surface: ContextMenuSurfaces.FileTreeItem,
+            Label: "进入目录",
+            Execute: target =>
+            {
+                if (!string.IsNullOrWhiteSpace(target.TargetId))
+                    _ = RequestDirectoryAsync(target.TargetId);
+            },
+            Group: "primary",
+            Order: 10,
+            Priority: BuiltIn,
+            When: target => target.IsDirectory,
+            Origin: Origin));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.file.preview",
+            Surface: ContextMenuSurfaces.FileTreeItem,
+            Label: "预览文件",
+            Execute: target =>
+            {
+                if (!string.IsNullOrWhiteSpace(target.TargetId))
+                    _ = RequestFilePreviewAsync(target.TargetId);
+            },
+            Group: "primary",
+            Order: 10,
+            Priority: BuiltIn,
+            When: target => !target.IsDirectory,
+            Origin: Origin));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.file.mention",
+            Surface: ContextMenuSurfaces.FileTreeItem,
+            Label: "引用到输入框 (@)",
+            Execute: target =>
+            {
+                if (string.IsNullOrWhiteSpace(target.TargetId)) return;
+                _conversation.Composer.SetText($"@{target.TargetId} ");
+                _conversation.Composer.FocusInput();
+            },
+            Group: "compose",
+            Order: 20,
+            Priority: BuiltIn,
+            When: target => !target.IsDirectory,
+            Origin: Origin));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.file.copy-path",
+            Surface: ContextMenuSurfaces.FileTreeItem,
+            Label: "复制相对路径",
+            Execute: target =>
+            {
+                if (!string.IsNullOrWhiteSpace(target.TargetId))
+                    _ = CopyTextToClipboardAsync(target.TargetId);
+            },
+            Group: "clipboard",
+            Order: 30,
+            Priority: BuiltIn,
+            Origin: Origin));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.msg.copy",
+            Surface: ContextMenuSurfaces.ConversationMessage,
+            Label: "复制消息文本",
+            Execute: target =>
+            {
+                if (!string.IsNullOrWhiteSpace(target.DisplayText))
+                    _ = CopyTextToClipboardAsync(target.DisplayText);
+            },
+            Group: "clipboard",
+            Order: 10,
+            Priority: BuiltIn,
+            When: target => !string.IsNullOrWhiteSpace(target.DisplayText),
+            Origin: Origin));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.msg.quote",
+            Surface: ContextMenuSurfaces.ConversationMessage,
+            Label: "引用到输入框",
+            Execute: target =>
+            {
+                if (string.IsNullOrWhiteSpace(target.DisplayText)) return;
+                var snippet = target.DisplayText.Trim();
+                if (snippet.Length > 240) snippet = snippet[..240] + "…";
+                _conversation.Composer.SetText($"> {snippet.Replace("\n", "\n> ")}\n\n");
+                _conversation.Composer.FocusInput();
+            },
+            Group: "compose",
+            Order: 20,
+            Priority: BuiltIn,
+            When: target => !string.IsNullOrWhiteSpace(target.DisplayText),
+            Origin: Origin));
+    }
+
+    private async Task CopyTextToClipboardAsync(string text)
+    {
+        try
+        {
+            if (Clipboard is { } cb)
+                await cb.SetTextAsync(text);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 复制到剪贴板失败：{ex.Message}");
+        }
     }
 
     /// <summary>
@@ -844,6 +1067,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         {
             RequestId = Guid.NewGuid().ToString("N"),
         });
+
+        // Skill 清单：连接后拉取一次，装进 composer 的 `/` 菜单（P8d D7）。
+        await RequestSkillsAsync();
     }
 
     /// <summary>
@@ -946,12 +1172,13 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 RefreshTrajectory();
                 break;
 
-            case WorkspaceChangedEvent changed:
+            case WorkspaceChangedEvent changed when changed.SessionId is null || changed.SessionId == _selectedSessionId:
                 Console.Error.WriteLine(
                     changed.HasChanges
                         ? $"[ui] 本回合改动：{changed.Diff}"
                         : "[ui] 本回合没有文件改动");
                 _rightDock.ApplyWorkspaceChanges(changed);
+                _conversation.Deliverables.Apply(changed.HasChanges ? changed.Files : null);
                 break;
 
             case DirectoryListedEvent listed:
@@ -976,7 +1203,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _rightDock.ApplyFilePreview(fileRead);
                 break;
 
-            case TurnStartedEvent started:
+            case TurnStartedEvent started when started.SessionId == _selectedSessionId:
                 _capsule.OnTurnStarted();
                 // 生成中：发送键变停止键（Arc 的 AiComposer 自带这个切换）
                 _conversation.Composer.SetGenerating(true);
@@ -988,7 +1215,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 RefreshTrajectory();
                 break;
 
-            case ItemAddedEvent added:
+            case ItemAddedEvent added when added.SessionId == _selectedSessionId:
                 // 把 TurnId 一起传下去：M15 的轮次分组需要它，
                 // 此前在这里被丢掉了（事件有、视图没有）。
                 _conversation.Add(added.Item, added.TurnId);
@@ -1008,7 +1235,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
                 break;
 
-            case ItemUpdatedEvent updated:
+            case ItemUpdatedEvent updated when updated.SessionId == _selectedSessionId:
                 _conversation.Update(updated.Item);
                 _trajectory.OnItemUpdated(updated.Item);
                 RefreshTrajectory();
@@ -1022,6 +1249,18 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 break;
 
             case SessionOpenedEvent opened:
+                if (opened.RequestId is { } requestId && _pendingFirstMessages.Remove(requestId, out var first))
+                {
+                    if (requestId == _selectedCreateRequest)
+                        SelectSession(opened.Snapshot.Id);
+                    _ = SendFirstTurnAsync(opened.Snapshot.Id, first.Text, first.Skill);
+                }
+                if (opened.Snapshot.Id != _selectedSessionId) break;
+                _conversation.Composer.SetGenerating(opened.Snapshot.IsRunning);
+                if (opened.Snapshot.IsRunning && !_conversation.IsTurnRunning)
+                    _conversation.OnTurnStarted();
+                else if (!opened.Snapshot.IsRunning && _conversation.IsTurnRunning)
+                    _conversation.OnTurnEnded();
                 // 切会话：先清空再重放快照里的条目
                 _conversation.Clear();
                 foreach (var turn in opened.Snapshot.Turns)
@@ -1035,17 +1274,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
                 _rightDock.SwitchSessionSurface(opened.Snapshot.Id);
 
-                // 新会话建立：把挂起的第一条消息补发出去
-                if (_pendingFirstMessage is { Length: > 0 } first)
-                {
-                    _pendingFirstMessage = null;
-                    _selectedSessionId = opened.Snapshot.Id;
-                    _engine.AttachedSessionId = opened.Snapshot.Id;
-
-                    // 这里已经在 UI 线程（EventReceived 由 Dispatcher.Post 送回），
-                    // 不需要 Task.Run —— 换到线程池去发只会多一次线程跳转。
-                    _ = SendFirstTurnAsync(opened.Snapshot.Id, first);
-                }
                 break;
 
             case ApprovalRequestedEvent approval:
@@ -1057,7 +1285,34 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 ShowUserQuestion(question.Request);
                 break;
 
-            case TurnCompletedEvent done:
+            case GoalUpdatedEvent goalEvt:
+                if (string.Equals(goalEvt.SessionId, _selectedSessionId, StringComparison.Ordinal))
+                {
+                    _conversation.Composer.SetGoal(goalEvt.Goal);
+                }
+                if (goalEvt.Error is { Length: > 0 } goalErr)
+                    Console.Error.WriteLine($"[ui] 目标操作提示：{goalErr}");
+                break;
+
+            case JobsListedEvent jobsEvt:
+                if (string.Equals(jobsEvt.SessionId, _selectedSessionId, StringComparison.Ordinal))
+                {
+                    _conversation.BackgroundTasks.ApplyList(jobsEvt.Jobs);
+                }
+                break;
+
+            case JobOutputEvent jobOutEvt:
+                if (string.Equals(jobOutEvt.SessionId, _selectedSessionId, StringComparison.Ordinal))
+                {
+                    _conversation.BackgroundTasks.ApplyOutput(jobOutEvt.Job, jobOutEvt.OutputDelta);
+                }
+                break;
+
+            case SkillsListedEvent skillsEvt:
+                ApplyDiscoveredSkills(skillsEvt.Skills);
+                break;
+
+            case TurnCompletedEvent done when done.SessionId == _selectedSessionId:
                 _capsule.OnTurnCompleted(done.Status, done.Diagnostic);
                 _conversation.Composer.SetGenerating(false);
                 _conversation.OnTurnEnded();
@@ -1126,13 +1381,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         switch (commandId)
         {
             case CommandPaletteModule.NewSession:
-                _conversation.Clear();
-                _trajectory.Clear();
-                RefreshTrajectory();
-                _vm.ActivePanel = ReservedSlots.Conversation;
-                _selectedSessionId = null;
-                _rightDock.SwitchSessionSurface(null);
-                RefreshSidebar();
+                OnSidebarSelect(SidebarView.NewSessionKey);
                 break;
 
             case CommandPaletteModule.OpenSettings:
@@ -1165,8 +1414,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// 用本地条目保证"按下即有反馈"，服务端的同名条目到达时按 Id 覆盖。
     /// </para>
     /// </remarks>
-    private async Task SubmitAsync(string text)
+    private async Task SubmitAsync(string text, string? userSkill = null)
     {
+        string? createId = null;
         try
         {
             if (_selectedSessionId is null)
@@ -1175,11 +1425,13 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 // 会话 Id 在事件里回来——这里不能自己编一个。
                 // 所以先把待发的正文挂起，等 SessionOpenedEvent 到达再补发回合。
                 // 直接 return 会把用户刚输入的内容丢掉。
-                _pendingFirstMessage = text;
+                createId = Guid.NewGuid().ToString("N");
+                _pendingFirstMessages[createId] = (text, userSkill);
+                _selectedCreateRequest = createId;
 
                 await _engine.SendAsync(new CreateSessionCommand
                 {
-                    RequestId = Guid.NewGuid().ToString("N"),
+                    RequestId = createId,
                     Workspace = _workspaceOwner.ActiveWorkspace ?? Environment.CurrentDirectory,
                     Title = text.Length > 24 ? text[..24] : text,
                 });
@@ -1192,10 +1444,16 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 RequestId = Guid.NewGuid().ToString("N"),
                 SessionId = _selectedSessionId,
                 Input = text,
+                UserSkill = userSkill,
             });
         }
         catch (Exception ex)
         {
+            if (createId is not null)
+            {
+                _pendingFirstMessages.Remove(createId);
+                if (_selectedCreateRequest == createId) _selectedCreateRequest = null;
+            }
             Console.Error.WriteLine($"[ui] 发送失败：{ex.Message}");
             _conversation.Add(new NoticeItem
             {
@@ -1285,42 +1543,8 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     }
 
     /// <summary>显示附着式提问卡片并上待决锁（P8d D2）。</summary>
-    private void ShowUserQuestion(UserQuestionRequest request)
-    {
-        if (_conversation.PendingQuestions.ContainsKey(request.RequestId))
-        {
-            Console.Error.WriteLine($"[ui] 重复的提问请求已忽略：{request.RequestId}");
-            return;
-        }
-
-        if (_conversation.PendingQuestions.Count > 0)
-        {
-            _questionQueue.Enqueue(request);
-            Console.Error.WriteLine($"[ui] 已有待答提问，新请求排队：{request.RequestId}");
-            return;
-        }
-
-        var card = new AskUserQuestionCard(request, _conversation.QuestionDrafts);
-        card.Responded += response =>
-        {
-            _conversation.ResolveQuestion(request.RequestId);
-            _conversation.Composer.SetQuestionPending(false);
-            _ = RespondUserQuestionAsync(response);
-            ShowNextQueuedQuestion();
-        };
-
-        _conversation.AddQuestion(card);
-        var header = request.Questions.FirstOrDefault()?.Header ?? "澄清提问";
-        _conversation.Composer.SetQuestionPending(true, header);
-    }
-
-    private void ShowNextQueuedQuestion()
-    {
-        if (_conversation.PendingQuestions.Count > 0) return;
-        if (!_questionQueue.TryDequeue(out var next)) return;
-
-        ShowUserQuestion(next);
-    }
+    private void ShowUserQuestion(UserQuestionRequest request) =>
+        _conversation.AddQuestion(request);
 
     private async Task RespondUserQuestionAsync(UserQuestionResponse response)
     {
@@ -1338,6 +1562,87 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         }
     }
 
+    /// <summary>向引擎发送会话目标控制动作（P8d D6）。</summary>
+    private async Task SendGoalActionAsync(GoalCommandAction action, string? objective = null)
+    {
+        if (_selectedSessionId is not { } sessionId)
+        {
+            // 自检或尚未建会话时允许本地清空预览条带
+            if (action == GoalCommandAction.Clear)
+                _conversation.Composer.SetGoal(null);
+            return;
+        }
+
+        try
+        {
+            await _engine.SendAsync(new UpdateGoalCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                SessionId = sessionId,
+                Action = action,
+                Objective = objective,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 目标操作 {action} 失败：{ex.Message}");
+        }
+    }
+
+    private async Task RequestJobsListAsync()
+    {
+        if (_selectedSessionId is not { } sessionId) return;
+        try
+        {
+            await _engine.SendAsync(new ListJobsCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                SessionId = sessionId,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 查询后台任务失败：{ex.Message}");
+        }
+    }
+
+    private async Task RequestJobOutputAsync(string jobId, long cursor)
+    {
+        if (_selectedSessionId is not { } sessionId) return;
+        try
+        {
+            await _engine.SendAsync(new ReadJobOutputCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                SessionId = sessionId,
+                JobId = jobId,
+                Cursor = cursor,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 拉取后台任务输出失败：{ex.Message}");
+        }
+    }
+
+    private async Task StopJobAsync(string jobId)
+    {
+        if (_selectedSessionId is not { } sessionId) return;
+        try
+        {
+            await _engine.SendAsync(new StopJobCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                SessionId = sessionId,
+                JobId = jobId,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 停止后台任务失败：{ex.Message}");
+        }
+    }
+
     /// <summary>
     /// 斜杠命令清单。
     /// </summary>
@@ -1350,37 +1655,82 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// 那些要等对应功能实现后再加，现在加等于给假入口。
     /// </para>
     /// </remarks>
-    private IReadOnlyList<TKCode.Arc.AiCommand> BuildSlashCommands() =>
-    [
-        new TKCode.Arc.AiCommand
+    private IReadOnlyList<TKCode.Arc.AiCommand> BuildSlashCommands()
+    {
+        var commands = new List<TKCode.Arc.AiCommand>
         {
-            Id = "clear",
-            Name = "clear",
-            Description = "清空当前消息流（不删除会话）",
-        },
-        new TKCode.Arc.AiCommand
+            new()
+            {
+                Id = "clear",
+                Name = "clear",
+                Description = "清空当前消息流（不删除会话）",
+            },
+            new()
+            {
+                Id = "plugins",
+                Name = "plugins",
+                Description = "打开插件管理",
+            },
+            new()
+            {
+                Id = "settings",
+                Name = "settings",
+                Description = "打开设置",
+            },
+        };
+
+        foreach (var skill in SkillProjection.ToSlashCommands(_discoveredSkills))
         {
-            Id = "plugins",
-            Name = "plugins",
-            Description = "打开插件管理",
-        },
-        new TKCode.Arc.AiCommand
+            commands.Add(new TKCode.Arc.AiCommand
+            {
+                Id = skill.CommandId,
+                Name = skill.Name,
+                Description = skill.Description,
+            });
+        }
+
+        return commands;
+    }
+
+    private void ApplyDiscoveredSkills(IReadOnlyList<SkillInfo> skills)
+    {
+        _discoveredSkills = skills ?? [];
+        _conversation.SetKnownSkills(_discoveredSkills);
+        _conversation.Composer.SetCommands(BuildSlashCommands());
+    }
+
+    private async Task RequestSkillsAsync()
+    {
+        try
         {
-            Id = "settings",
-            Name = "settings",
-            Description = "打开设置",
-        },
-    ];
+            await _engine.SendAsync(new ListSkillsCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Workspace = _workspaceOwner.ActiveWorkspace,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 拉取 Skill 清单失败：{ex.Message}");
+        }
+    }
 
     /// <summary>
-    /// 执行斜杠命令。
+    /// 执行斜杠命令（内置命令本地执行，`/skill-name` 转成模型 Skill 调用回合）。
     /// </summary>
-    /// <remarks>
-    /// <b>只做本地动作，不发给引擎</b>：斜杠命令在 dsh 里也是客户端行为。
-    /// 需要引擎参与的命令（/model 切换要重开会话）等对应功能实现后再加。
-    /// </remarks>
-    private void RunSlashCommand(string commandId)
+    private void RunSlashCommandWithText(string commandId, string? extraText)
     {
+        if (SkillProjection.TryParseSkillCommandId(commandId, out var skillName))
+        {
+            var skill = _discoveredSkills.FirstOrDefault(s => s.Name == skillName && s.UserInvocable);
+            if (skill is null) return;
+            if (skill.ModelInvocable)
+                _ = SubmitAsync(SkillProjection.FormatInvocationPrompt(skillName, extraText));
+            else
+                _ = SubmitAsync($"/{skillName} {extraText}".TrimEnd(), skillName);
+            return;
+        }
+
         switch (commandId)
         {
             case "clear":
@@ -1455,7 +1805,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     }
 
     /// <summary>补发新会话的首条消息。</summary>
-    private async Task SendFirstTurnAsync(string sessionId, string text)
+    private async Task SendFirstTurnAsync(string sessionId, string text, string? userSkill)
     {
         try
         {
@@ -1464,6 +1814,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 RequestId = Guid.NewGuid().ToString("N"),
                 SessionId = sessionId,
                 Input = text,
+                UserSkill = userSkill,
             });
         }
         catch (Exception ex)
@@ -1531,12 +1882,18 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _vm.ActivePanel = "settings";
                 break;
 
+            case SidebarView.TasksKey:
+                _vm.ActivePanel = ReservedSlots.Conversation;
+                _conversation.BackgroundTasks.SetTrayExpanded(true);
+                _ = RequestJobsListAsync();
+                break;
+
             case SidebarView.NewSessionKey:
                 _conversation.Clear();
                 _trajectory.Clear();
                 RefreshTrajectory();
                 _vm.ActivePanel = ReservedSlots.Conversation;
-                _selectedSessionId = null;
+                SelectSession(null);
                 _rightDock.SwitchSessionSurface(null);
                 RefreshSidebar();
                 break;
@@ -1546,20 +1903,30 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 break;
 
             default:
-                _selectedSessionId = key;
+                SelectSession(key);
                 _vm.ActivePanel = ReservedSlots.Conversation;
                 _ = OpenSessionAsync(key);
                 break;
         }
     }
 
+    private void SelectSession(string? sessionId)
+    {
+        _selectedCreateRequest = null;
+        _selectedSessionId = sessionId;
+        _engine.AttachedSessionId = sessionId;
+        _conversation.Composer.SetGenerating(false);
+        if (_conversation.IsTurnRunning) _conversation.OnTurnEnded();
+        _conversation.SelectQuestionSession(sessionId);
+        _conversation.Composer.SetGoal(null);
+        _conversation.BackgroundTasks.Clear();
+        _conversation.Deliverables.Apply(null);
+    }
+
     private async Task OpenSessionAsync(string sessionId)
     {
         try
         {
-            // 告诉客户端"现在附着在这个会话上"：番号缺口时它要靠这个知道重拉哪个
-            _engine.AttachedSessionId = sessionId;
-
             await _engine.SendAsync(new OpenSessionCommand
             {
                 RequestId = Guid.NewGuid().ToString("N"),
@@ -1581,6 +1948,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _workspaceOwner.ListMode);
         RefreshSidebar();
         _ = RequestDirectoryAsync(string.Empty);
+        _ = RequestSkillsAsync();
     }
 
     private void OnSessionListModeChanged(SessionListMode mode)

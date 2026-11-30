@@ -354,6 +354,111 @@ public sealed class IpcServer : IAsyncDisposable
                     }
                     break;
 
+                case UpdateGoalCommand goalCmd:
+                    if (_sessions.TryGetValue(goalCmd.SessionId, out var goalSession))
+                    {
+                        var (goalSnap, err) = goalSession.ApplyGoalCommand(goalCmd);
+                        await connection.SendAsync(new GoalUpdatedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = goalCmd.RequestId,
+                            SessionId = goalCmd.SessionId,
+                            Goal = goalSnap,
+                            Error = err,
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await connection.SendAsync(new GoalUpdatedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = goalCmd.RequestId,
+                            SessionId = goalCmd.SessionId,
+                            Goal = null,
+                            Error = $"会话不存在：{goalCmd.SessionId}",
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case ListJobsCommand listJobs:
+                    if (_sessions.TryGetValue(listJobs.SessionId, out var listJobsSession))
+                    {
+                        await connection.SendAsync(new JobsListedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = listJobs.RequestId,
+                            SessionId = listJobs.SessionId,
+                            Jobs = listJobsSession.ListJobs(),
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await connection.SendAsync(new JobsListedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = listJobs.RequestId,
+                            SessionId = listJobs.SessionId,
+                            Jobs = [],
+                            Error = $"会话不存在：{listJobs.SessionId}",
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case ReadJobOutputCommand readJob:
+                    if (_sessions.TryGetValue(readJob.SessionId, out var readJobSession))
+                    {
+                        var (jobInfo, delta) = readJobSession.ReadJobOutput(readJob.JobId, readJob.Cursor);
+                        await connection.SendAsync(new JobOutputEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = readJob.RequestId,
+                            SessionId = readJob.SessionId,
+                            Job = jobInfo,
+                            OutputDelta = delta,
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case StopJobCommand stopJob:
+                    if (_sessions.TryGetValue(stopJob.SessionId, out var stopJobSession))
+                    {
+                        stopJobSession.StopJob(stopJob.JobId);
+                        await connection.SendAsync(new JobsListedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = stopJob.RequestId,
+                            SessionId = stopJob.SessionId,
+                            Jobs = stopJobSession.ListJobs(),
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case ListSkillsCommand listSkills:
+                    try
+                    {
+                        var ws = !string.IsNullOrWhiteSpace(listSkills.Workspace) && Directory.Exists(listSkills.Workspace)
+                            ? listSkills.Workspace
+                            : _workspace;
+                        var skills = SessionComposer.DiscoverSkills(ws);
+                        await connection.SendAsync(new SkillsListedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = listSkills.RequestId,
+                            Skills = skills,
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        await connection.SendAsync(new SkillsListedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = listSkills.RequestId,
+                            Skills = [],
+                            Error = ex.Message,
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
                 default:
                     await SendErrorAsync(
                         connection, $"未实现的命令：{command.GetType().Name}", cancellationToken)
@@ -823,6 +928,7 @@ public sealed class IpcServer : IAsyncDisposable
         await connection.SendAsync(new SessionOpenedEvent
         {
             Sequence = NextStatusSequence(),
+            RequestId = command.RequestId,
             Snapshot = runtime.Snapshot(),
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -840,7 +946,22 @@ public sealed class IpcServer : IAsyncDisposable
         await connection.SendAsync(new SessionOpenedEvent
         {
             Sequence = NextStatusSequence(),
+            RequestId = command.RequestId,
             Snapshot = runtime.Snapshot(),
+        }, cancellationToken).ConfigureAwait(false);
+
+        await connection.SendAsync(new GoalUpdatedEvent
+        {
+            Sequence = NextStatusSequence(),
+            SessionId = runtime.SessionId,
+            Goal = runtime.CurrentGoalSnapshot(),
+        }, cancellationToken).ConfigureAwait(false);
+
+        await connection.SendAsync(new JobsListedEvent
+        {
+            Sequence = NextStatusSequence(),
+            SessionId = runtime.SessionId,
+            Jobs = runtime.ListJobs(),
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -870,78 +991,22 @@ public sealed class IpcServer : IAsyncDisposable
         {
             // 回合前后的文件版本快照：右栏"改动" tab 靠它给出真实差异。
             // 在回合开始**之前**拍，因为工具执行期间文件就在变。
-            var before = CaptureWorkspace();
+            var before = WorkspaceDiff.Capture(runtime.Workspace);
 
             try
             {
                 await runtime.RunTurnAsync(
                     command.Input,
                     evt => connection.SendAsync(evt, CancellationToken.None),
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken, command.UserSkill).ConfigureAwait(false);
             }
             finally
             {
-                await PushWorkspaceChangesAsync(connection, before, cancellationToken)
+                await PushWorkspaceChangesAsync(connection, runtime, before, cancellationToken)
                     .ConfigureAwait(false);
                 await PushStatusAsync(EngineState.Ready, null).ConfigureAwait(false);
             }
         }, CancellationToken.None);
-    }
-
-    /// <summary>
-    /// 工作区文件版本快照的扫描上限。
-    /// </summary>
-    /// <remarks>
-    /// <b>为什么要有上限</b>：<c>FileVersionSet.Capture</c> 要对每个文件算内容哈希，
-    /// 几十万文件的工作区会卡住整个回合结束流程——而用户等的是"回合结束"，
-    /// 不是"统计变了哪些文件"。超限时如实告知，不静默漏掉。
-    /// </remarks>
-    private const int MaxSnapshotFiles = 20_000;
-
-    /// <summary>
-    /// 一个回合开始时的文件版本快照 + 路径清单。
-    /// </summary>
-    /// <remarks>
-    /// <b>为什么需要保存路径清单</b>：<c>Capture</c> 只对**传入的路径**取快照，
-    /// 它不会自己去发现新文件。所以回合中新建的文件如果不在开始时的清单里，
-    /// 结束时根本比不到——<b>新增文件会被完全漏报</b>。
-    /// 结束时必须用"开始清单 ∪ 结束扫描"的并集去 Capture。
-    /// </remarks>
-    private sealed record WorkspaceSnapshot(FileVersionSet Versions, string[] Paths);
-
-    /// <summary>
-    /// 拍一次工作区文件版本快照。
-    /// </summary>
-    /// <remarks>
-    /// <b>跳过 <c>bin</c> / <c>obj</c> / <c>.git</c> / <c>node_modules</c></b>：
-    /// 构建产物每个回合都在变，报出来的"改动"全是噪音，会把真正的
-    /// 源码改动淹没。
-    /// </remarks>
-    private WorkspaceSnapshot CaptureWorkspace()
-    {
-        try
-        {
-            var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ".git", "bin", "obj", "node_modules", ".vs", ".idea",
-            };
-
-            var paths = Directory
-                .EnumerateFiles(_workspace, "*", SearchOption.AllDirectories)
-                .Where(path => !Path
-                    .GetRelativePath(_workspace, path)
-                    .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                    .Any(seg => skipped.Contains(seg)))
-                .Take(MaxSnapshotFiles)
-                .ToArray();
-
-            return new WorkspaceSnapshot(FileVersionSet.Capture(paths), paths);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[host] 文件快照失败：{ex.GetType().Name}: {ex.Message}");
-            return new WorkspaceSnapshot(FileVersionSet.Empty, []);
-        }
     }
 
     /// <summary>
@@ -966,30 +1031,21 @@ public sealed class IpcServer : IAsyncDisposable
     /// </para>
     /// </remarks>
     private async Task PushWorkspaceChangesAsync(
-        IpcConnection connection, WorkspaceSnapshot before, CancellationToken cancellationToken)
+        IpcConnection connection, SessionRuntime runtime, WorkspaceDiff.Snapshot before, CancellationToken cancellationToken)
     {
         try
         {
-            var after = CaptureWorkspace();
-
-            // 并集：删掉的文件只在 before 里，新建的只在 after 里，
-            // 只取一边都会漏
-            var union = before.Paths
-                .Union(after.Paths, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-
-            // 用并集重新取一次"现在"的快照：删除的文件只在 before 里，
-            // 不重新 Capture 就完全看不到它
-            var nowSet = FileVersionSet.Capture(union);
-
-            var changes = WorkspaceDiff.Compare(before.Versions.Files, nowSet.Files);
+            var changes = WorkspaceDiff.ChangesSince(before);
             var diff = WorkspaceDiff.Describe(changes);
+            var files = WorkspaceDiff.DiffFilesSince(before, changes);
 
             await connection.SendAsync(new WorkspaceChangedEvent
             {
                 Sequence = NextStatusSequence(),
+                SessionId = runtime.SessionId,
                 Diff = diff,
                 HasChanges = diff.Length > 0,
+                Files = files.Count > 0 ? files : null,
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)

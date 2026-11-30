@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using DougongDesktop.Ipc;
 using DougongDesktop.Ui.Core;
 using TKCode.Arc;
 
@@ -106,12 +107,23 @@ public sealed class Composer : UserControl
             TextWrapping = TextWrapping.Wrap,
         };
 
+        GoalStrip.ActionRequested += action => GoalActionRequested?.Invoke(action);
+
         Content = new StackPanel
         {
             Spacing = 0,
-            Children = { _lockHint, _composer },
+            Children = { GoalStrip, _lockHint, _composer },
         };
     }
+
+    /// <summary>输入区顶部的目标上下文条带（P8d D6，无目标时不占位）。</summary>
+    public GoalStripBar GoalStrip { get; } = new();
+
+    /// <summary>用户在目标条带上点击暂停/继续/完成/清除动作。</summary>
+    public event Action<GoalCommandAction>? GoalActionRequested;
+
+    /// <summary>刷新输入区目标条带。</summary>
+    public void SetGoal(SessionGoalSnapshot? goal) => GoalStrip.Apply(goal);
 
     /// <summary>
     /// 如果这条输入里带命令 token，执行它并返回 true。
@@ -137,7 +149,18 @@ public sealed class Composer : UserControl
             if (token.Kind != AiComposerTokenKind.Command) continue;
             if (token.Id is not { Length: > 0 } id) continue;
 
+            // 取出命令之外的用户补充文本（例如 `/review src/App.cs` 里的 `src/App.cs`）
+            var extra = message.Text?.Trim();
+            var tokenText = !string.IsNullOrEmpty(token.Text) ? token.Text : token.Label;
+            if (!string.IsNullOrEmpty(extra) && !string.IsNullOrEmpty(tokenText))
+            {
+                var tokenPrefix = tokenText.StartsWith('/') ? tokenText : "/" + tokenText;
+                if (extra.StartsWith(tokenPrefix, StringComparison.OrdinalIgnoreCase))
+                    extra = extra[tokenPrefix.Length..].Trim();
+            }
+
             CommandInvoked?.Invoke(id);
+            CommandWithTextInvoked?.Invoke(id, extra);
             return true;
         }
 
@@ -158,6 +181,9 @@ public sealed class Composer : UserControl
 
     /// <summary>用户从 "/" 列表选中并发送了一条命令。</summary>
     public event Action<string>? CommandInvoked;
+
+    /// <summary>用户从 "/" 列表选中命令并附带补充文本（供 `/skill-name ...` 引用使用，P8d D7）。</summary>
+    public event Action<string, string?>? CommandWithTextInvoked;
 
     /// <summary>底层控件，供诊断确认尺寸。</summary>
     public AiComposer Inner => _composer;
