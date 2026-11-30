@@ -369,7 +369,8 @@ public sealed class SessionComposer : IDisposable
         int contextWindowTokens,
         int requestOutputReserve,
         SubagentRegistry subagents,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>>? askUserQuestion = null)
     {
         // 未配置时在建会话这一步失败，而不是在构造时抛——
         // 这样 Host 能起来、UI 能看到"未配置"，用户知道要做什么。
@@ -434,7 +435,8 @@ public sealed class SessionComposer : IDisposable
                     request => new LoopAgentRuntime(
                         client!,
                         dispatcherAccessorRef!,
-                        resolvedStore));
+                        resolvedStore),
+                    askUserQuestion);
                 return Task.FromResult<IToolDispatcher>(dispatcher);
             },
             createRuntime: (dispatcherAccessor, resolvedStore) =>
@@ -539,11 +541,15 @@ public sealed class SessionComposer : IDisposable
         IStoreAccessor? store,
         SubagentRegistry registry,
         string sessionId,
-        Func<AgentRunRequest, IAgentRuntime> subagentRuntimeFactory)
+        Func<AgentRunRequest, IAgentRuntime> subagentRuntimeFactory,
+        Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>>? askUserQuestion = null)
     {
         dispatcher.Register(new ReadFileTool(workspace));
         dispatcher.Register(new ListDirectoryTool(workspace));
         dispatcher.Register(PlanTools.Create());
+
+        if (askUserQuestion is not null)
+            dispatcher.Register(new AskUserQuestionTool(askUserQuestion, sessionId));
 
         // 子 agent 三件套，全部共用**同一个** registry 实例。
         // parentTurnId 传空串：由运行时按当前回合填，不是固定值。

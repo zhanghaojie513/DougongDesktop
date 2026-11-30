@@ -96,6 +96,10 @@ public sealed class AppSettings
     [JsonPropertyName("sessionListMode")]
     public string? SessionListMode { get; init; }
 
+    /// <summary>本地 UI 插件扫描目录（P8e E1；环境变量 <c>DOUGONG_UI_PLUGINS</c> 优先）。</summary>
+    [JsonPropertyName("pluginDirectory")]
+    public string? PluginDirectory { get; init; }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -154,6 +158,7 @@ public sealed class AppSettings
                 .ToArray();
 
             var activeWorkspace = WorkspaceCatalog.NormalizePath(loaded.ActiveWorkspace);
+            var pluginDir = WorkspaceCatalog.NormalizePath(loaded.PluginDirectory);
 
             return new AppSettings
             {
@@ -166,6 +171,7 @@ public sealed class AppSettings
                 ActiveWorkspace = activeWorkspace.Length > 0 ? activeWorkspace : null,
                 RecentWorkspaces = recentWorkspaces is { Length: > 0 } ? recentWorkspaces : null,
                 SessionListMode = loaded.SessionListMode,
+                PluginDirectory = pluginDir.Length > 0 ? pluginDir : null,
             };
         }
         catch

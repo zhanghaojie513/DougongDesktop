@@ -37,6 +37,11 @@ public sealed class Composer : UserControl
 
     /// <summary>当前是否有未答复的审批。</summary>
     private bool _approvalPending;
+    private string? _approvalToolName;
+
+    /// <summary>当前是否有未答复的提问卡片（P8d D2）。</summary>
+    private bool _questionPending;
+    private string? _questionHeader;
 
     /// <summary>用户发出消息。参数是正文。</summary>
     public event Action<string>? Submitted;
@@ -65,7 +70,7 @@ public sealed class Composer : UserControl
 
         _composer.Sent += (_, e) =>
         {
-            if (_approvalPending) return;
+            if (_approvalPending || _questionPending) return;
 
             // 先看有没有命令 token：/clear 这类是**本地动作**，
             // 不该当成消息发给引擎。
@@ -266,6 +271,9 @@ public sealed class Composer : UserControl
     /// <summary>当前是否处于待决锁。</summary>
     public bool IsApprovalPending => _approvalPending;
 
+    /// <summary>当前是否有待答复的用户提问卡片（P8d D2）。</summary>
+    public bool IsQuestionPending => _questionPending;
+
     /// <summary>
     /// 进入 / 退出待决锁。
     /// </summary>
@@ -277,14 +285,39 @@ public sealed class Composer : UserControl
     public void SetApprovalPending(bool pending, string? toolName = null)
     {
         _approvalPending = pending;
-
-        _lockHint.IsVisible = pending;
-        _lockHint.Text = pending
-            ? $"有审批待处理（{toolName ?? "工具调用"}），处理后才能继续发送。"
-            : null;
-
-        _lockHint.Foreground = new SolidColorBrush(Color.Parse("#D29922"));
+        _approvalToolName = pending ? toolName : null;
+        UpdateLockHint();
         UpdateSendState();
+    }
+
+    /// <summary>进入 / 退出用户提问待答锁（P8d D2）。</summary>
+    public void SetQuestionPending(bool pending, string? header = null)
+    {
+        _questionPending = pending;
+        _questionHeader = pending ? header : null;
+        UpdateLockHint();
+        UpdateSendState();
+    }
+
+    private void UpdateLockHint()
+    {
+        if (_approvalPending)
+        {
+            _lockHint.IsVisible = true;
+            _lockHint.Text = $"有审批待处理（{_approvalToolName ?? "工具调用"}），处理后才能继续发送。";
+            _lockHint.Foreground = new SolidColorBrush(Color.Parse("#D29922"));
+        }
+        else if (_questionPending)
+        {
+            _lockHint.IsVisible = true;
+            _lockHint.Text = $"模型正在等待你的回复（{_questionHeader ?? "澄清提问"}），提交或跳过后继续。";
+            _lockHint.Foreground = DshTheme.Brush(DshTheme.LabelSecondary);
+        }
+        else
+        {
+            _lockHint.IsVisible = false;
+            _lockHint.Text = null;
+        }
     }
 
     /// <summary>回合开始 / 结束：切换发送键与停止键。</summary>
@@ -316,6 +349,6 @@ public sealed class Composer : UserControl
     private void UpdateSendState()
     {
         // 生成中允许"停止"，所以生成态不禁用；只有待决锁禁用发送
-        _composer.IsEnabled = !_approvalPending || _composer.IsGenerating;
+        _composer.IsEnabled = !(_approvalPending || _questionPending) || _composer.IsGenerating;
     }
 }

@@ -19,7 +19,7 @@
 >
 > **判定要严**：有类名但没接进装配，算 `⬜`；接进装配但没有验证，算 `🟡`。
 
-最后更新：2026-11-27
+最后更新：2026-11-30
 
 **基线**：dsh `0.2.2-rc.3`（commit `39163dd3`）· TKCode.Arc `1.3.2-preview.6` · SDK `0.2.0-alpha.1`
 
@@ -49,11 +49,11 @@
 | P8a 布局骨架 | 11 | 0 | 0 | 1 | 1 | 13 | **100%** |
 | P8b 会话与输入 | 5 | 0 | 0 | 0 | 1 | 6 | **100%** |
 | P8c 设置域 | 6 | 0 | 0 | 1 | 1 | 8 | **100%** |
-| P8d 会话增强 | 2 | 0 | 5 | 0 | 0 | 7 | **29%** |
-| P8e 插件体系 | 3 | 1 | 4 | 0 | 0 | 8 | **44%** |
+| P8d 会话增强 | 3 | 0 | 4 | 0 | 0 | 7 | **43%** |
+| P8e 插件体系 | 4 | 1 | 3 | 0 | 0 | 8 | **56%** |
 | P8f 终端与浏览器 | 4 | 0 | 1 | 0 | 0 | 5 | **80%** |
 | **P8g 中区会话域** | **15** | **1** | **1** | **0** | **6** | **23** | **91%** |
-| **合计** | **46** | **2** | **11** | **2** | **9** | **70** | **80%** |
+| **合计** | **48** | **2** | **9** | **2** | **9** | **70** | **83%** |
 
 > **P8g 是 2026-11-05 新纳入的**。此前只对齐了中栏**宽度几何**，
 > 内容侧的会话行为从未比对过——这是范围缺口，不是实现缺陷。
@@ -64,7 +64,7 @@
 
 完成度算法：`(✅ + 🟡×0.5) / (✅+🟡+⬜)`，不含 `⏳` 与 `➖`。
 
-当前：`(46 + 2×0.5) / (46+2+11) = 47 / 59 = 80%`
+当前：`(48 + 2×0.5) / (48+2+9) = 49 / 59 = 83%`
 
 > **不做的那些（➖ 共 9 项）不算进分母**——它们是 dsh 也没有的东西，
 > 拿它们充数就成了"用没做的功能凑完成度"。
@@ -164,7 +164,7 @@ dsh 那种"一个 `ui-*` 包就是一整块功能"的粒度我们没有——所
 | # | 状态 | 项 | 实现方式 | 我们 | 验证 |
 |---|---|---|---|---|---|
 | D1 | ✅ | 工作区浏览器 | `[自有]` | `Ui.Core/WorkspaceCatalog.cs` 实现会话按工作区分组/扁平投影与 dsh rc.3 `WorkspacePickerPolicy`/`WorkspacePickerOwner` 单一 owner 契约（无锚点不显示、列表就绪且 0 工作区直开 `directoryFlow`）；`Shell/WorkspacePickerFactory.cs` 统一产出 `EmptyHero` 与 `NewSession` 两个表面（Arc `Button` + `MenuFlyout` + 系统目录选择器）；`SidebarView` 支持分组/扁平实时切换与 `AppSettings` 独立落盘；`ListDirectoryCommand` 补可选 `Workspace` 根以同步切换右栏文件树与终端工作目录，并打通侧栏「新会话」按钮 | 无头检查 `workspace-picker-matches-rc3-contract` + `sidebar-switches-grouped-and-flat-sessions`（均含反证） |
-| D2 | ⬜ | `ask_user_question` 卡片 | `[自有]` | 附着式卡片 + 计时等待 + 草稿 | 待做 |
+| D2 | ✅ | `ask_user_question` 卡片 | `[自有]` | 新增 IPC `question/requested` / `question/respond`（`UserQuestionRequestedEvent` / `RespondUserQuestionCommand` 挂根 `[JsonDerivedType]` 并纳入 `desktop-types-actually-registered`）；在 `Framework/Tools.cs` 实现无访问权限的 `AskUserQuestionTool` 并接入 `SessionComposer` 与 `AgentHost/IpcServer` 挂起配对；在 `Ui.Core/UserQuestionState.cs` 实现 `UserQuestionDraftStore` 跨重建草稿与等待计时格式化；新建 `Shell/AskUserQuestionCard.cs` 挂载在 `ConversationView` 输入区上方非虚拟化附着区（Arc `SegmentedControl` 多题切换、`Button` 单选/多选/提交/跳过、`DispatcherTimer` 等待+倒计时超时锁定），接通 `MainWindow` 队列与 `Composer.SetQuestionPending` | 无头检查 `user-question-ipc-and-draft-roundtrip` + `ask-user-question-card-attaches-and-submits`（均含反证）+ `desktop-types-actually-registered` |
 | D3 | ⬜ | 交付物卡片 | `[Arc]` | `AiDiffText` 有词级 diff 组件，**但 SDK 的 `FileVersion` 不存原文** —— 缺口在数据侧 | 待做（依赖数据） |
 | D4 | ✅ | Trajectory 视图 | `[Arc]` | `Ui.Core/TrajectoryProjection.cs` 纯数据投影（思考 `Thinking` / 审批等待 `Waiting` / 工具执行 `Tool` / 失败诊断 / 子智能体分行与双向 `Handoff` / 运行中开放段）+ `Shell/TrajectoryPanel.cs` 封装 Arc `AgentTimeline`（全中文化 `AgentTimelineLabels`、倍速回放、悬停/钉选详情条、`SegmentedControl` 轮次切换、live 模式），接入 `RightDock`「轨迹」tab 与 `MainWindow` 实时 IPC 事件 | 无头检查 `trajectory-projection-maps-turns-and-subagents` + `trajectory-panel-uses-arc-agent-timeline`（均含反证）+ `dock-mode-builds-split-tree`（6 pane） |
 | D5 | ⬜ | 后台任务列表 | `[自有]` | 可展开流式输出面板 | 待做 |
@@ -179,7 +179,7 @@ dsh 那种"一个 `ui-*` 包就是一整块功能"的粒度我们没有——所
 
 | # | 状态 | 项 | 实现方式 | 我们 | 验证 |
 |---|---|---|---|---|---|
-| E1 | ⬜ | 插件管理页 | `[自有]` | 组合包、行、配置 | 待做 |
+| E1 | ✅ | 插件管理页 | `[自有]` | `Ui.Core/PluginManagerCatalog.cs` 汇总 4 组内置组合包（`BuiltInModules.All`）+ 已加载第三方插件 + 扫描诊断，支持全部/第三方/内置筛选；`Shell/PluginsView.cs` 基于 Arc `SettingsPage` / `SettingsSection` / `SettingsGroup` / `SettingsRow` / `SegmentedControl` / `Button` 落地三大分区（已安装与热卸载 / 内置组合包 / 目录配置与扫描诊断）；`AppSettings.PluginDirectory` 独立落盘；`MainWindow` 替换 `builtin.plugins` 占位、修复侧栏 `PluginsKey` 路由、补 `/plugins` 斜杠命令与 `DOUGONG_UI_PLUGINS_PAGE=1`；`AppShell` 使插件管理页与设置页同享主区独占宽度 | 无头检查 `plugin-manager-lists-bundles-and-unloads` + `plugins-view-shows-load-diagnostics-and-actions`（均含反证） |
 | E2 | ⬜ | 插件市场 | `[自有]` | 索引搜索 + 安装 | 待做 |
 | E3 | ⬜ | NuGet 安装器 | `[自有]` | **SDK 明确不做**：flat container 拉 `.nupkg` → 解包 → `LoadFromDirectoryAsync` | 待做 |
 | E4 | 🟡 | dockkit 分裂标签树 | `[Arc]` | **用 `TKCode.Arc.Dock`**（1.0.0 才有）：`DockLayout` + 5 个 `DockPane`（4 tool + 1 document），支持拖拽分裂、浮动窗口、自动隐藏、布局序列化 | `DOUGONG_UI_DOCK=1` 启用；无头检查 `dock-mode-builds-split-tree` 断言根=`DockSplit`、5 pane 齐全。**默认未开**——Dock 改变了整条交互路径，要先做视觉验收再切默认 |
@@ -376,6 +376,8 @@ dsh 那种"一个 `ui-*` 包就是一整块功能"的粒度我们没有——所
 | 2026-11-12 | **已完成项逐项对照新源码复核**，发现并修掉 2 处真实偏差。①**M9 运行耗时格式**：原用四舍五入（`:0`），源码是 `Math.floor` 向下取整——59.6 秒会显示成 60 秒；且缺最小 1 秒（`Math.max(1000,...)`）与小时档（`formatRunDuration` 有 3 段）。已提取 `RunStatusLine.FormatElapsed` 使其可测。②**M8 渐变遮罩透明端**：原用 `FromArgb(0,0,0,0)`（黑色全透明），源码是 **bg-base 全透明**——dsh 注释明写 "not white, which the figma export hardcodes, so both themes fade from their own base"，深色主题下黑→底的过渡会显出暗带。已改用 `DshTheme.WithAlpha`。其余项（M1 复制 1000ms / M2 气泡 0.702,82% / M4 间距 4-12-16 / M5 阈值 24+1 / M6 34×34 距底16 / M10 11px 灰底 / M12 复制1000ms+默认换行）**逐条核对无误**。新增检查 `run-duration-format-matches-dsh` 与 `composer-mask-fades-from-page-background`，均验过反证。检查 107 → **109** |
 | 2026-11-12 | **M16 策略层落地**。读通 dsh 的 `chat-settings.ts` + `presentation-policy.ts`：四个模式**不是 UI 风格，是一组能力开关**（`FoldCompletedTurns` / `StepGrouping` / `LiveProcessDetail` / `SettledReasoningPreview`）。表逐项照抄，特别注意 **verbose 的 `LiveProcessDetail` 是 false 而非 true**——它不是"看更多"，是"不看实时细节但把过程全摊开"，凭直觉写必错。同时补了 `TurnId` 的传递链路：`ItemAddedEvent` 一直带着它，此前在 `MainWindow` 里被丢掉，而 M15 的分组全靠它 |
 | 2026-11-12 | **修掉一个一直存在的渲染缺陷：设置页的下拉从未显示过**。`new ComboBox()` 在本项目里是 `200x0`——控件树里有、`IsVisible=true`、`items` 也有，就是看不见。根因：`App.axaml` 的 `Application.Styles` 是空的（注释写明不能挂 FluentTheme，会与 Arc token 互相覆盖），原生控件因此没有 ControlTheme。同位置换 `Arc.Button` 渲染正常，确认是"控件缺主题"。**权限预设那个下拉因此在 C5 完成时就是不可点的，而没人发现**。已全部换成 `Arc.SegmentedControl`，并加检查禁止设置页出现原生 `ComboBox` |
+| 2026-11-30 | **P8d `D2`（`ask_user_question` 交互卡片）全链路落地（P8d 29% → 43%，总体 81% → 83%）**。①在 `Ipc/Contract.cs` + `Protocol.cs` 新增 `question/requested` / `question/respond` 契约并纳入 `desktop-types-actually-registered`；②在 `Framework/Tools.cs` 实现 `AskUserQuestionTool`（声明 `ToolAccess.None` 避免先弹审批卡、兼容标准 `questions` 数组与单题扁平参数、防重复触发与超时返回），接入 `SessionComposer` 与 `AgentHost/IpcServer`；③在 `Ui.Core/UserQuestionState.cs` 实现 `UserQuestionDraft` / `UserQuestionDraftStore` 跨重建草稿仓库与 `UserQuestionTimer` 等待计时格式化；④新建 `Shell/AskUserQuestionCard.cs` 挂在 `ConversationView` 输入区上方附着区，支持多题 `SegmentedControl` 切换、单选/多选/自定义输入、提交/跳过与超时自动锁定，接入 `MainWindow` 单一待决队列、`Composer.SetQuestionPending` 与 `DOUGONG_UI_QUESTION=1`；⑤新增 2 条无头 UI 检查与反证，总检查数 145 → **147**（架构 92 + 无头 55） |
+| 2026-11-27 | **P8e `E1`（插件管理页）落地（P8e 44% → 56%，总体 80% → 81%）**。①在 `Ui.Core/PluginManagerCatalog.cs` 实现插件管理页纯投影，按槽位归类 4 组内置组合包（`BuiltInModules.All`）、合并 `UiExtensionLoader.Loaded` 第三方插件与用户可见 `ExtensionLoadResult` 扫描诊断，支持全部/第三方/内置筛选；②在 `AppSettings` 独立持久化 `pluginDirectory`（环境变量 `DOUGONG_UI_PLUGINS` 优先）；③新建 `Shell/PluginsView.cs`（Arc `SettingsPage` 三分区：已安装与热卸载 / 内置组合包 / 目录配置与扫描诊断，卸载使用 `ButtonVariant.Danger`）；④`MainWindow` 替换 `builtin.plugins` 占位、修复 `OnSidebarSelect` 漏处理 `SidebarView.PluginsKey` 导致点侧栏「插件」被当会话 id 打开的缺陷、补 `/plugins` 斜杠命令与 `DOUGONG_UI_PLUGINS_PAGE=1`；`AppShell` 让插件页与设置页同样独占主区（右栏临时让位）；⑤新增 2 条无头 UI 检查与反证，总检查数 143 → **145**（架构 92 + 无头 53） |
 | 2026-11-27 | **P8e `E5`（右栏停靠面 + tab 注册表）落地（P8e 31% → 44%，总体 78% → 80%）**。①核实 Arc `AiSidePanel` 是文档助理而非通用 tab 宿主，将 E5 标记修正为 `[自有]`；②在 `Ui.Core/RightDockTabRegistry.cs` 实现 `RightDockTabRegistry`（支持 `Order` 排序、同 key `Priority` 竞争覆写、`IDisposable` 卸载零残留）与每会话 `RightDockSurfaceStore`；③在 `ReservedSlots` 声明 `rightdock.tabs` 列表槽位并在 `AppShell.DeclareSlots` 注册，`RightDock` 改由 `TabRegistry` 统一驱动 `Tabs` 与 `DockLayout` 并通过 `BindPluginSlot` 自动桥接第三方插件 tab；④`MainWindow` 在打开会话/新建会话时调用 `SwitchSessionSurface` 独立记忆与恢复各会话停靠 tab；⑤新增 2 条无头 UI 检查与反证，总检查数 141 → **143**（架构 92 + 无头 51） |
 | 2026-11-27 | **P8e `E7`（文档预览）落地（P8e 19% → 31%，总体 76% → 78%）**。①新增只读 IPC `fs/read`（`ReadFileCommand` / `FileReadEvent`，`[JsonDerivedType]` 挂根类型并纳入 `desktop-types-actually-registered`），`IpcServer.ReadFileAsync` 复用工作区逃逸边界、按 256 KB 文本截断/5 MB 图片/NUL 字节嗅探区分安全载荷；②新增 `Ui.Core/DocumentPreviewKind.cs` 语言与格式分类器及 `Shell/DocumentPreviewPanel.cs`（Arc `Markdown` + 源码切换、`CodeBlock` 行号高亮、`CopyButton`、`Bitmap` 图片解码、PDF/Office/二进制诚实降级卡片）；③接通 `RightDock.FileSelected` → `MainWindow.RequestFilePreviewAsync` 闭环，支持在文件 tab 内无缝预览并返回目录树；④新增 2 条无头 UI 检查与反证，总检查数 139 → **141**（架构 92 + 无头 49） |
 | 2026-11-27 | **P8d `D1`（工作区浏览器）落地（P8d 14% → 29%，总体 75% → 76%）**。①在 `Ui.Core/WorkspaceCatalog.cs` 实现会话分组/扁平投影与 dsh rc.3 `WorkspacePickerPolicy` / `WorkspacePickerOwner` 单一 owner 契约（无锚点不弹菜单、列表就绪且 0 工作区直开 `directoryFlow` 洞），并在 `AppSettings` 独立持久化 `activeWorkspace` / `recentWorkspaces` / `sessionListMode`（同时修补 `AppShell.SaveRightbarWidth` 之前覆盖偏好字段的问题）；②新建 `Shell/WorkspacePickerFactory.cs`，由同一 owner 驱动空白会话 Hero chip（补齐 M7）与侧栏工具栏两个表面；③`SidebarView` 落地按工作区分组（每工作区一可折叠 `SidebarSection`，活动工作区置顶）与扁平列表（「全部会话」按最近活动倒序 + 多工作区标签前缀）切换；④`ListDirectoryCommand` 补可空 `Workspace`（零线格式破坏），`MainWindow` 接通工作区切换 → 右栏文件树/终端工作目录/新建会话全链路，并修复侧栏「新会话」按钮只打日志的问题；⑤新增 2 条无头 UI 检查与反证，总检查数 137 → **139**（架构 92 + 无头 47） |

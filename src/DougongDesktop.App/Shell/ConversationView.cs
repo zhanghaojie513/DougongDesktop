@@ -391,10 +391,14 @@ public sealed class ConversationView : UserControl
         Grid.SetRow(grid, 1);
         root.Children.Add(grid);
 
-        // 审批区在消息流下方、输入区上方：不遮挡输入框（P6 判据），
+        // 审批区与提问附着区在消息流下方、输入区上方：不遮挡输入框（P6 / P8d D2），
         // 也不被虚拟化回收
-        Grid.SetRow(_approvalHost, 2);
-        root.Children.Add(_approvalHost);
+        var attachedDock = new StackPanel
+        {
+            Children = { _approvalHost, _questionHost },
+        };
+        Grid.SetRow(attachedDock, 2);
+        root.Children.Add(attachedDock);
 
         Grid.SetRow(Composer, 3);
         root.Children.Add(Composer);
@@ -912,6 +916,28 @@ public sealed class ConversationView : UserControl
     public IReadOnlyDictionary<string, ApprovalCard> PendingApprovals => _approvalCards;
 
     private readonly Dictionary<string, ApprovalCard> _approvalCards = new(StringComparer.Ordinal);
+
+    private readonly StackPanel _questionHost = new();
+    private readonly Dictionary<string, AskUserQuestionCard> _questionCards = new(StringComparer.Ordinal);
+
+    /// <summary>跨重建保留提问草稿的仓库（P8d D2）。</summary>
+    public UserQuestionDraftStore QuestionDrafts { get; } = new();
+
+    /// <summary>当前未答复的提问卡片。</summary>
+    public IReadOnlyDictionary<string, AskUserQuestionCard> PendingQuestions => _questionCards;
+
+    /// <summary>插入一张附着式提问卡片（位于输入区上方，不进虚拟化列表）。</summary>
+    public void AddQuestion(AskUserQuestionCard card)
+    {
+        _questionCards[card.RequestId] = card;
+        _questionHost.Children.Add(card);
+
+        _stickToBottom = true;
+        QueueScrollToBottom();
+    }
+
+    /// <summary>将提问卡片从待决集合摘除（卡片本身保留在界面展示已回复摘要）。</summary>
+    public void ResolveQuestion(string requestId) => _questionCards.Remove(requestId);
 
     /// <summary>
     /// 更新条目（流式文本追加、工具状态变化）。

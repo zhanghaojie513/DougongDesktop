@@ -649,10 +649,12 @@ internal static class DockChecks
         {
             (typeof(ListDirectoryCommand), typeof(ClientCommand), "fs/list"),
             (typeof(ReadFileCommand), typeof(ClientCommand), "fs/read"),
+            (typeof(RespondUserQuestionCommand), typeof(ClientCommand), "question/respond"),
             (typeof(ListModelsCommand), typeof(ClientCommand), "model/list"),
             (typeof(DirectoryListedEvent), typeof(ServerEvent), "fs/listed"),
             (typeof(FileReadEvent), typeof(ServerEvent), "fs/file"),
             (typeof(WorkspaceChangedEvent), typeof(ServerEvent), "fs/changed"),
+            (typeof(UserQuestionRequestedEvent), typeof(ServerEvent), "question/requested"),
             (typeof(ModelsListedEvent), typeof(ServerEvent), "model/listed"),
         };
 

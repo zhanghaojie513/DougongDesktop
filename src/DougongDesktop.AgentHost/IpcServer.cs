@@ -23,6 +23,8 @@ public sealed class IpcServer : IAsyncDisposable
     private readonly ConcurrentDictionary<string, SessionRuntime> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ApprovalResponse>> _pendingApprovals =
         new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<UserQuestionResponse>> _pendingQuestions =
+        new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _connectionGate = new(1, 1);
     private readonly string _workspace;
     private long _statusSequence;
@@ -337,6 +339,18 @@ public sealed class IpcServer : IAsyncDisposable
                         // 重复答复或已过期的答复：不产生第二次授权。
                         Console.Error.WriteLine(
                             $"[host] 忽略未知或重复的审批答复：{respond.Response.RequestId}");
+                    }
+                    break;
+
+                case RespondUserQuestionCommand answer:
+                    if (_pendingQuestions.TryRemove(answer.Response.RequestId, out var pendingQuestion))
+                    {
+                        pendingQuestion.TrySetResult(answer.Response);
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine(
+                            $"[host] 忽略未知或重复的用户提问答复：{answer.Response.RequestId}");
                     }
                     break;
 
@@ -800,7 +814,8 @@ public sealed class IpcServer : IAsyncDisposable
             // **同一个实例**：工具用它登记，协议层也用它查询。
             // 传两份会让 subagent/list 永远空而额度照样在烧。
             _subagents,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            askUserQuestion: BuildQuestionAsker(connection)).ConfigureAwait(false);
 
         created = runtime;
         _sessions[sessionId] = runtime;
@@ -1186,6 +1201,37 @@ public sealed class IpcServer : IAsyncDisposable
         },
         timeout: null,
         stopTurn: _ => stopTurn?.Invoke());
+
+    private Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>> BuildQuestionAsker(
+        IpcConnection connection) => async (question, ct) =>
+    {
+        var pending = new TaskCompletionSource<UserQuestionResponse>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        _pendingQuestions[question.RequestId] = pending;
+
+        await connection.SendAsync(new UserQuestionRequestedEvent
+        {
+            Sequence = NextStatusSequence(),
+            Request = question,
+        }, ct).ConfigureAwait(false);
+
+        using var registration = ct.Register(() => pending.TrySetResult(
+            new UserQuestionResponse(
+                question.RequestId,
+                [],
+                Cancelled: true,
+                CancelReason: "提问等待已取消或超时。")));
+
+        try
+        {
+            return await pending.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            _pendingQuestions.TryRemove(question.RequestId, out _);
+        }
+    };
 
     private Task PushStatusAsync(EngineState state, string? detail)
     {

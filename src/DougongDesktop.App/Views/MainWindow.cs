@@ -42,6 +42,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// </remarks>
     private readonly Queue<ApprovalRequest> _approvalQueue = new();
 
+    /// <summary>排队等待显示的用户提问请求（P8d D2，与审批一样保持单一待决锁）。</summary>
+    private readonly Queue<UserQuestionRequest> _questionQueue = new();
+
     /// <summary>命令面板的占位者 Id（不进 <see cref="BuiltInModules.All"/>，见注册处注释）。</summary>
     private const string CommandPaletteSlug = "builtin.command-palette";
 
@@ -72,6 +75,16 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
     /// <summary>设置面板（P8c），惰性构建——不进设置页就不该付构造成本。</summary>
     private SettingsView? _settingsView;
+
+    /// <summary>插件管理面板（P8e E1），惰性构建。</summary>
+    private PluginsView? _pluginsView;
+
+    /// <summary>最近一次 UI 插件扫描诊断结果（供插件管理页展示）。</summary>
+    private IReadOnlyList<ExtensionLoadResult> _lastPluginResults = [];
+
+    /// <summary>当前生效的 UI 插件扫描目录与来源说明。</summary>
+    private string? _activePluginDir;
+    private string _pluginDirSource = "未配置";
 
     /// <summary>
     /// 最近一次的模型目录。
@@ -231,9 +244,11 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
         LoadUiPlugins();
 
-        // 设置页自检：直接切到 settings 面板，省得手动点侧栏。
+        // 设置页 / 插件管理页自检：直接切到对应面板，省得手动点侧栏。
         if (Environment.GetEnvironmentVariable("DOUGONG_UI_SETTINGS") is "1")
             _vm.ActivePanel = "settings";
+        else if (Environment.GetEnvironmentVariable("DOUGONG_UI_PLUGINS_PAGE") is "1")
+            _vm.ActivePanel = "plugins";
 
         // 自检模式：没 provider 时也能验证消息流与轨迹渲染
         if (Environment.GetEnvironmentVariable("DOUGONG_UI_SELFTEST") is "1")
@@ -279,6 +294,40 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 PermissionScope: "Write",
                 ExpiresAt: DateTimeOffset.Now.AddMinutes(5),
                 MayHaveIrreversibleEffects: true));
+        }
+
+        // 提问卡片自检（P8d D2）：走真实 ShowUserQuestion 路径，验证附着卡片 + 多题草稿 + 计时等待
+        if (Environment.GetEnvironmentVariable("DOUGONG_UI_QUESTION") is "1")
+        {
+            ShowUserQuestion(new UserQuestionRequest(
+                RequestId: "q-selftest",
+                SessionId: "sess-live",
+                TurnId: "turn-live",
+                InvocationId: "inv-q-live",
+                Questions:
+                [
+                    new UserQuestionPrompt(
+                        Id: "q1",
+                        Header: "部署方式",
+                        Question: "希望采用哪种发布形态？",
+                        Options:
+                        [
+                            new UserQuestionOption("独立安装包", "包含运行时，开箱即用"),
+                            new UserQuestionOption("框架依赖", "体积更小，需本机已装 .NET"),
+                        ],
+                        MultiSelect: false),
+                    new UserQuestionPrompt(
+                        Id: "q2",
+                        Header: "验收项",
+                        Question: "本次需要附带哪些检查？",
+                        Options:
+                        [
+                            new UserQuestionOption("无头 UI 检查"),
+                            new UserQuestionOption("截图回归"),
+                        ],
+                        MultiSelect: true),
+                ],
+                ExpiresAt: DateTimeOffset.Now.AddMinutes(10)));
         }
 
         // 压力模式：验证虚拟化（1000 条只该构建少量容器）
@@ -584,11 +633,95 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         return _settingsView;
     }
 
+    /// <summary>构建（并补齐数据）插件管理面板（P8e E1）。</summary>
+    private Control BuildPluginsPanel()
+    {
+        if (_pluginsView is null)
+        {
+            _pluginsView = new PluginsView();
+            _pluginsView.UnloadRequested += UnloadUiPlugin;
+            _pluginsView.ReloadRequested += ReloadUiPlugins;
+            _pluginsView.BrowseDirectoryRequested += () => _ = PickPluginDirectoryAsync();
+            _pluginsView.ClearDirectoryRequested += ClearPluginDirectory;
+        }
+
+        RefreshPluginsViews();
+        return _pluginsView;
+    }
+
+    /// <summary>同步刷新插件管理页与设置页中的插件清单。</summary>
+    private void RefreshPluginsViews()
+    {
+        var filter = _pluginsView?.CurrentFilter ?? PluginFilterKind.All;
+        _pluginsView?.Apply(PluginManagerCatalog.Build(
+            BuiltInModules.All,
+            _uiPlugins.Loaded,
+            _lastPluginResults,
+            _activePluginDir,
+            _pluginDirSource,
+            filter));
+        _settingsView?.SetPlugins(_uiPlugins.Loaded);
+    }
+
+    /// <summary>卸载指定第三方 UI 插件并同步刷新视图。</summary>
+    private void UnloadUiPlugin(string extensionId)
+    {
+        if (!_uiPlugins.Unload(extensionId)) return;
+        Console.Error.WriteLine($"[ui-plugin] 已卸载插件：{extensionId}");
+        RefreshPluginsViews();
+    }
+
+    /// <summary>卸载当前已加载插件后重新扫描生效目录。</summary>
+    private void ReloadUiPlugins()
+    {
+        foreach (var id in _uiPlugins.Loaded.Select(p => p.Extension.Id).ToArray())
+            _uiPlugins.Unload(id);
+
+        LoadUiPlugins();
+        RefreshPluginsViews();
+    }
+
+    /// <summary>通过系统目录选择器设置本地 UI 插件目录并立即重新扫描。</summary>
+    private async Task PickPluginDirectoryAsync()
+    {
+        try
+        {
+            var provider = StorageProvider;
+            if (provider is null || !provider.CanPickFolder) return;
+
+            var picked = await provider.OpenFolderPickerAsync(new Avalonia.Platform.Storage.FolderPickerOpenOptions
+            {
+                Title = "选择 UI 插件目录",
+                AllowMultiple = false,
+            });
+
+            var local = picked.FirstOrDefault()?.Path.LocalPath;
+            if (string.IsNullOrWhiteSpace(local)) return;
+
+            Shell?.SavePluginDirectory(local);
+            ReloadUiPlugins();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui-plugin] 选择插件目录失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>清除本地持久化的插件目录配置并重新扫描。</summary>
+    private void ClearPluginDirectory()
+    {
+        Shell?.SavePluginDirectory(null);
+        ReloadUiPlugins();
+    }
+
     /// <summary>按模块声明构建控件。</summary>
     private Control BuildModule(BuiltInModule module) => module.Kind switch
     {
         // 对话区：真实消息流，不是占位
         _ when module.Id == "builtin.conversation" => _conversation,
+
+        // 插件管理：真实面板，不是占位（P8e E1）
+        _ when module.Id == "builtin.plugins" => BuildPluginsPanel(),
 
         // 设置：真实面板，不是占位（P8c）
         _ when module.Id == "builtin.settings" => BuildSettingsPanel(),
@@ -610,20 +743,44 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// 加载 UI 插件。
     /// </summary>
     /// <remarks>
-    /// <b>插件目录用环境变量指定</b>，不是硬编码路径——P3b 只验证加载链路，
-    /// 真正的安装目录约定等插件管理做好再定。
+    /// <b>环境变量优先于本地持久化目录</b>：<c>DOUGONG_UI_PLUGINS</c> 仍覆盖
+    /// <see cref="AppSettings.PluginDirectory"/>，方便命令行自检与临时调试。
     /// <para>
-    /// <b>加载失败不能让 App 起不来</b>：与 agent 插件不同，UI 插件失败只是少一块。
+    /// <b>加载失败不能让 App 起不来</b>：与 agent 插件不同，UI 插件失败只是少一块，
+    /// 同时把失败结果记入 <see cref="_lastPluginResults"/> 供插件管理页展示。
     /// </para>
     /// </remarks>
     private void LoadUiPlugins()
     {
-        var dir = Environment.GetEnvironmentVariable("DOUGONG_UI_PLUGINS");
-        if (string.IsNullOrWhiteSpace(dir)) return;
+        var envDir = Environment.GetEnvironmentVariable("DOUGONG_UI_PLUGINS");
+        string? dir;
+        if (!string.IsNullOrWhiteSpace(envDir))
+        {
+            dir = envDir.Trim();
+            _pluginDirSource = "环境变量 DOUGONG_UI_PLUGINS";
+        }
+        else if (!string.IsNullOrWhiteSpace(Shell?.Settings.PluginDirectory))
+        {
+            dir = Shell.Settings.PluginDirectory;
+            _pluginDirSource = "本地设置";
+        }
+        else
+        {
+            dir = null;
+            _pluginDirSource = "未配置";
+        }
+
+        _activePluginDir = dir;
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            _lastPluginResults = [];
+            return;
+        }
 
         try
         {
             var results = _uiPlugins.LoadFromDirectory(dir);
+            _lastPluginResults = results;
 
             foreach (var r in results.Where(r => r.IsUserVisible))
             {
@@ -636,6 +793,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         }
         catch (Exception ex)
         {
+            _lastPluginResults = [ExtensionLoadResult.Failed(dir, ex.Message)];
             Console.Error.WriteLine($"[ui-plugin] 加载目录失败：{ex.Message}");
         }
     }
@@ -895,6 +1053,10 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 ShowApproval(approval.Request);
                 break;
 
+            case UserQuestionRequestedEvent question:
+                ShowUserQuestion(question.Request);
+                break;
+
             case TurnCompletedEvent done:
                 _capsule.OnTurnCompleted(done.Status, done.Diagnostic);
                 _conversation.Composer.SetGenerating(false);
@@ -1122,6 +1284,60 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         }
     }
 
+    /// <summary>显示附着式提问卡片并上待决锁（P8d D2）。</summary>
+    private void ShowUserQuestion(UserQuestionRequest request)
+    {
+        if (_conversation.PendingQuestions.ContainsKey(request.RequestId))
+        {
+            Console.Error.WriteLine($"[ui] 重复的提问请求已忽略：{request.RequestId}");
+            return;
+        }
+
+        if (_conversation.PendingQuestions.Count > 0)
+        {
+            _questionQueue.Enqueue(request);
+            Console.Error.WriteLine($"[ui] 已有待答提问，新请求排队：{request.RequestId}");
+            return;
+        }
+
+        var card = new AskUserQuestionCard(request, _conversation.QuestionDrafts);
+        card.Responded += response =>
+        {
+            _conversation.ResolveQuestion(request.RequestId);
+            _conversation.Composer.SetQuestionPending(false);
+            _ = RespondUserQuestionAsync(response);
+            ShowNextQueuedQuestion();
+        };
+
+        _conversation.AddQuestion(card);
+        var header = request.Questions.FirstOrDefault()?.Header ?? "澄清提问";
+        _conversation.Composer.SetQuestionPending(true, header);
+    }
+
+    private void ShowNextQueuedQuestion()
+    {
+        if (_conversation.PendingQuestions.Count > 0) return;
+        if (!_questionQueue.TryDequeue(out var next)) return;
+
+        ShowUserQuestion(next);
+    }
+
+    private async Task RespondUserQuestionAsync(UserQuestionResponse response)
+    {
+        try
+        {
+            await _engine.SendAsync(new RespondUserQuestionCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Response = response,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 提问答复发送失败：{ex.Message}");
+        }
+    }
+
     /// <summary>
     /// 斜杠命令清单。
     /// </summary>
@@ -1141,6 +1357,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             Id = "clear",
             Name = "clear",
             Description = "清空当前消息流（不删除会话）",
+        },
+        new TKCode.Arc.AiCommand
+        {
+            Id = "plugins",
+            Name = "plugins",
+            Description = "打开插件管理",
         },
         new TKCode.Arc.AiCommand
         {
@@ -1165,6 +1387,10 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _conversation.Clear();
                 _trajectory.Clear();
                 RefreshTrajectory();
+                break;
+
+            case "plugins":
+                _vm.ActivePanel = "plugins";
                 break;
 
             case "settings":
@@ -1297,6 +1523,10 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     {
         switch (key)
         {
+            case SidebarView.PluginsKey:
+                _vm.ActivePanel = "plugins";
+                break;
+
             case SidebarView.SettingsKey:
                 _vm.ActivePanel = "settings";
                 break;

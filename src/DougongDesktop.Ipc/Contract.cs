@@ -299,6 +299,7 @@ public enum NoticeLevel
 [JsonDerivedType(typeof(ListDirectoryCommand), "fs/list")]
 [JsonDerivedType(typeof(ReadFileCommand), "fs/read")]
 [JsonDerivedType(typeof(SubmitFeedbackCommand), "feedback/submit")]
+[JsonDerivedType(typeof(RespondUserQuestionCommand), "question/respond")]
 public abstract record ClientCommand
 {
     /// <summary>请求 Id。响应里原样带回，客户端据此配对。</summary>
@@ -435,6 +436,7 @@ public sealed record CancelSubagentCommand : ClientCommand
 [JsonDerivedType(typeof(DirectoryListedEvent), "fs/listed")]
 [JsonDerivedType(typeof(FileReadEvent), "fs/file")]
 [JsonDerivedType(typeof(WorkspaceChangedEvent), "fs/changed")]
+[JsonDerivedType(typeof(UserQuestionRequestedEvent), "question/requested")]
 public abstract record ServerEvent
 {
     /// <summary>连接内全局单调序号。客户端据此检测缺口。</summary>

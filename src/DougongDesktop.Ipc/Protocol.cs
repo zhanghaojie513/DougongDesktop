@@ -271,3 +271,55 @@ public sealed record SubmitFeedbackCommand : ClientCommand
 //
 // 现在统一在 Contract.cs 声明，判别器为 model/list 与 model/listed。
 // 本文件不出现它们，就是为了不再有"第二份定义"的可能。
+
+// ─────────────────────────────────────────────────────────────
+// 向用户提问（ask_user_question 交互卡片，P8d D2）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>向用户提问时的单个预设选项。</summary>
+public sealed record UserQuestionOption(
+    string Label,
+    string? Description = null);
+
+/// <summary>向用户提出的单道结构化问题。</summary>
+public sealed record UserQuestionPrompt(
+    string Id,
+    string Header,
+    string Question,
+    IReadOnlyList<UserQuestionOption> Options,
+    bool MultiSelect = false,
+    bool AllowCustom = true);
+
+/// <summary>引擎通过 <c>ask_user_question</c> 工具发起的用户提问请求。</summary>
+public sealed record UserQuestionRequest(
+    string RequestId,
+    string SessionId,
+    string TurnId,
+    string InvocationId,
+    IReadOnlyList<UserQuestionPrompt> Questions,
+    DateTimeOffset ExpiresAt);
+
+/// <summary>用户对单道问题的作答。</summary>
+public sealed record UserQuestionAnswer(
+    string QuestionId,
+    IReadOnlyList<string> SelectedOptions,
+    string? CustomText = null);
+
+/// <summary>客户端回传给引擎的提问答复。</summary>
+public sealed record UserQuestionResponse(
+    string RequestId,
+    IReadOnlyList<UserQuestionAnswer> Answers,
+    bool Cancelled = false,
+    string? CancelReason = null);
+
+/// <summary>引擎推送的用户提问事件（判别器 <c>question/requested</c>）。</summary>
+public sealed record UserQuestionRequestedEvent : ServerEvent
+{
+    public required UserQuestionRequest Request { get; init; }
+}
+
+/// <summary>客户端回传用户提问答复（判别器 <c>question/respond</c>）。</summary>
+public sealed record RespondUserQuestionCommand : ClientCommand
+{
+    public required UserQuestionResponse Response { get; init; }
+}

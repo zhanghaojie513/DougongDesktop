@@ -210,18 +210,19 @@ public sealed class AppShell : UserControl
     /// </remarks>
     private void ApplySettingsLayout()
     {
-        var settingsOpen = _vm.ActivePanel is "settings";
+        // 设置页与插件管理页都用 Arc SettingsPage，需要独占主区让右栏临时让位
+        var exclusiveOpen = _vm.ActivePanel is "settings" or "plugins";
 
         // 借用前的宽度存起来，切走时原样还回去。
-        if (settingsOpen && _rightbarWidthBeforeSettings is null)
+        if (exclusiveOpen && _rightbarWidthBeforeSettings is null)
             _rightbarWidthBeforeSettings = _rightbarWidth;
-        else if (!settingsOpen && _rightbarWidthBeforeSettings is { } restore)
+        else if (!exclusiveOpen && _rightbarWidthBeforeSettings is { } restore)
         {
             _rightbarWidth = restore;
             _rightbarWidthBeforeSettings = null;
         }
 
-        var shown = settingsOpen ? false : _rightbarShown;
+        var shown = exclusiveOpen ? false : _rightbarShown;
         if (shown == _rightbarEffectivelyShown) return;
 
         _rightbarEffectivelyShown = shown;
@@ -569,6 +570,7 @@ public sealed class AppShell : UserControl
                 ActiveWorkspace = _settings.ActiveWorkspace,
                 RecentWorkspaces = _settings.RecentWorkspaces,
                 SessionListMode = _settings.SessionListMode,
+                PluginDirectory = _settings.PluginDirectory,
             };
             _settings.Save(_store);
         }
@@ -596,12 +598,39 @@ public sealed class AppShell : UserControl
                 ActiveWorkspace = activeWorkspace,
                 RecentWorkspaces = recentWorkspaces.Count > 0 ? [.. recentWorkspaces] : null,
                 SessionListMode = WorkspaceCatalog.FormatMode(listMode),
+                PluginDirectory = _settings.PluginDirectory,
             };
             _settings.Save(_store);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[shell] 保存工作区偏好失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>保存本地 UI 插件扫描目录（P8e E1）。</summary>
+    public void SavePluginDirectory(string? pluginDirectory)
+    {
+        try
+        {
+            var normalized = WorkspaceCatalog.NormalizePath(pluginDirectory);
+            _settings = new AppSettings
+            {
+                PaneSizes = _settings.PaneSizes,
+                RightbarWidth = _settings.RightbarWidth,
+                TranscriptView = _settings.TranscriptView,
+                CollapseTiming = _settings.CollapseTiming,
+                FoldedReplies = _settings.FoldedReplies,
+                ActiveWorkspace = _settings.ActiveWorkspace,
+                RecentWorkspaces = _settings.RecentWorkspaces,
+                SessionListMode = _settings.SessionListMode,
+                PluginDirectory = normalized.Length > 0 ? normalized : null,
+            };
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存插件目录失败：{ex.Message}");
         }
     }
 
@@ -708,6 +737,7 @@ public sealed class AppShell : UserControl
                 ActiveWorkspace = current.ActiveWorkspace,
                 RecentWorkspaces = current.RecentWorkspaces,
                 SessionListMode = current.SessionListMode,
+                PluginDirectory = current.PluginDirectory,
             };
             _settings.Save(_store);
         }

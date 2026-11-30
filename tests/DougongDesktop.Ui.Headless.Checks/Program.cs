@@ -99,6 +99,10 @@ public static class Program
         failures += Check("right-dock-previews-markdown-code-and-binary", RightDockPreviewsMarkdownCodeAndBinary);
         failures += Check("right-dock-tab-registry-supports-plugins-and-overrides", RightDockTabRegistrySupportsPluginsAndOverrides);
         failures += Check("right-dock-surface-remembers-tab-per-session", RightDockSurfaceRemembersTabPerSession);
+        failures += Check("plugin-manager-lists-bundles-and-unloads", PluginManagerListsBundlesAndUnloads);
+        failures += Check("plugins-view-shows-load-diagnostics-and-actions", PluginsViewShowsLoadDiagnosticsAndActions);
+        failures += Check("user-question-ipc-and-draft-roundtrip", UserQuestionIpcAndDraftRoundtrip);
+        failures += Check("ask-user-question-card-attaches-and-submits", AskUserQuestionCardAttachesAndSubmits);
 
         Console.WriteLine();
         Console.WriteLine(failures == 0
@@ -2227,6 +2231,18 @@ public static class Program
         // 每会话停靠面：真实切回 sess-a 恢复 trajectory、切回 sess-b 恢复 plan，与'全局共用单状态'冲突。
         "right-dock-surface-remembers-tab-per-session" => VerifyRightDockSurfaceCounterProof(),
 
+        // 插件管理页：真实列出 4 组内置组合包 + 已加载第三方插件并支持热卸载零残留，与'静态占位'冲突。
+        "plugin-manager-lists-bundles-and-unloads" => VerifyPluginManagerUnloadCounterProof(),
+
+        // 插件管理页诊断与配置：真实渲染 SettingsPage 三分区、操作按钮与扫描诊断，与'只显示空白'冲突。
+        "plugins-view-shows-load-diagnostics-and-actions" => VerifyPluginDiagnosticsCounterProof(),
+
+        // ask_user_question 契约与草稿：真实往返 question/requested & question/respond 并持久化草稿，与'无契约/无草稿'冲突。
+        "user-question-ipc-and-draft-roundtrip" => VerifyUserQuestionDraftCounterProof(),
+
+        // ask_user_question 附着卡片：真实支持多题切换、单选/多选/自定义输入、提交与超时锁定，与'无卡片'冲突。
+        "ask-user-question-card-attaches-and-submits" => VerifyAskUserQuestionCardCounterProof(),
+
         _ => null,
     };
 
@@ -3162,6 +3178,380 @@ public static class Program
         dock.SwitchSessionSurface("s1");
         return dock.ActiveTab == RightDock.Keys.Trajectory
             ? "RightDock 确已按会话独立恢复停靠 tab，与'全局单一状态'冲突——断言能发现差异"
+            : null;
+    }
+
+    /// <summary>
+    /// 插件管理页（P8e E1）：验证内置组合包分组、第三方插件筛选、热卸载零残留与插件目录独立落盘。
+    /// </summary>
+    private static string? PluginManagerListsBundlesAndUnloads()
+    {
+        var slots = new SlotRegistry();
+        AppShell.DeclareSlots(slots);
+        using var loader = new UiExtensionLoader(slots);
+
+        var fake = new FakeExtension("ext.sample", "示例扩展", ReservedSlots.RightDockTabs);
+        var regResult = loader.Register(fake, "/tmp/plugins/SampleExt.dll");
+        if (regResult.Status != ExtensionLoadStatus.Loaded)
+            return $"测试插件注册失败：{regResult.Status} {regResult.Reason}";
+
+        var view = new PluginsView();
+        var unloadedIds = new List<string>();
+        view.UnloadRequested += id =>
+        {
+            unloadedIds.Add(id);
+            loader.Unload(id);
+            view.Apply(PluginManagerCatalog.Build(
+                BuiltInModules.All,
+                loader.Loaded,
+                [regResult],
+                "/tmp/plugins",
+                "本地设置",
+                view.CurrentFilter));
+        };
+
+        var snap = PluginManagerCatalog.Build(
+            BuiltInModules.All,
+            loader.Loaded,
+            [regResult],
+            "/tmp/plugins",
+            "本地设置");
+        view.Apply(snap);
+
+        if (snap.BuiltInBundles.Count != 4)
+            return $"内置组合包期望 4 组，实际 {snap.BuiltInBundles.Count}";
+        if (snap.BuiltInBundles.Sum(b => b.Items.Count) != BuiltInModules.All.Count)
+            return "内置组合包成员总数与 BuiltInModules.All 不一致";
+
+        // 筛选切换：第三方 / 内置 / 全部
+        view.SelectFilter(PluginFilterKind.Installed);
+        if (view.Snapshot?.FilteredItems.Count != 1 || view.Snapshot.FilteredItems[0].Id != "ext.sample")
+            return "筛选「第三方」后未精确返回 1 条第三方插件";
+
+        var unloadBtn = view.GetLogicalDescendants()
+            .OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => string.Equals(b.Content?.ToString(), "卸载", StringComparison.Ordinal));
+        if (unloadBtn is null)
+            return "第三方插件行缺少 Arc「卸载」按钮";
+        if (unloadBtn.Variant != ButtonVariant.Danger)
+            return $"卸载按钮 Variant 期望 Danger，实际 {unloadBtn.Variant}";
+
+        view.SelectFilter(PluginFilterKind.BuiltIn);
+        if (view.Snapshot?.FilteredItems.Count != BuiltInModules.All.Count
+            || view.Snapshot.FilteredItems.Any(i => i.CanUnload))
+        {
+            return "筛选「内置」后应仅包含不可卸载的内置模块";
+        }
+
+        view.SelectFilter(PluginFilterKind.All);
+        var unloadAfterAll = view.GetLogicalDescendants()
+            .OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => string.Equals(b.Content?.ToString(), "卸载", StringComparison.Ordinal));
+        if (unloadAfterAll is null)
+            return "切回「全部」后卸载按钮消失";
+
+        // 触发卸载按钮点击（直接走 Button.RaiseEvent(ClickEvent)）
+        unloadAfterAll.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+
+        if (!unloadedIds.SequenceEqual(["ext.sample"]))
+            return $"点击「卸载」未触发 UnloadRequested(ext.sample)，实际 [{string.Join(", ", unloadedIds)}]";
+        if (loader.Loaded.Count != 0)
+            return $"卸载后 UiExtensionLoader.Loaded 仍有 {loader.Loaded.Count} 条残留";
+        if (slots.GetList(ReservedSlots.RightDockTabs).Count != 0)
+            return "卸载后 SlotRegistry.RightDockTabs 仍有残留占位者";
+        if (CollectTexts(view).Any(t => t.Contains("示例扩展", StringComparison.Ordinal) && t.Contains("可卸载", StringComparison.Ordinal)))
+            return "卸载刷新后清单里仍残留已卸载插件行";
+
+        // AppSettings.PluginDirectory 独立落盘往返
+        var mem = new RoundTripMemoryStore();
+        new AppSettings { PluginDirectory = "/tmp/my-plugins" }.Save(mem);
+        var reloaded = AppSettings.Load(mem);
+        if (reloaded.PluginDirectory != "/tmp/my-plugins")
+            return $"PluginDirectory 独立落盘往返失败（实际 {reloaded.PluginDirectory ?? "(null)"}）";
+
+        return null;
+    }
+
+    /// <summary>
+    /// 插件管理页结构、目录操作与扫描诊断（P8e E1）：验证 Arc SettingsPage 3 分区、
+    /// SegmentedOption 筛选器、目录动作按钮与诊断过滤（Skipped 不展示，Loaded/Rejected/Failed 如实展示）。
+    /// </summary>
+    private static string? PluginsViewShowsLoadDiagnosticsAndActions()
+    {
+        var view = new PluginsView();
+
+        var page = view.GetLogicalChildren().OfType<SettingsPage>().FirstOrDefault();
+        if (page is null)
+            return "PluginsView 的根不是 Arc SettingsPage";
+
+        var sections = page.GetLogicalChildren().OfType<SettingsSection>().ToArray();
+        if (sections.Length != 3)
+            return $"PluginsView 期望 3 个 SettingsSection，实际 {sections.Length}";
+        if (sections.Any(s => s.Content is null))
+            return "PluginsView 存在空内容的 SettingsSection";
+
+        var filterOpts = view.FilterPicker.Items.OfType<SegmentedOption>().ToArray();
+        if (filterOpts.Length != 3)
+            return $"筛选分段控件期望 3 个 SegmentedOption，实际 {filterOpts.Length}";
+
+        var diagnostics = new ExtensionLoadResult[]
+        {
+            ExtensionLoadResult.Loaded("/opt/p/Good.dll", "ext.good", "好插件"),
+            ExtensionLoadResult.Skipped("/opt/p/Dep.dll", "依赖库，非插件"),
+            ExtensionLoadResult.Rejected("/opt/p/BadKey.dll", "不能占用保留 key conversation"),
+            ExtensionLoadResult.Failed("/opt/p/Broken.dll", "损坏的 PE 头"),
+        };
+
+        var snap = PluginManagerCatalog.Build(
+            BuiltInModules.All,
+            [],
+            diagnostics,
+            "/opt/p",
+            "本地设置");
+        view.Apply(snap);
+
+        if (snap.Diagnostics.Count != 3 || snap.DiagnosticIssueCount != 2)
+            return $"诊断过滤异常（可见 {snap.Diagnostics.Count} 期望 3，异常 {snap.DiagnosticIssueCount} 期望 2）";
+
+        var texts = CollectTexts(view).ToArray();
+        if (!texts.Any(t => t.Contains("不能占用保留 key conversation", StringComparison.Ordinal)))
+            return "诊断区未显示 Rejected 原因";
+        if (!texts.Any(t => t.Contains("损坏的 PE 头", StringComparison.Ordinal)))
+            return "诊断区未显示 Failed 原因";
+        if (texts.Any(t => t.Contains("Dep.dll", StringComparison.Ordinal)))
+            return "Skipped 依赖库不应显示在用户诊断区";
+        if (!texts.Any(t => t.Contains("/opt/p", StringComparison.Ordinal)))
+            return "目录配置区未显示生效的插件目录";
+
+        var browseFired = false;
+        var reloadFired = false;
+        var clearFired = false;
+        view.BrowseDirectoryRequested += () => browseFired = true;
+        view.ReloadRequested += () => reloadFired = true;
+        view.ClearDirectoryRequested += () => clearFired = true;
+
+        var buttons = view.GetLogicalDescendants().OfType<TKCode.Arc.Button>().ToArray();
+        var browseBtn = buttons.FirstOrDefault(b => b.Content?.ToString() == "选择目录…");
+        var reloadBtn = buttons.FirstOrDefault(b => b.Content?.ToString() == "重新扫描");
+        var clearBtn = buttons.FirstOrDefault(b => b.Content?.ToString() == "清除目录");
+        if (browseBtn is null || reloadBtn is null || clearBtn is null)
+            return "目录配置区缺少「选择目录… / 重新扫描 / 清除目录」Arc Button";
+        if (!clearBtn.IsEnabled)
+            return "本地设置目录下「清除目录」按钮应处于启用态";
+
+        browseBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        reloadBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        clearBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (!browseFired || !reloadFired || !clearFired)
+            return $"目录动作事件未全部触发（browse={browseFired}, reload={reloadFired}, clear={clearFired}）";
+
+        return null;
+    }
+
+    private static string? VerifyPluginManagerUnloadCounterProof()
+    {
+        var slots = new SlotRegistry();
+        AppShell.DeclareSlots(slots);
+        using var loader = new UiExtensionLoader(slots);
+        var res = loader.Register(new FakeExtension("ext.cp", "反证插件", ReservedSlots.RightDockTabs), "/tmp/cp.dll");
+        var snap = PluginManagerCatalog.Build(BuiltInModules.All, loader.Loaded, [res], "/tmp", "本地设置");
+        return snap.BuiltInBundles.Count == 4 && snap.InstalledCount == 1
+            ? "PluginManagerCatalog 确已投影 4 组内置组合包与 1 个第三方插件，与'占位未实现'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyPluginDiagnosticsCounterProof()
+    {
+        var view = new PluginsView();
+        var snap = PluginManagerCatalog.Build(
+            BuiltInModules.All,
+            [],
+            [ExtensionLoadResult.Rejected("/tmp/bad.dll", "保留 key 冲突")],
+            "/tmp",
+            "本地设置");
+        view.Apply(snap);
+        return CollectTexts(view).Any(t => t.Contains("保留 key 冲突", StringComparison.Ordinal))
+            ? "PluginsView 确已渲染 Rejected 扫描诊断，与'诊断区为空'冲突——断言能发现差异"
+            : null;
+    }
+
+    /// <summary>
+    /// <c>ask_user_question</c> IPC 往返、草稿仓库与等待计时格式化（P8d D2）。
+    /// </summary>
+    private static string? UserQuestionIpcAndDraftRoundtrip()
+    {
+        var opts = DesktopProtocol.Json;
+        var req = BuildSampleQuestionRequest(DateTimeOffset.Now.AddMinutes(5));
+
+        ServerEvent evt = new UserQuestionRequestedEvent { Sequence = 12, Request = req };
+        var evtJson = System.Text.Json.JsonSerializer.Serialize(evt, typeof(ServerEvent), opts);
+        var evtBack = System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(evtJson, opts) as UserQuestionRequestedEvent;
+        if (evtBack is null || evtBack.Request.RequestId != req.RequestId || evtBack.Request.Questions.Count != 2)
+            return $"UserQuestionRequestedEvent 往返失败：{evtJson}";
+
+        ClientCommand cmd = new RespondUserQuestionCommand
+        {
+            RequestId = "r-q1",
+            Response = new UserQuestionResponse(
+                req.RequestId,
+                [new UserQuestionAnswer("q1", ["独立安装包"], "优先 macOS")],
+                Cancelled: false),
+        };
+        var cmdJson = System.Text.Json.JsonSerializer.Serialize(cmd, typeof(ClientCommand), opts);
+        var cmdBack = System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(cmdJson, opts) as RespondUserQuestionCommand;
+        if (cmdBack is null
+            || cmdBack.Response.Answers.Count != 1
+            || cmdBack.Response.Answers[0].CustomText != "优先 macOS")
+        {
+            return $"RespondUserQuestionCommand 往返失败：{cmdJson}";
+        }
+
+        // 草稿仓库跨控件重建保留状态
+        var drafts = new UserQuestionDraftStore();
+        var card1 = new AskUserQuestionCard(req, drafts);
+        card1.ToggleOption("q1", "独立安装包");
+        card1.SetCustomText("q2", "附带完整反证");
+
+        var card2 = new AskUserQuestionCard(req, drafts);
+        if (!card2.Draft.IsSelected("q1", "独立安装包") || card2.Draft.GetCustomText("q2") != "附带完整反证")
+            return "重建 AskUserQuestionCard 后草稿未从 UserQuestionDraftStore 还原";
+
+        // 计时格式化
+        var waitText = UserQuestionTimer.Format(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(285));
+        if (waitText != "等待 0:15 · 剩余 4:45")
+            return $"计时文案期望「等待 0:15 · 剩余 4:45」，实际「{waitText}」";
+        if (UserQuestionTimer.Format(TimeSpan.FromMinutes(5), TimeSpan.Zero) != "已超时")
+            return "剩余时间为 0 时应显示「已超时」";
+
+        return null;
+    }
+
+    /// <summary>
+    /// 附着式提问卡片（P8d D2）：挂载在 ConversationView 输入区上方，验证多题 SegmentedControl 切换、
+    /// 单选/多选/自定义输入、全部答完才允许提交、提交后清理草稿、以及超时自动锁定。
+    /// </summary>
+    private static string? AskUserQuestionCardAttachesAndSubmits()
+    {
+        var conv = new ConversationView();
+        var req = BuildSampleQuestionRequest(DateTimeOffset.Now.AddMinutes(5));
+        var card = new AskUserQuestionCard(req, conv.QuestionDrafts);
+
+        UserQuestionResponse? submitted = null;
+        card.Responded += r =>
+        {
+            submitted = r;
+            conv.ResolveQuestion(req.RequestId);
+            conv.Composer.SetQuestionPending(false);
+        };
+
+        conv.AddQuestion(card);
+        conv.Composer.SetQuestionPending(true, "部署方式");
+
+        if (!conv.PendingQuestions.ContainsKey(req.RequestId))
+            return "AddQuestion 后 PendingQuestions 未登记该卡片";
+        if (!conv.Composer.IsQuestionPending)
+            return "SetQuestionPending(true) 后 Composer.IsQuestionPending 应为 true";
+
+        var tabOpts = card.QuestionTabs.Items.OfType<SegmentedOption>().ToArray();
+        if (tabOpts.Length != 2)
+            return $"多题切换器期望 2 个 SegmentedOption，实际 {tabOpts.Length}";
+        if (card.SubmitButton.Variant != ButtonVariant.Primary || card.SubmitButton.IsEnabled)
+            return "未答完全部题目时，提交按钮应为 Primary 且禁用";
+        if (card.CancelButton.Variant != ButtonVariant.Ghost)
+            return $"跳过按钮 Variant 期望 Ghost，实际 {card.CancelButton.Variant}";
+
+        // 作答第 1 题（单选）
+        card.ToggleOption("q1", "框架依赖");
+        card.ToggleOption("q1", "独立安装包"); // 单选覆盖前值
+        if (!card.Draft.GetSelected("q1").SequenceEqual(["独立安装包"]))
+            return "单选模式切换选项时未覆盖前一个选中项";
+        if (card.SubmitButton.IsEnabled)
+            return "仅答完 1/2 题时提交按钮不应启用";
+
+        // 切到第 2 题（多选 + 自定义补充）
+        card.SelectQuestion(1);
+        if (card.ActiveQuestionIndex != 1)
+            return "SelectQuestion(1) 未切到第 2 题";
+        card.ToggleOption("q2", "无头 UI 检查");
+        card.ToggleOption("q2", "截图回归");
+        card.SetCustomText("q2", "覆盖 macOS");
+        if (card.Draft.GetSelected("q2").Count != 2)
+            return "多选模式应同时保留 2 个选中项";
+        if (!card.SubmitButton.IsEnabled)
+            return "两题全部作答后提交按钮应启用";
+
+        // 触发真实点击提交
+        card.SubmitButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+
+        if (submitted is null || submitted.Cancelled || submitted.Answers.Count != 2)
+            return "点击提交后未回传完整的 2 题 UserQuestionResponse";
+        if (!card.IsResolved || conv.PendingQuestions.Count != 0 || conv.Composer.IsQuestionPending)
+            return "提交后卡片状态、待决集合或输入区锁未解除";
+        if (conv.QuestionDrafts.Count != 0)
+            return "提交后应清空对应 RequestId 的草稿";
+        if (!CollectTexts(card).Any(t => t.Contains("已回复", StringComparison.Ordinal)))
+            return "提交后卡片未展示已回复摘要";
+
+        // 超时请求必须立即锁定且拒绝提交
+        var expiredReq = BuildSampleQuestionRequest(DateTimeOffset.Now.AddSeconds(-2));
+        var expiredCard = new AskUserQuestionCard(expiredReq);
+        if (!expiredCard.IsExpired || !expiredCard.IsResolved || expiredCard.TimerText != "已超时")
+            return $"已过期请求应立刻进入超时锁定态（expired={expiredCard.IsExpired}, timer={expiredCard.TimerText}）";
+        if (expiredCard.Submit())
+            return "已超时卡片不应允许提交";
+
+        return null;
+    }
+
+    private static UserQuestionRequest BuildSampleQuestionRequest(DateTimeOffset expiresAt) => new(
+        RequestId: "q-req-1",
+        SessionId: "sess-1",
+        TurnId: "turn-1",
+        InvocationId: "inv-q1",
+        Questions:
+        [
+            new UserQuestionPrompt(
+                Id: "q1",
+                Header: "部署方式",
+                Question: "希望采用哪种发布形态？",
+                Options:
+                [
+                    new UserQuestionOption("独立安装包", "开箱即用"),
+                    new UserQuestionOption("框架依赖", "体积更小"),
+                ],
+                MultiSelect: false),
+            new UserQuestionPrompt(
+                Id: "q2",
+                Header: "验收项",
+                Question: "本次需要附带哪些检查？",
+                Options:
+                [
+                    new UserQuestionOption("无头 UI 检查"),
+                    new UserQuestionOption("截图回归"),
+                ],
+                MultiSelect: true),
+        ],
+        ExpiresAt: expiresAt);
+
+    private static string? VerifyUserQuestionDraftCounterProof()
+    {
+        var drafts = new UserQuestionDraftStore();
+        var req = BuildSampleQuestionRequest(DateTimeOffset.Now.AddMinutes(5));
+        var card = new AskUserQuestionCard(req, drafts);
+        card.ToggleOption("q1", "独立安装包");
+        return drafts.TryGet(req.RequestId, out var d) && d.IsSelected("q1", "独立安装包")
+            ? "UserQuestionDraftStore 确已实时保存提问草稿，与'无草稿机制'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyAskUserQuestionCardCounterProof()
+    {
+        var req = BuildSampleQuestionRequest(DateTimeOffset.Now.AddMinutes(5));
+        var card = new AskUserQuestionCard(req);
+        card.ToggleOption("q1", "独立安装包");
+        card.ToggleOption("q2", "无头 UI 检查");
+        return card.SubmitButton.IsEnabled && card.QuestionTabs.Items.Count == 2
+            ? "AskUserQuestionCard 确已支持多题切换与提交启用，与'卡片未实现'冲突——断言能发现差异"
             : null;
     }
 
