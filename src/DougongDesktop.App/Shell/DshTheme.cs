@@ -1,7 +1,9 @@
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.VisualTree;
 using DougongDesktop.Ui.Core.Theme;
+using TKCode.Arc;
 
 namespace DougongDesktop.App.Shell;
 
@@ -100,15 +102,50 @@ public static class DshTheme
         ? DshTokens.Dark.DswAliasBrandPrimary
         : DshTokens.Light.DswAliasBrandPrimary;
 
+    /// <summary>交互强调色（浅色 #4176E6 / 深色 #7AAAFF，区别于黑白中性的 BrandPrimary）。</summary>
+    public static Color Accent => IsDark
+        ? DshTokens.Dark.DswAliasStateBusinessPrimary
+        : DshTokens.Light.DswAliasStateBusinessPrimary;
+
+    /// <summary>成功语义色（高对比度，适配浅色与深色）。</summary>
+    public static Color Success => IsDark
+        ? DshTokens.Dark.DswAliasFileDiffAddedMarker
+        : DshTokens.Light.DswAliasFileDiffAddedMarker;
+
     /// <summary>错误色（dsh 叫 state-error-primary，不叫 danger）。</summary>
     public static Color Danger => IsDark
         ? DshTokens.Dark.DswAliasStateErrorPrimary
         : DshTokens.Light.DswAliasStateErrorPrimary;
 
-    /// <summary>警告色（dsh 叫 state-warn-primary）。</summary>
+    /// <summary>警告色（dsh 叫 state-warn-primary，用于图标/描边）。</summary>
     public static Color Warning => IsDark
         ? DshTokens.Dark.DswAliasStateWarnPrimary
         : DshTokens.Light.DswAliasStateWarnPrimary;
+
+    /// <summary>警告文字色（浅色走 DswAliasStateWarnLabel，比 WarnPrimary 对比度更高）。</summary>
+    public static Color WarningText => IsDark
+        ? DshTokens.Dark.DswAliasStateWarnPrimary
+        : DshTokens.Light.DswAliasStateWarnLabel;
+
+    /// <summary>代码/文件 diff 新增行底色。</summary>
+    public static Color DiffAddedBg => IsDark
+        ? DshTokens.Dark.DswAliasCodeDiffAdded
+        : DshTokens.Light.DswAliasCodeDiffAdded;
+
+    /// <summary>代码/文件 diff 删除行底色。</summary>
+    public static Color DiffDeletedBg => IsDark
+        ? DshTokens.Dark.DswAliasCodeDiffDeleted
+        : DshTokens.Light.DswAliasCodeDiffDeleted;
+
+    /// <summary>悬停交互底色（深浅主题均可见，替代写死的半透明黑）。</summary>
+    public static Color InteractiveHover => IsDark
+        ? DshTokens.Dark.DswAliasInteractiveBgHover
+        : DshTokens.Light.DswAliasInteractiveBgHover;
+
+    /// <summary>激活交互底色。</summary>
+    public static Color InteractiveActive => IsDark
+        ? DshTokens.Dark.DswAliasInteractiveBgActive
+        : DshTokens.Light.DswAliasInteractiveBgActive;
 
     /// <summary>
     /// 等宽字体（代码、路径、工具输出）。
@@ -158,8 +195,10 @@ public static class DshTheme
         ? DshTokens.Dark.DswSpecificBubble
         : DshTokens.Light.DswSpecificBubble;
 
+    private static Application? _initializedApp;
+
     /// <summary>
-    /// 按系统主题初始化，并挂上跟随变化的监听。
+    /// 按系统主题初始化，并挂上跟随变化的监听（幂等，重复调用不会叠加事件）。
     /// </summary>
     /// <remarks>
     /// <b>跟随 <c>RequestedThemeVariant</c> 而不是自己读注册表</b>：
@@ -168,15 +207,54 @@ public static class DshTheme
     /// </remarks>
     public static void Initialize(Application app)
     {
-        IsDark = app.ActualThemeVariant == ThemeVariant.Dark;
+        ArgumentNullException.ThrowIfNull(app);
 
-        // 系统主题变了：重算 IsDark。控件那边由各自的资源绑定重绘，
-        // 这里只保证下一次读 PageBackground 之类的属性拿到正确值。
-        app.ActualThemeVariantChanged += (_, _) =>
+        IsDark = app.ActualThemeVariant == ThemeVariant.Dark;
+        if (ReferenceEquals(_initializedApp, app)) return;
+
+        if (_initializedApp is { } prev)
+            prev.ActualThemeVariantChanged -= OnActualThemeVariantChanged;
+
+        _initializedApp = app;
+        app.ActualThemeVariantChanged += OnActualThemeVariantChanged;
+    }
+
+    private static void OnActualThemeVariantChanged(object? sender, EventArgs e)
+    {
+        var app = sender as Application ?? _initializedApp ?? Application.Current;
+        var dark = app?.ActualThemeVariant == ThemeVariant.Dark;
+        if (dark == IsDark) return;
+        IsDark = dark;
+        Updated?.Invoke();
+    }
+
+    /// <summary>
+    /// 切换外观模式（<c>"system"</c> / <c>"light"</c> / <c>"dark"</c>），同步驱动 Arc 与 dsh token。
+    /// </summary>
+    public static void ApplyAppearance(string? mode)
+    {
+        var appearance = mode?.Trim().ToLowerInvariant() switch
         {
-            IsDark = app.ActualThemeVariant == ThemeVariant.Dark;
-            Updated?.Invoke();
+            "light" => ArcAppearance.Light,
+            "dark" => ArcAppearance.Dark,
+            _ => ArcAppearance.System,
         };
+
+        ArcTheme.Apply(t => t.Appearance(appearance));
+
+        var app = _initializedApp ?? Application.Current;
+        var dark = appearance switch
+        {
+            ArcAppearance.Dark => true,
+            ArcAppearance.Light => false,
+            _ => app?.ActualThemeVariant == ThemeVariant.Dark,
+        };
+
+        if (dark != IsDark)
+        {
+            IsDark = dark;
+            Updated?.Invoke();
+        }
     }
 
     /// <summary>主题变化的通知。界面重建时订阅它。</summary>
@@ -184,4 +262,49 @@ public static class DshTheme
 
     /// <summary>转成画刷。每次调用都新建——颜色值会随主题变，缓存反而要失效逻辑。</summary>
     public static IBrush Brush(Color color) => new SolidColorBrush(color);
+
+    /// <summary>
+    /// 将控件的任意主题刷新逻辑绑定到 <see cref="Updated"/>，随视觉树挂载自动订阅/卸载，避免内存泄漏。
+    /// </summary>
+    public static void Bind(Visual target, Action apply)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(apply);
+
+        apply();
+        var subscribed = false;
+
+        void Subscribe()
+        {
+            if (subscribed) return;
+            subscribed = true;
+            Updated += apply;
+        }
+
+        void Unsubscribe()
+        {
+            if (!subscribed) return;
+            subscribed = false;
+            Updated -= apply;
+        }
+
+        if (target.IsAttachedToVisualTree())
+            Subscribe();
+
+        target.AttachedToVisualTree += (_, _) =>
+        {
+            apply();
+            Subscribe();
+        };
+        target.DetachedFromVisualTree += (_, _) => Unsubscribe();
+    }
+
+    /// <summary>
+    /// 将控件的画刷属性响应式绑定到 <see cref="DshTheme"/> 语义色，浅/深主题切换时自动重绘。
+    /// </summary>
+    public static void Bind(
+        Visual target,
+        AvaloniaProperty<IBrush?> property,
+        Func<Color> colorSelector) =>
+        Bind(target, () => target.SetValue(property, Brush(colorSelector())));
 }

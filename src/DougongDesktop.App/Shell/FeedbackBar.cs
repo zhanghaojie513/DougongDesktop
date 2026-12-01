@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using DougongDesktop.Ui.Core;
@@ -59,13 +60,18 @@ public sealed class FeedbackBar : UserControl
         CopyReply = "复制回复",
     };
 
-    public FeedbackBar(string itemId, string? copyText = null, DateTimeOffset? timestamp = null)
+    public FeedbackBar(
+        string itemId,
+        string? copyText = null,
+        DateTimeOffset? timestamp = null,
+        IpcFeedbackRating initialRating = IpcFeedbackRating.None)
     {
         _itemId = itemId;
 
         _actions = new FeedbackActions
         {
             MessageId = itemId,
+            Rating = MapToArcRating(initialRating),
             NegativeReasons = DownReasons,
             PositiveReasons = [],
             AllowComment = true,
@@ -78,7 +84,7 @@ public sealed class FeedbackBar : UserControl
 
         if (!string.IsNullOrEmpty(copyText))
         {
-            _actions.Leading = new CopyButton
+            var copyBtn = new CopyButton
             {
                 Value = copyText,
                 IsIconOnly = true,
@@ -89,17 +95,21 @@ public sealed class FeedbackBar : UserControl
                 ResetAfter = TimeSpan.FromMilliseconds(ConversationMetrics.CopyFeedbackMs),
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            ToolTip.SetTip(copyBtn, "复制回复");
+            AutomationProperties.SetName(copyBtn, "复制回复");
+            _actions.Leading = copyBtn;
         }
 
         if (timestamp is { } at)
         {
-            _actions.Trailing = new TextBlock
+            var timeText = new TextBlock
             {
                 Text = at.ToLocalTime().ToString("HH:mm"),
                 FontSize = 11,
-                Opacity = 0.4,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            DshTheme.Bind(timeText, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+            _actions.Trailing = timeText;
         }
 
         _actions.FeedbackHandler = (submission, _) =>
@@ -124,6 +134,13 @@ public sealed class FeedbackBar : UserControl
         ArcFeedbackRating.Up => IpcFeedbackRating.Up,
         ArcFeedbackRating.Down => IpcFeedbackRating.Down,
         _ => IpcFeedbackRating.None,
+    };
+
+    private static ArcFeedbackRating MapToArcRating(IpcFeedbackRating rating) => rating switch
+    {
+        IpcFeedbackRating.Up => ArcFeedbackRating.Up,
+        IpcFeedbackRating.Down => ArcFeedbackRating.Down,
+        _ => ArcFeedbackRating.None,
     };
 
     private static string? FormatReason(IReadOnlyList<string>? reasons, string? comment)

@@ -34,46 +34,61 @@ public sealed class RunStatusLine : UserControl
     private readonly TextBlock _text;
     private readonly DispatcherTimer _timer;
     private DateTimeOffset _startedAt;
+    private bool _active;
 
     public RunStatusLine()
     {
         _text = new TextBlock
         {
             FontSize = 12,
-            Opacity = 0.6,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(_text, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var icon = new LucideIcon
+        {
+            Kind = LucideIconKind.Sparkles,
+            Size = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(icon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            Children =
-            {
-                new LucideIcon
-                {
-                    Kind = LucideIconKind.Sparkles,
-                    Size = 13,
-                    Opacity = 0.6,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
-                _text,
-            },
+            Children = { icon, _text },
         };
 
         Content = row;
 
-        // 1 秒刷新——与 dsh 的 LIVE_RUN_CLOCK_INTERVAL_MS 一致。
-        // 用 DispatcherTimer 而不是 Task.Delay 循环：它随控件生命周期停，
-        // 不会在窗口关掉后继续跑。
+        // 1 秒刷新——与 dsh 的 LIVE_RUN_CLOCK_INTERVAL_MS 一致；随视觉树自动启停避免卸载泄漏
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => Update();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (_active)
+        {
+            Update();
+            _timer.Start();
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        _timer.Stop();
+        base.OnDetachedFromVisualTree(e);
     }
 
     /// <summary>开始计时并显示。</summary>
     public void Start(DateTimeOffset now)
     {
+        _active = true;
         _startedAt = now;
+        IsVisible = true;
         Update();
         _timer.Start();
     }
@@ -81,6 +96,7 @@ public sealed class RunStatusLine : UserControl
     /// <summary>停止计时并隐藏。</summary>
     public void Stop()
     {
+        _active = false;
         _timer.Stop();
         IsVisible = false;
     }

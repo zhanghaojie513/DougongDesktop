@@ -1,10 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Collections;
 using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Templates;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
@@ -297,10 +299,11 @@ public sealed class ConversationView : UserControl
             VerticalContentAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 0, ConversationMetrics.ScrollToBottomInset),
             IsVisible = false,
-            Background = new SolidColorBrush(DshTheme.ButtonElevatedFill),
             BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(DshTheme.BorderL3),
         };
+        DshTheme.Bind(_scrollToBottom, Avalonia.Controls.Button.BackgroundProperty, () => DshTheme.ButtonElevatedFill);
+        DshTheme.Bind(_scrollToBottom, Avalonia.Controls.Button.BorderBrushProperty, () => DshTheme.BorderL3);
+        AutomationProperties.SetName(_scrollToBottom, "回到底部");
 
         // 订阅放在按钮构造**之后**：ScrollChanged 会在构造期间触发，
         // 先订阅会拿到 null 的 _scrollToBottom（CS8602 抓到的就是这个顺序问题）
@@ -430,12 +433,19 @@ public sealed class ConversationView : UserControl
         root.Children.Add(grid);
 
         // 后台任务托盘、交付物卡片、审批区与提问附着区在消息流下方、输入区上方：不遮挡输入框（P6 / P8d D2 / D3 / D5），
-        // 也不被虚拟化回收
+        // 也不被虚拟化回收；套一层限高 ScrollArea 防止大卡片把消息视口压扁到 0px
         Deliverables.IsVisible = false;
         Deliverables.DismissRequested += () => Deliverables.Apply(null);
-        var attachedDock = new StackPanel
+        var attachedDock = new ScrollArea
         {
-            Children = { BackgroundTasks, Deliverables, _approvalHost, _questionHost },
+            MaxHeight = 340,
+            Orientation = ScrollAreaOrientation.Vertical,
+            OverlayScrollbarMode = ScrollAreaScrollbarMode.Auto,
+            FadeLength = 0,
+            Content = new StackPanel
+            {
+                Children = { BackgroundTasks, Deliverables, _approvalHost, _questionHost },
+            },
         };
         Grid.SetRow(attachedDock, 2);
         root.Children.Add(attachedDock);
@@ -444,37 +454,26 @@ public sealed class ConversationView : UserControl
         root.Children.Add(Composer);
 
         // 输入区上方的渐变遮罩（dsh `ConversationRoot.module.css:507-530`）。
-        //
-        // **为什么需要**：消息滚到输入区边缘时会硬切一刀——最后一行文字
-        // 紧贴输入框上沿被截断，视觉上像"内容被吃了"。dsh 用 36px 渐变
-        // 让内容淡出，读起来是"还有更多，往下滚"，而不是"到这儿就没了"。
-        //
-        // **叠在消息流那一行的底部**（不是输入区那行的顶部）：
-        // 放输入区行里会盖住输入框自身。它必须压在消息流末端之上。
-        // 不参与命中测试，否则会挡住消息里的链接与按钮。
         var mask = new Border
         {
             Height = ConversationMetrics.ComposerMaskHeight,
             VerticalAlignment = VerticalAlignment.Bottom,
             IsHitTestVisible = false,
-            Background = new LinearGradientBrush
+        };
+        DshTheme.Bind(mask, () =>
+        {
+            var bg = DshTheme.PageBackground;
+            mask.Background = new LinearGradientBrush
             {
                 StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
                 EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
                 GradientStops =
                 {
-                    // **0 端必须是 bg-base 全透明，不能用黑色全透明**。
-                    // dsh 的注释写得很明确（`ConversationRoot.module.css:541-544`）：
-                    //   "The 0px stop is bg-base at zero alpha (**not white**,
-                    //    which the figma export hardcodes) so both themes fade
-                    //    from their own base."
-                    // 用黑色全透明在浅色主题下几乎看不出差别，但深色主题里
-                    // 深灰底 → 黑的过渡会显出一条暗带。
-                    new GradientStop(DshTheme.WithAlpha(DshTheme.PageBackground, 0), 0),
-                    new GradientStop(DshTheme.PageBackground, 1),
+                    new GradientStop(DshTheme.WithAlpha(bg, 0), 0),
+                    new GradientStop(bg, 1),
                 },
-            },
-        };
+            };
+        });
 
         Grid.SetRow(mask, 1);
         root.Children.Add(mask);
@@ -743,13 +742,29 @@ public sealed class ConversationView : UserControl
         _itemTurn.Clear();
         _turnStatus.Clear();
         _stoppedAssistantIds.Clear();
+        _expandedGroups.Clear();
+        _collapsedGroups.Clear();
+        _expandedTurns.Clear();
+        _collapsedTurns.Clear();
+        _expandedReasoning.Clear();
+        _expandedSkills.Clear();
+        _feedbackRatings.Clear();
+        _approvalHost.Children.Clear();
+        _approvalCards.Clear();
         _historyWindow.Clear();
+        _turnRunning = false;
+        _runStatus.Stop();
         _currentTurnId = null;
         _lastCompensatedOffset = null;
+        _baselineKnown = false;
+        _compensationRounds = 0;
+        _lastOffset = 0;
+        _lastExtent = 0;
         _list.ItemsSource = null;
         _list.ItemsSource = _roots;
         _emptyHint.IsVisible = true;
         _stickToBottom = true;
+        _scrollToBottom.IsVisible = false;
         UpdateLoadEarlierBar();
         RefreshTurnRail();
     }
@@ -915,7 +930,9 @@ public sealed class ConversationView : UserControl
         _lastOffset = _scroll.Offset.Y;
         _lastExtent = _scroll.Extent.Height;
         _baselineKnown = true;
-        _scrollToBottom.IsVisible = _lastExtent > _scroll.Viewport.Height;
+        var distance = _lastExtent - _lastOffset - _scroll.Viewport.Height;
+        _scrollToBottom.IsVisible = _lastExtent > _scroll.Viewport.Height
+            && distance > ConversationMetrics.FollowThreshold;
     }
 
     private void UpdateLoadEarlierBar()
@@ -1257,7 +1274,26 @@ public sealed class ConversationView : UserControl
     public void SetPresentation(ChatPresentationPolicy policy)
     {
         _presentation = policy;
+        if (_headerMode is not null)
+        {
+            _headerMode.Text = policy.Mode switch
+            {
+                TranscriptViewMode.Compact => "紧凑模式",
+                TranscriptViewMode.Detailed => "详细模式",
+                TranscriptViewMode.Verbose => "完整模式",
+                _ => "标准模式",
+            };
+        }
         Refresh();
+    }
+
+    /// <summary>更新顶部信息栏显示的当前会话标题。</summary>
+    public void SetHeaderTitle(string? title)
+    {
+        if (_headerTitle is null) return;
+        var label = string.IsNullOrWhiteSpace(title) ? "会话" : title.Trim();
+        _headerTitle.Text = label;
+        ToolTip.SetTip(_headerTitle, label);
     }
 
     /// <summary>当前策略（诊断用）。</summary>
@@ -1471,17 +1507,34 @@ public sealed class ConversationView : UserControl
 
         body.IsVisible = bodyOpen;
 
+        var turnChevron = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = bodyOpen
+                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
+                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight,
+            Size = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var turnText = new TextBlock
+        {
+            Text = TurnControlText(turn),
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(turnChevron, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+        DshTheme.Bind(turnText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
         var control = new Avalonia.Controls.Button
         {
-            Content = new TextBlock
+            Content = new StackPanel
             {
-                Text = TurnControlText(turn),
-                Opacity = 0.65,
-                FontSize = 12,
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                Children = { turnChevron, turnText },
             },
             Background = Avalonia.Media.Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(12, 4),
+            Padding = new Thickness(ConversationMetrics.Gutter, 4, 12, 4),
             HorizontalAlignment = HorizontalAlignment.Left,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             IsVisible = collapsible,
@@ -1490,14 +1543,20 @@ public sealed class ConversationView : UserControl
                 ? new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)
                 : Avalonia.Input.Cursor.Default,
         };
+        AutomationProperties.SetName(control, $"{TurnControlText(turn)}，点击展开或收起过程");
 
         control.Click += (_, _) =>
         {
             var nowOpen = !body.IsVisible;
+            // 用户主动展开折叠块时解除自动贴底，避免刚点开就被拉回底部
+            if (nowOpen) _stickToBottom = false;
             _expandedTurns.Remove(key);
             _collapsedTurns.Remove(key);
             (nowOpen ? _expandedTurns : _collapsedTurns).Add(key);
             body.IsVisible = nowOpen;
+            turnChevron.Kind = nowOpen
+                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
+                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight;
         };
 
         return new StackPanel { Children = { control, body } };
@@ -1560,18 +1619,35 @@ public sealed class ConversationView : UserControl
 
         body.IsVisible = bodyOpen;
 
+        var groupChevron = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = bodyOpen
+                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
+                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight,
+            Size = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var groupLabel = new TextBlock
+        {
+            // 中文标签：本项目界面是中文（dsh 的 locale.ts 两套都有，用中文那套）
+            Text = group.SummaryText(running),
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(groupChevron, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+        DshTheme.Bind(groupLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
         var header = new Avalonia.Controls.Button
         {
-            Content = new TextBlock
+            Content = new StackPanel
             {
-                // 中文标签：本项目界面是中文（dsh 的 locale.ts 两套都有，用中文那套）
-                Text = group.SummaryText(running),
-                Opacity = 0.65,
-                FontSize = 12,
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                Children = { groupChevron, groupLabel },
             },
             Background = Avalonia.Media.Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(12, 4),
+            Padding = new Thickness(ConversationMetrics.Gutter, 4, 12, 4),
             HorizontalAlignment = HorizontalAlignment.Left,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             IsVisible = showHeader,
@@ -1580,6 +1656,7 @@ public sealed class ConversationView : UserControl
                 ? new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)
                 : Avalonia.Input.Cursor.Default,
         };
+        AutomationProperties.SetName(header, $"{groupLabel.Text}，点击展开或收起");
 
         header.Click += (_, _) =>
         {
@@ -1588,12 +1665,16 @@ public sealed class ConversationView : UserControl
             // 也就是用户刚展开的组自己又合上了。
             var key = GroupKey(group);
             var nowOpen = !body.IsVisible;
+            if (nowOpen) _stickToBottom = false;
 
             _expandedGroups.Remove(key);
             _collapsedGroups.Remove(key);
             (nowOpen ? _expandedGroups : _collapsedGroups).Add(key);
 
             body.IsVisible = nowOpen;
+            groupChevron.Kind = nowOpen
+                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
+                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight;
         };
 
         return new StackPanel { Children = { header, body } };
@@ -1636,6 +1717,11 @@ public sealed class ConversationView : UserControl
     /// 拿引用记的话用户刚展开的行会一直自己合上。
     /// </remarks>
     private readonly HashSet<string> _expandedReasoning = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _expandedSkills = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IpcFeedbackRating> _feedbackRatings = new(StringComparer.Ordinal);
+
+    private TextBlock? _headerTitle;
+    private TextBlock? _headerMode;
 
     /// <summary>
     /// 轮次导航轨道（M13）。为空表示还没建。
@@ -1688,35 +1774,41 @@ public sealed class ConversationView : UserControl
     private void BuildHeader()
     {
         Header.Padding = new Thickness(20, 10, 28, 10);
-        Header.BorderBrush = new SolidColorBrush(DshTheme.BorderL3);
         Header.BorderThickness = new Thickness(0, 0, 0, 0.5);
+        DshTheme.Bind(Header, Border.BorderBrushProperty, () => DshTheme.BorderL3);
 
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 12,
+        };
 
         // 标题
-        var title = new TextBlock
+        _headerTitle = new TextBlock
         {
             Text = "会话",
             FontSize = 14,
             FontWeight = FontWeight.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 360,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetColumn(title, 0);
-        row.Children.Add(title);
+        Grid.SetColumn(_headerTitle, 0);
+        row.Children.Add(_headerTitle);
 
-        // 状态词：dsh 这里是"标准模式"
-        var mode = new TextBlock
+        // 状态词：随 SetPresentation 同步更新
+        _headerMode = new TextBlock
         {
             Text = "标准模式",
             FontSize = 12,
-            Opacity = 0.55,
-            Margin = new Thickness(12, 0, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetColumn(mode, 1);
-        row.Children.Add(mode);
+        DshTheme.Bind(_headerMode, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        Grid.SetColumn(_headerMode, 1);
+        row.Children.Add(_headerMode);
 
-        // 右侧工具条
+        // 右侧工具条（保留布局结构，待接入功能明确标记不可点与提示，不留"点了没反应"的死按钮）
         var tools = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -1725,15 +1817,15 @@ public sealed class ConversationView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
         };
 
-        foreach (var kind in new[]
+        foreach (var (kind, tip) in new (TKCode.Arc.Icons.Lucide.LucideIconKind, string)[]
         {
-            TKCode.Arc.Icons.Lucide.LucideIconKind.Folder,
-            TKCode.Arc.Icons.Lucide.LucideIconKind.Ellipsis,
-            TKCode.Arc.Icons.Lucide.LucideIconKind.RotateCw,
-            TKCode.Arc.Icons.Lucide.LucideIconKind.PanelRight,
+            (TKCode.Arc.Icons.Lucide.LucideIconKind.Folder, "工作区文件（请从右栏查看）"),
+            (TKCode.Arc.Icons.Lucide.LucideIconKind.Ellipsis, "更多操作（暂未开放）"),
+            (TKCode.Arc.Icons.Lucide.LucideIconKind.RotateCw, "刷新会话（暂未开放）"),
+            (TKCode.Arc.Icons.Lucide.LucideIconKind.PanelRight, "右栏面板（可拖拽右栏边界调整）"),
         })
         {
-            tools.Children.Add(HeaderToolButton(kind));
+            tools.Children.Add(HeaderToolButton(kind, tip));
         }
 
         Grid.SetColumn(tools, 2);
@@ -1743,11 +1835,7 @@ public sealed class ConversationView : UserControl
     }
 
     /// <summary>顶栏的纯图标按钮。</summary>
-    /// <remarks>
-    /// 功能待接（P8d）。先让形态对上——工具栏的位置与图标是
-    /// "看起来像不像 dsh"的一部分，而它们不影响任何人点击其他东西。
-    /// </remarks>
-    private static Control HeaderToolButton(TKCode.Arc.Icons.Lucide.LucideIconKind kind)
+    private static Control HeaderToolButton(TKCode.Arc.Icons.Lucide.LucideIconKind kind, string label)
     {
         var button = new Avalonia.Controls.Button
         {
@@ -1765,11 +1853,13 @@ public sealed class ConversationView : UserControl
             CornerRadius = new CornerRadius(Columns.RadiusSm),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Opacity = 0.7,
+            IsEnabled = false,
+            Opacity = 0.45,
         };
+        AutomationProperties.SetName(button, label);
+        ToolTip.SetTip(button, label);
 
-        button.PointerEntered += (_, _) => button.Background = new SolidColorBrush(
-            Color.FromArgb(20, 0, 0, 0));
+        button.PointerEntered += (_, _) => button.Background = DshTheme.Brush(DshTheme.InteractiveHover);
         button.PointerExited += (_, _) => button.Background = Brushes.Transparent;
 
         return button;
@@ -1786,12 +1876,32 @@ public sealed class ConversationView : UserControl
     public void BindContextMenus(ContextMenuRegistry registry) =>
         _contextMenus = registry ?? throw new ArgumentNullException(nameof(registry));
 
+    private Control BuildSkillCard(IpcToolCallItem tool)
+    {
+        var card = new SkillInvocationCard(
+            SkillProjection.ProjectInvocation(tool, _knownSkills),
+            initiallyExpanded: _expandedSkills.Contains(tool.Id));
+        var itemId = tool.Id;
+        card.ExpandedChanged += expanded =>
+        {
+            if (expanded)
+            {
+                _stickToBottom = false;
+                _expandedSkills.Add(itemId);
+            }
+            else
+            {
+                _expandedSkills.Remove(itemId);
+            }
+        };
+        return card;
+    }
+
     private Control BuildItem(ConversationItem item) => item switch
     {
         UserMessageItem user => BuildUserMessage(user),
         AssistantMessageItem assistant => BuildAssistantMessage(assistant),
-        IpcToolCallItem tool when SkillProjection.IsSkillToolCall(tool) =>
-            new SkillInvocationCard(SkillProjection.ProjectInvocation(tool, _knownSkills)),
+        IpcToolCallItem tool when SkillProjection.IsSkillToolCall(tool) => BuildSkillCard(tool),
         IpcToolCallItem tool => BuildToolCall(tool),
         PlanItem plan => BuildPlan(plan),
         NoticeItem notice => BuildNotice(notice),
@@ -1803,18 +1913,11 @@ public sealed class ConversationView : UserControl
 
     private Control BuildUserMessage(UserMessageItem item)
     {
-        // dsh：用户消息**右对齐**、气泡最大宽 min(内容列宽 × 0.702, 82%)
-        // （MessageItem.module.css:3-8,10-21）。
-        //
-        // 原来写的是 Margin(60,...) 固定左缩进——那意味着窗口变宽时
-        // 气泡宽度上限不变，短消息在宽窗口里会缩在右边一小块，
-        // 长消息又会一直撑到只差 60px。dsh 是**按比例**卡的。
         var bubble = new Border
         {
             Padding = new Thickness(16, 10),
             CornerRadius = new CornerRadius(Columns.RadiusXl),
             HorizontalAlignment = HorizontalAlignment.Right,
-            Background = new SolidColorBrush(DshTheme.Bubble),
             Child = new TextBlock
             {
                 Text = item.Text,
@@ -1822,30 +1925,15 @@ public sealed class ConversationView : UserControl
                 FontSize = 14,
             },
         };
+        DshTheme.Bind(bubble, Border.BackgroundProperty, () => DshTheme.Bubble);
 
-        // 复制按钮 + 时间：dsh 的顺序是「时间 · 复制」，
-        // 且**只有最后一条用户消息常显**、其余 hover 才显形
-        // （MessageIconActions.module.css:42-61）。这里先做常显——
-        // hover 显隐要接管 PointerEntered 并逐条维护状态，
-        // 但"看不见按钮"和"按钮不存在"对用户是两回事，先保证能点。
         var actions = new MessageActions(item.Text, item.At);
 
-        // 气泡限宽：两条约束取小（见 ConversationMetrics.UserBubbleWidth）。
-        // 用 LayoutTransform-ish 的做法——ContainerSize 这里拿不到（还没布局），
-        // 所以挂在 AttachedToVisualTree 之后按实际可用宽度重算一次，
-        // 并在尺寸变化时更新。硬写 525px 只在一个窗口宽度下正确。
         var stack = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Right,
             Children = { bubble, actions },
         };
-
-        // **必须用列表视口宽度，不能用 e.NewSize.Width**。
-        // e.NewSize 是这个 bubble 自己的宽度，而 bubble 的宽度又受 MaxWidth 约束——
-        // 于是"用自己算自己"形成正反馈：某一帧量到窄宽度 → MaxWidth 被设小 →
-        // 下一帧更窄 → 最后塌成一字一行（实测：用户消息竖排单字）。
-        // 容器宽是列表视口，与气泡宽度无关，所以没有回路。
-        stack.SizeChanged += (_, _) => ApplyBubbleLimit();
 
         void ApplyBubbleLimit()
         {
@@ -1855,8 +1943,8 @@ public sealed class ConversationView : UserControl
             var limit = ConversationMetrics.UserBubbleWidth(
                 ConversationMetrics.ContentWidth(containerWidth), containerWidth);
 
-            if (limit > 0 && bubble.MaxWidth != limit) bubble.MaxWidth = limit;
-
+            if (limit > 0 && Math.Abs(bubble.MaxWidth - limit) > 0.5)
+                bubble.MaxWidth = limit;
         }
 
         var container = new Border
@@ -1868,6 +1956,10 @@ public sealed class ConversationView : UserControl
                 ConversationMetrics.GapDefault),
             Child = stack,
         };
+
+        // 挂在撑满列宽的 container 上而不是右对齐的 stack 上，避免窗口缩窄后再拉宽时气泡永久锁死在窄宽度
+        container.SizeChanged += (_, _) => ApplyBubbleLimit();
+        container.AttachedToVisualTree += (_, _) => ApplyBubbleLimit();
 
         if (_contextMenus is not null)
         {
@@ -1919,33 +2011,37 @@ public sealed class ConversationView : UserControl
             };
         }
 
-        var feedback = new FeedbackBar(item.Id, item.Text, item.At);
+        var savedRating = _feedbackRatings.GetValueOrDefault(item.Id, IpcFeedbackRating.None);
+        var feedback = new FeedbackBar(item.Id, item.Text, item.At, savedRating);
         feedback.Submitted += (id, rating, reason) =>
+        {
+            if (rating == IpcFeedbackRating.None) _feedbackRatings.Remove(id);
+            else _feedbackRatings[id] = rating;
             FeedbackRequested?.Invoke(id, rating, reason);
+        };
 
         var stack = new StackPanel { Children = { markdown } };
 
         // 已停止标记：dsh 在 assistant 尾部追加一个 11px 灰底小标签
-        // （AssistantMarkdown.tsx:152-154 / .module.css:60-71）。
-        //
-        // 它不是"错误"而是"这轮没跑完"——用户自己点的停止，
-        // 用红色报错会让人以为出了问题。所以是中性灰底，不是状态色。
         if (_stoppedAssistantIds.Contains(item.Id))
         {
-            stack.Children.Add(new Border
+            var stoppedLabel = new TextBlock
+            {
+                Text = "已停止",
+                FontSize = 11,
+            };
+            DshTheme.Bind(stoppedLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+            var stoppedBadge = new Border
             {
                 Margin = new Thickness(0, 6, 0, 0),
                 Padding = new Thickness(8, 2),
                 CornerRadius = new CornerRadius(Columns.RadiusSm),
                 HorizontalAlignment = HorizontalAlignment.Left,
-                Background = new SolidColorBrush(DshTheme.WithAlpha(DshTheme.LabelPrimary, 8)),
-                Child = new TextBlock
-                {
-                    Text = "已停止",
-                    FontSize = 11,
-                    Opacity = 0.6,
-                },
-            });
+                Child = stoppedLabel,
+            };
+            DshTheme.Bind(stoppedBadge, Border.BackgroundProperty, () => DshTheme.WithAlpha(DshTheme.LabelPrimary, 12));
+            stack.Children.Add(stoppedBadge);
         }
 
         stack.Children.Add(feedback);
@@ -2021,8 +2117,8 @@ public sealed class ConversationView : UserControl
         {
             Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Sparkles,
             Size = 34,
-            Foreground = new SolidColorBrush(DshTheme.BrandPrimary),
         };
+        DshTheme.Bind(logo, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.BrandPrimary);
 
         var title = new TextBlock
         {
@@ -2032,20 +2128,22 @@ public sealed class ConversationView : UserControl
             Margin = new Thickness(0, 12, 0, 0),
         };
 
+        var badgeText = new TextBlock
+        {
+            Text = "预览版",
+            FontSize = 10,
+        };
+        DshTheme.Bind(badgeText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
         var badge = new Border
         {
             Padding = new Thickness(6, 1),
             CornerRadius = new CornerRadius(4),
             BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(DshTheme.BorderL3),
             VerticalAlignment = VerticalAlignment.Top,
-            Child = new TextBlock
-            {
-                Text = "预览版",
-                FontSize = 10,
-                Opacity = 0.6,
-            },
+            Child = badgeText,
         };
+        DshTheme.Bind(badge, Border.BorderBrushProperty, () => DshTheme.BorderL3);
 
         var titleRow = new StackPanel
         {
@@ -2059,10 +2157,10 @@ public sealed class ConversationView : UserControl
         {
             Text = "在下方输入开始对话。",
             FontSize = 13,
-            Opacity = 0.5,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 8, 0, 0),
         };
+        DshTheme.Bind(hint, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         return new StackPanel
         {
@@ -2121,7 +2219,11 @@ public sealed class ConversationView : UserControl
 
         ApplyDuration(toolItem, item);
 
-        return new Border { Margin = new Thickness(12, 4), Child = new ToolCall { Item = toolItem } };
+        return new Border
+        {
+            Margin = new Thickness(ConversationMetrics.Gutter, 4),
+            Child = new ToolCall { Item = toolItem },
+        };
     }
 
     /// <summary>
@@ -2267,61 +2369,6 @@ public sealed class ConversationView : UserControl
     }
 
     /// <summary>
-    /// 构建工具输出：短的内联，长的折叠。
-    /// </summary>
-    /// <remarks>
-    /// 折叠用 <see cref="Expander"/>（Avalonia 原生），不自建：
-    /// 它有现成的键盘可达性与展开动画。
-    /// <para>
-    /// 折叠时显示前 <see cref="CollapseAfterLines"/> 行做预览——
-    /// 只显示"（已折叠）"会让用户必须展开才知道有没有用。
-    /// </para>
-    /// </remarks>
-    private static Control BuildToolOutput(string text)
-    {
-        var lines = text.Split(NewLineChar);
-        var needsCollapse = lines.Length > CollapseAfterLines;
-
-        if (!needsCollapse)
-            return OutputBlock(text);
-
-        var preview = string.Join(NewLine, lines.Take(CollapseAfterLines));
-        var hidden = lines.Length - CollapseAfterLines;
-
-        return new Expander
-        {
-            Margin = new Thickness(0, 2, 0, 0),
-            Header = new TextBlock
-            {
-                Text = $"输出（{lines.Length} 行，展开查看其余 {hidden} 行）",
-                FontSize = 11,
-                Opacity = 0.55,
-            },
-            IsExpanded = false,
-            Content = new StackPanel
-            {
-                Spacing = 4,
-                Children = { OutputBlock(preview), OutputBlock(string.Join(NewLine, lines.Skip(CollapseAfterLines))) },
-            },
-        };
-    }
-
-    private static Control OutputBlock(string text) => new Border
-    {
-        Padding = new Thickness(10, 6),
-        CornerRadius = new CornerRadius(4),
-        Background = new SolidColorBrush(Color.FromArgb(10, 0, 0, 0)),
-        Child = new TextBlock
-        {
-            Text = text,
-            FontFamily = DshTheme.MonoFont,
-            FontSize = 11,
-            TextWrapping = TextWrapping.NoWrap,
-            Opacity = 0.75,
-        },
-    };
-
-    /// <summary>
     /// IPC 的 <see cref="ToolCallStatus"/> 映射到 Arc 的 <c>ToolCallStatus</c>。
     /// </summary>
     /// <remarks>
@@ -2374,7 +2421,7 @@ public sealed class ConversationView : UserControl
 
         return new Border
         {
-            Margin = new Thickness(12, 6),
+            Margin = new Thickness(ConversationMetrics.Gutter, 6),
             Child = new AgentPlan { Steps = steps },
         };
     }
@@ -2386,32 +2433,63 @@ public sealed class ConversationView : UserControl
         _ => AgentPlanStepState.Pending,
     };
 
-    private static Control BuildNotice(NoticeItem item) => new Border
+    private static Control BuildNotice(NoticeItem item)
     {
-        Margin = new Thickness(12, 4),
-        Padding = new Thickness(12, 8),
-        CornerRadius = new CornerRadius(6),
-        Background = new SolidColorBrush(item.Level switch
+        var iconKind = item.Level switch
         {
-            // 状态色的**低透明度底色**，不是另配一套颜色。
-            //
-            // 这里原来写的是手调 (200,60,60) / (200,150,40) /
-            // (100,100,100)——三个既不属于 dsh 任何一档、
-            // 也从没在深色主题下算过对比度的色值。
-            // 正确做法是拿 token 的状态色降透明度，
-            // 这样深浅主题都会跟着变。
-            NoticeLevel.Error => DshTheme.WithAlpha(DshTheme.Danger, 20),
-            NoticeLevel.Warning => DshTheme.WithAlpha(DshTheme.Warning, 20),
-            _ => DshTheme.WithAlpha(DshTheme.LabelSecondary, 14),
-        }),
-        Child = new TextBlock
+            NoticeLevel.Error => TKCode.Arc.Icons.Lucide.LucideIconKind.CircleAlert,
+            NoticeLevel.Warning => TKCode.Arc.Icons.Lucide.LucideIconKind.TriangleAlert,
+            _ => TKCode.Arc.Icons.Lucide.LucideIconKind.Info,
+        };
+
+        Color ResolveTone() => item.Level switch
+        {
+            NoticeLevel.Error => DshTheme.Danger,
+            NoticeLevel.Warning => DshTheme.WarningText,
+            _ => DshTheme.LabelSecondary,
+        };
+
+        var icon = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = iconKind,
+            Size = 14,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 1, 0, 0),
+        };
+        DshTheme.Bind(icon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, ResolveTone);
+
+        var text = new TextBlock
         {
             Text = item.Text,
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
-            Opacity = 0.8,
-        },
-    };
+        };
+
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 8,
+        };
+        Grid.SetColumn(icon, 0);
+        Grid.SetColumn(text, 1);
+        row.Children.Add(icon);
+        row.Children.Add(text);
+
+        var border = new Border
+        {
+            Margin = new Thickness(ConversationMetrics.Gutter, 4),
+            Padding = new Thickness(12, 8),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
+            Child = row,
+        };
+        DshTheme.Bind(border, Border.BackgroundProperty, () => item.Level switch
+        {
+            NoticeLevel.Error => DshTheme.WithAlpha(DshTheme.Danger, 20),
+            NoticeLevel.Warning => DshTheme.WithAlpha(DshTheme.Warning, 20),
+            _ => DshTheme.WithAlpha(DshTheme.LabelSecondary, 14),
+        });
+        return border;
+    }
 
     /// <summary>
     /// 建轮次导航轨道：右侧 28px 竖排刻度（M13）。
@@ -2441,9 +2519,8 @@ public sealed class ConversationView : UserControl
             IsVisible = false,
         };
 
-        // 轨道自己不滚动：刻度的总高由轮次数决定，会话再长也只是一串 2px 线。
-        // dsh 让轨道内部滚动是为了"几千轮的极端情况"，我们暂不做——
-        // 但保留 Canvas 的绝对定位，将来加滚动只要换容器。
+        // 主题变化时刷新刻度颜色
+        DshTheme.Bind(rail, RefreshTurnRail);
         return rail;
     }
 
@@ -2516,7 +2593,11 @@ public sealed class ConversationView : UserControl
                     ? TurnMarkState.Resting
                     : TurnMarkState.Unloaded;
 
-            Canvas.SetTop(markControl, TurnRail.CenterOf(i) - TurnRail.MarkHeight / 2);
+            var tip = isLoaded ? $"第 {i + 1} 轮" : $"第 {i + 1} 轮（未加载，点击加载并跳转）";
+            ToolTip.SetTip(markControl, tip);
+            AutomationProperties.SetName(markControl, tip);
+
+            Canvas.SetTop(markControl, TurnRail.CenterOf(i) - TurnRail.TurnSpacing / 2);
             Canvas.SetRight(markControl, 0);
 
             ApplyTurnMarkState(markControl, markState, active);
@@ -2528,22 +2609,28 @@ public sealed class ConversationView : UserControl
     /// <summary>当前正在读的轮次（轨道上显示为最长的一条）。</summary>
     private string? _currentTurnId;
 
-    /// <summary>建一条刻度：20×2 的横线，靠宽度表达状态。</summary>
-    /// <remarks>
-    /// <b>点击跳到该轮</b>：这是导航条的全部意义。跳转按"该轮第一条消息
-    /// 在列表里的位置"算滚动偏移——不是按轮次序号等比换算，
-    /// 因为每轮的消息长度差很多，等比换算会落到错误的位置。
-    /// </remarks>
+    /// <summary>建一条刻度：视觉为 20×2 横线，命中区扩大到 20×10 且支持键盘焦点。</summary>
     private Border BuildTurnMark()
     {
-        var mark = new Border
+        var bar = new Border
         {
             Width = TurnRail.MarkWidth,
             Height = TurnRail.MarkHeight,
             CornerRadius = new CornerRadius(TurnRail.MarkHeight / 2),
             HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
             Background = DshTheme.Brush(DshTheme.BorderL4),
+        };
+
+        var mark = new Border
+        {
+            Width = TurnRail.MarkWidth,
+            Height = TurnRail.TurnSpacing,
+            Background = Brushes.Transparent,
+            HorizontalAlignment = HorizontalAlignment.Right,
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+            Focusable = true,
+            Child = bar,
         };
 
         // 静止态是 scaleX(0.6)：用 RenderTransform 表达，不缩宽度——
@@ -2576,6 +2663,15 @@ public sealed class ConversationView : UserControl
         {
             e.Handled = true;
             if (mark.Tag is string turnId) ScrollToTurn(turnId);
+        };
+
+        mark.KeyDown += (_, e) =>
+        {
+            if (e.Key is Key.Enter or Key.Space && mark.Tag is string turnId)
+            {
+                e.Handled = true;
+                ScrollToTurn(turnId);
+            }
         };
 
         return mark;
@@ -2619,7 +2715,8 @@ public sealed class ConversationView : UserControl
     {
         mark.RenderTransform = new Avalonia.Media.ScaleTransform(TurnRail.ScaleFor(state), 1);
 
-        mark.Background = DshTheme.Brush(state switch
+        var bar = mark.Child as Border ?? mark;
+        bar.Background = DshTheme.Brush(state switch
         {
             TurnMarkState.Active => DshTheme.LabelPrimary,
             TurnMarkState.Preview => DshTheme.LabelTertiary,
@@ -2708,10 +2805,10 @@ public sealed class ConversationView : UserControl
             Text = item.Text,
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
-            Opacity = 0.5,
             FontStyle = FontStyle.Italic,
             Margin = new Thickness(0, 4, 0, 0),
         };
+        DshTheme.Bind(body, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         var previewText = new TextBlock
         {
@@ -2719,54 +2816,85 @@ public sealed class ConversationView : UserControl
             TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
             FontSize = 12,
-            Opacity = 0.5,
             FontStyle = FontStyle.Italic,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(previewText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
-        var row = new StackPanel
+        var brainIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Children =
-            {
-                new TKCode.Arc.Icons.Lucide.LucideIcon
-                {
-                    Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Brain,
-                    Size = 14,
-                    Opacity = 0.5,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
-                previewText,
-            },
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Brain,
+            Size = 14,
+            VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(brainIcon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var expanded = _expandedReasoning.Contains(item.Id);
+        var chevron = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = expanded
+                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
+                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight,
+            Size = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(chevron, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
+
+        // 用 Grid("Auto,*,Auto") 让 CharacterEllipsis 真正获得有限宽度约束
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 6,
+        };
+        Grid.SetColumn(brainIcon, 0);
+        Grid.SetColumn(previewText, 1);
+        Grid.SetColumn(chevron, 2);
+        row.Children.Add(brainIcon);
+        row.Children.Add(previewText);
+        row.Children.Add(chevron);
 
         var content = new StackPanel { Children = { row, body } };
-        var expanded = _expandedReasoning.Contains(item.Id);
         body.IsVisible = expanded;
 
         var host = new Border
         {
-            Margin = new Thickness(12, 2),
-
-            // 展开/收起都只改 Padding，不换控件——避免展开时整行重新布局
-            Padding = new Thickness(12, 4),
+            Margin = new Thickness(ConversationMetrics.Gutter, 2),
+            Padding = new Thickness(8, 4),
             CornerRadius = new CornerRadius(Columns.RadiusSm),
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+            Focusable = true,
             Child = content,
         };
+        AutomationProperties.SetName(host, $"思考过程：{collapsedLabel}");
 
-        host.PointerPressed += (_, e) =>
+        void ToggleReasoning()
         {
-            e.Handled = true;
             var nowExpanded = !body.IsVisible;
+            if (nowExpanded) _stickToBottom = false;
 
             _expandedReasoning.Remove(item.Id);
             if (nowExpanded) _expandedReasoning.Add(item.Id);
 
             body.IsVisible = nowExpanded;
-            // 展开后预览行不再重复显示首行（全文里有）
             row.IsVisible = !nowExpanded;
+            chevron.Kind = nowExpanded
+                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
+                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight;
+        }
+
+        host.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            ToggleReasoning();
+        };
+
+        host.KeyDown += (_, e) =>
+        {
+            if (e.Key is Key.Enter or Key.Space)
+            {
+                e.Handled = true;
+                ToggleReasoning();
+            }
         };
 
         // 已经展开过的（Refresh 重建时）保持展开态
@@ -2778,22 +2906,24 @@ public sealed class ConversationView : UserControl
     /// <summary>
     /// 未知 kind 的降级卡片。
     /// </summary>
-    /// <remarks>
-    /// <b>保留原始信息而不是显示"未知消息"</b>：至少让用户看到有东西到达了，
-    /// 也便于排查"服务端发了什么客户端不认识的东西"。
-    /// </remarks>
-    private static Control BuildUnknown(ConversationItem item) => new Border
+    private static Control BuildUnknown(ConversationItem item)
     {
-        Margin = new Thickness(12, 4),
-        Padding = new Thickness(12, 8),
-        CornerRadius = new CornerRadius(6),
-        BorderThickness = new Thickness(1),
-        BorderBrush = new SolidColorBrush(Color.FromArgb(40, 150, 150, 150)),
-        Child = new TextBlock
+        var label = new TextBlock
         {
             Text = $"（未识别的条目类型：{item.GetType().Name}）",
             FontSize = 12,
-            Opacity = 0.5,
-        },
-    };
+        };
+        DshTheme.Bind(label, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var border = new Border
+        {
+            Margin = new Thickness(ConversationMetrics.Gutter, 4),
+            Padding = new Thickness(12, 8),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
+            BorderThickness = new Thickness(1),
+            Child = label,
+        };
+        DshTheme.Bind(border, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        return border;
+    }
 }

@@ -87,6 +87,7 @@ public sealed class BrowserPanel : UserControl, IDisposable
             VerticalAlignment = VerticalAlignment.Center,
         };
         AutomationProperties.SetName(_reloadButton, "刷新页面");
+        ToolTip.SetTip(_reloadButton, "刷新页面");
         _reloadButton.Click += (_, _) => ReloadOrStop();
 
         _addressInput = new ArcInput
@@ -96,6 +97,15 @@ public sealed class BrowserPanel : UserControl, IDisposable
             Placeholder = "输入 http(s):// 地址，例如 http://localhost:3000",
             Size = ControlSize.Small,
             VerticalAlignment = VerticalAlignment.Center,
+        };
+        _addressInput.TextChanged += (_, _) =>
+        {
+            if (_addressInput.IsInvalid)
+            {
+                _addressInput.IsInvalid = false;
+                _addressInput.ErrorMessage = null;
+            }
+            UpdateExternalButtonEnabled();
         };
         _addressInput.KeyDown += (_, e) =>
         {
@@ -109,10 +119,11 @@ public sealed class BrowserPanel : UserControl, IDisposable
         _goButton = new ArcButton
         {
             Content = "前往",
-            Variant = ButtonVariant.Primary,
+            Variant = ButtonVariant.Secondary,
             Size = ControlSize.Small,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        ToolTip.SetTip(_goButton, "前往地址（Enter）");
         _goButton.Click += (_, _) => Navigate(_addressInput.Text);
 
         _openExternalButton = IconNavButton(LucideIconKind.ExternalLink, "在系统浏览器打开", OpenExternally);
@@ -144,8 +155,17 @@ public sealed class BrowserPanel : UserControl, IDisposable
         };
         _fallbackHost = new Border
         {
-            Padding = new Thickness(16),
-            Child = _fallbackEmptyState,
+            Child = new ScrollArea
+            {
+                Orientation = ScrollAreaOrientation.Vertical,
+                OverlayScrollbarMode = ScrollAreaScrollbarMode.Auto,
+                FadeLength = 0,
+                Content = new Border
+                {
+                    Padding = new Thickness(16),
+                    Child = _fallbackEmptyState,
+                },
+            },
         };
 
         _engineBadge = new ArcBadge
@@ -160,10 +180,10 @@ public sealed class BrowserPanel : UserControl, IDisposable
         {
             Text = "就绪",
             FontSize = 11,
-            Opacity = 0.7,
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(_statusText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         var toolbar = BuildToolbar();
         var statusBar = BuildStatusBar();
@@ -189,6 +209,23 @@ public sealed class BrowserPanel : UserControl, IDisposable
         _syncTimer.Tick += (_, _) => SyncFromNativeEngine();
 
         UpdateUiState();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (!_disposed && _adapter.IsNativeAttached && _navigation.CurrentUri is not null)
+        {
+            SyncFromNativeEngine();
+            if (_navigation.IsLoading && !_syncTimer.IsEnabled)
+                _syncTimer.Start();
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        _syncTimer.Stop();
+        base.OnDetachedFromVisualTree(e);
     }
 
     /// <summary>校验并导航到指定网址（支持缺省协议智能补全与危险协议拦截）。</summary>
@@ -277,7 +314,9 @@ public sealed class BrowserPanel : UserControl, IDisposable
         else
         {
             _adapter.Reload();
-            _navigation.Navigate(_navigation.CurrentUri.AbsoluteUri);
+            _navigation.MarkReloading();
+            if (_adapter.IsNativeAttached && !_syncTimer.IsEnabled)
+                _syncTimer.Start();
         }
 
         UpdateUiState();
@@ -299,8 +338,15 @@ public sealed class BrowserPanel : UserControl, IDisposable
             snap.CanGoForward);
 
         // 仅在输入框未聚焦时同步重定向后的地址，不打断用户打字
-        if (!_addressInput.IsFocused && !string.IsNullOrWhiteSpace(_navigation.DisplayUrl))
+        if (!_addressInput.IsFocused && !string.IsNullOrWhiteSpace(_navigation.DisplayUrl)
+            && !string.Equals(_addressInput.Text, _navigation.DisplayUrl, StringComparison.Ordinal))
+        {
             _addressInput.Text = _navigation.DisplayUrl;
+        }
+
+        // 加载完成后降频/停表，避免空闲时 2.5Hz 持续轮询与重建控件属性
+        if (!snap.IsLoading && _syncTimer.IsEnabled)
+            _syncTimer.Stop();
 
         UpdateUiState();
     }
@@ -346,44 +392,71 @@ public sealed class BrowserPanel : UserControl, IDisposable
         });
     }
 
+    private void UpdateExternalButtonEnabled()
+    {
+        var uri = _navigation.CurrentUri;
+        if (uri is null && !string.IsNullOrWhiteSpace(_addressInput.Text))
+            uri = BrowserUrlValidator.ValidateAndNormalize(_addressInput.Text).NormalizedUri;
+        _openExternalButton.IsEnabled = BrowserUrlValidator.CanOpenExternally(uri);
+    }
+
     private void UpdateUiState()
     {
         _backButton.IsEnabled = _navigation.CanGoBack;
         _forwardButton.IsEnabled = _navigation.CanGoForward;
         _reloadButton.IsEnabled = _navigation.CurrentUri is not null;
-        _openExternalButton.IsEnabled = BrowserUrlValidator.CanOpenExternally(_navigation.CurrentUri);
+        UpdateExternalButtonEnabled();
 
-        _reloadIcon.Kind = _navigation.IsLoading ? LucideIconKind.X : LucideIconKind.RefreshCw;
-        AutomationProperties.SetName(_reloadButton, _navigation.IsLoading ? "停止加载" : "刷新页面");
+        var reloadKind = _navigation.IsLoading ? LucideIconKind.X : LucideIconKind.RefreshCw;
+        if (_reloadIcon.Kind != reloadKind)
+            _reloadIcon.Kind = reloadKind;
 
-        _engineBadge.Content = _adapter.IsNativeAttached
+        var reloadLabel = _navigation.IsLoading ? "停止加载" : "刷新页面";
+        AutomationProperties.SetName(_reloadButton, reloadLabel);
+        ToolTip.SetTip(_reloadButton, reloadLabel);
+
+        var badgeText = _adapter.IsNativeAttached
             ? $"{_adapter.EngineName} · 已附着"
             : _adapter.EngineName;
+        if (!Equals(_engineBadge.Content, badgeText))
+            _engineBadge.Content = badgeText;
         _engineBadge.Tone = _adapter.IsNativeAttached ? BadgeTone.Success : BadgeTone.Neutral;
 
         if (_navigation.CurrentUri is null)
         {
-            _viewportHost.Content = _landingView;
-            _statusText.Text = _adapter.UnavailableReason ?? "就绪 · 输入地址或选择下方快捷入口";
+            if (!ReferenceEquals(_viewportHost.Content, _landingView))
+                _viewportHost.Content = _landingView;
+            var idleStatus = _adapter.UnavailableReason ?? "就绪 · 输入地址或选择下方快捷入口";
+            SetStatusText(idleStatus);
             return;
         }
 
         if (_nativeHostControl is not null && (_adapter.IsNativeAttached || _adapter.UnavailableReason is null))
         {
-            _viewportHost.Content = _nativeHostControl;
+            if (!ReferenceEquals(_viewportHost.Content, _nativeHostControl))
+                _viewportHost.Content = _nativeHostControl;
         }
         else
         {
             _fallbackEmptyState.Title = _navigation.CurrentUri.Host;
             _fallbackEmptyState.Description =
                 $"{_navigation.DisplayUrl}\n{_adapter.UnavailableReason ?? "当前宿主未附着原生 WebView，可在系统浏览器打开。"}";
-            _viewportHost.Content = _fallbackHost;
+            if (!ReferenceEquals(_viewportHost.Content, _fallbackHost))
+                _viewportHost.Content = _fallbackHost;
         }
 
         var stateWord = _navigation.IsLoading ? "加载中…" : "已就绪";
-        _statusText.Text = string.IsNullOrWhiteSpace(_navigation.Title)
+        var status = string.IsNullOrWhiteSpace(_navigation.Title)
             ? $"{stateWord} · {_navigation.DisplayUrl}"
             : $"{_navigation.Title} · {stateWord}";
+        SetStatusText(status);
+    }
+
+    private void SetStatusText(string text)
+    {
+        if (!string.Equals(_statusText.Text, text, StringComparison.Ordinal))
+            _statusText.Text = text;
+        ToolTip.SetTip(_statusText, text);
     }
 
     private void ShowAlert(AlertTone tone, string title, string content)
@@ -433,13 +506,14 @@ public sealed class BrowserPanel : UserControl, IDisposable
             },
         };
 
-        return new Border
+        var toolbarBorder = new Border
         {
             Padding = new Thickness(8, 6),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
             Child = row,
         };
+        DshTheme.Bind(toolbarBorder, Border.BorderBrushProperty, () => DshTheme.BorderL1);
+        return toolbarBorder;
     }
 
     private Control BuildLandingView()
@@ -464,44 +538,54 @@ public sealed class BrowserPanel : UserControl, IDisposable
             presetButtons.Children.Add(btn);
         }
 
-        return new Border
+        return new ScrollArea
         {
-            Padding = new Thickness(16),
-            Child = new StackPanel
+            Orientation = ScrollAreaOrientation.Vertical,
+            OverlayScrollbarMode = ScrollAreaScrollbarMode.Auto,
+            FadeLength = 0,
+            Content = new Border
             {
-                Spacing = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Children =
+                Padding = new Thickness(16),
+                Child = new StackPanel
                 {
-                    new ArcEmptyState
+                    Spacing = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children =
                     {
-                        Title = "内置浏览器",
-                        Description = "在右栏直接预览本地开发服务或网页文档。仅允许 http(s):// 沙箱导航。",
-                        Size = ControlSize.Small,
+                        new ArcEmptyState
+                        {
+                            Title = "内置浏览器",
+                            Description = "在右栏直接预览本地开发服务或网页文档。仅允许 http(s):// 沙箱导航。",
+                            Size = ControlSize.Small,
+                        },
+                        presetButtons,
                     },
-                    presetButtons,
                 },
             },
         };
     }
 
-    private Control BuildStatusBar() => new Border
+    private Control BuildStatusBar()
     {
-        Padding = new Thickness(8, 4),
-        BorderThickness = new Thickness(0, 1, 0, 0),
-        BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
-        Child = new Grid
+        var statusBar = new Border
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
-            ColumnSpacing = 8,
-            Children =
+            Padding = new Thickness(8, 4),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = new Grid
             {
-                PlaceColumn(_engineBadge, 0),
-                PlaceColumn(_statusText, 1),
+                ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+                ColumnSpacing = 8,
+                Children =
+                {
+                    PlaceColumn(_engineBadge, 0),
+                    PlaceColumn(_statusText, 1),
+                },
             },
-        },
-    };
+        };
+        DshTheme.Bind(statusBar, Border.BorderBrushProperty, () => DshTheme.BorderL1);
+        return statusBar;
+    }
 
     private static ArcButton IconNavButton(LucideIconKind iconKind, string accessibleName, Action onClick)
     {
@@ -513,6 +597,7 @@ public sealed class BrowserPanel : UserControl, IDisposable
             VerticalAlignment = VerticalAlignment.Center,
         };
         AutomationProperties.SetName(button, accessibleName);
+        ToolTip.SetTip(button, accessibleName);
         button.Click += (_, _) => onClick();
         return button;
     }

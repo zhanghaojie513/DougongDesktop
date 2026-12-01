@@ -6,6 +6,7 @@ using Avalonia.Platform.Storage;
 using DougongDesktop.Ipc;
 using DougongDesktop.Ui.Core;
 using TKCode.Arc;
+using TKCode.Arc.Icons.Lucide;
 
 namespace DougongDesktop.App.Shell;
 
@@ -34,6 +35,8 @@ namespace DougongDesktop.App.Shell;
 public sealed class Composer : UserControl
 {
     private readonly AiComposer _composer;
+    private readonly Grid _lockHintRow;
+    private readonly LucideIcon _lockIcon;
     private readonly TextBlock _lockHint;
 
     /// <summary>当前是否有未答复的审批。</summary>
@@ -71,7 +74,7 @@ public sealed class Composer : UserControl
 
         _composer.Sent += (_, e) =>
         {
-            if (_approvalPending || _questionPending) return;
+            if (_approvalPending || _questionPending || _composer.IsGenerating) return;
 
             // 先看有没有命令 token：/clear 这类是**本地动作**，
             // 不该当成消息发给引擎。
@@ -98,21 +101,38 @@ public sealed class Composer : UserControl
             if (e.NewModel?.Id is { Length: > 0 } id) ModelChanged?.Invoke(id);
         };
 
-        // 待决提示：不遮挡输入框，就压在输入框上方一行
+        // 待决提示：不遮挡输入框，就压在输入框上方一行（带图标，不靠纯色表达）
+        _lockIcon = new LucideIcon
+        {
+            Kind = LucideIconKind.TriangleAlert,
+            Size = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5, 0),
+        };
         _lockHint = new TextBlock
         {
-            FontSize = 11,
-            IsVisible = false,
-            Margin = new Thickness(4, 0, 4, 4),
+            FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
         };
+        _lockHintRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            IsVisible = false,
+            Margin = new Thickness(4, 0, 4, 6),
+        };
+        Grid.SetColumn(_lockIcon, 0);
+        Grid.SetColumn(_lockHint, 1);
+        _lockHintRow.Children.Add(_lockIcon);
+        _lockHintRow.Children.Add(_lockHint);
+        DshTheme.Bind(_lockHintRow, UpdateLockHint);
 
         GoalStrip.ActionRequested += action => GoalActionRequested?.Invoke(action);
 
         Content = new StackPanel
         {
             Spacing = 0,
-            Children = { GoalStrip, _lockHint, _composer },
+            Children = { GoalStrip, _lockHintRow, _composer },
         };
     }
 
@@ -329,19 +349,25 @@ public sealed class Composer : UserControl
     {
         if (_approvalPending)
         {
-            _lockHint.IsVisible = true;
+            _lockHintRow.IsVisible = true;
+            _lockIcon.Kind = LucideIconKind.TriangleAlert;
+            var fg = DshTheme.Brush(DshTheme.WarningText);
+            _lockIcon.Foreground = fg;
+            _lockHint.Foreground = fg;
             _lockHint.Text = $"有审批待处理（{_approvalToolName ?? "工具调用"}），处理后才能继续发送。";
-            _lockHint.Foreground = new SolidColorBrush(Color.Parse("#D29922"));
         }
         else if (_questionPending)
         {
-            _lockHint.IsVisible = true;
+            _lockHintRow.IsVisible = true;
+            _lockIcon.Kind = LucideIconKind.CircleHelp;
+            var fg = DshTheme.Brush(DshTheme.LabelSecondary);
+            _lockIcon.Foreground = fg;
+            _lockHint.Foreground = fg;
             _lockHint.Text = $"模型正在等待你的回复（{_questionHeader ?? "澄清提问"}），提交或跳过后继续。";
-            _lockHint.Foreground = DshTheme.Brush(DshTheme.LabelSecondary);
         }
         else
         {
-            _lockHint.IsVisible = false;
+            _lockHintRow.IsVisible = false;
             _lockHint.Text = null;
         }
     }

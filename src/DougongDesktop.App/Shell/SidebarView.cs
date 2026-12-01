@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.VisualTree;
@@ -72,14 +73,42 @@ public static class SidebarView
             SelectedKey = selectedKey,
             // Arc 1.3.2 开放了 ExpandedWidth（不直接设 Width，避免锁死折叠动画）。
             ExpandedWidth = Columns.SidebarDefault,
-
-            // 侧栏填充色与标题栏同源（dsh 的 --dsw-specific-sidebar-fill）
-            Background = DshTheme.Brush(DshTheme.SidebarFill),
         };
+        DshTheme.Bind(sidebar, Sidebar.BackgroundProperty, () => DshTheme.SidebarFill);
 
         // 品牌行：dsh 是 52px 高，带负 margin 抵消根 padding 让分隔线通栏。
-        // 这里用固定高度 + 水平内边距对齐（Avalonia 没有"负 margin 抵消父 padding"
-        // 这种用法，直接用 52 高的 Border 更直白）。
+        var brandLogo = new Image
+        {
+            Width = 20,
+            Height = 20,
+            Stretch = Avalonia.Media.Stretch.Uniform,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        };
+        var brandTitle = new TextBlock
+        {
+            Text = "DOUGONG",
+            FontSize = 13,
+            FontWeight = Avalonia.Media.FontWeight.Bold,
+            LetterSpacing = 0.5,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        };
+        var netLabel = new TextBlock
+        {
+            Text = "NET",
+            FontSize = 10,
+            FontWeight = Avalonia.Media.FontWeight.SemiBold,
+        };
+        var netBadge = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(4, 1),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            Child = netLabel,
+        };
+        DshTheme.Bind(brandLogo, () => brandLogo.Source = BrandAssets.Symbol(DshTheme.IsDark));
+        DshTheme.Bind(netBadge, Border.BackgroundProperty, () => DshTheme.LabelPrimary);
+        DshTheme.Bind(netLabel, TextBlock.ForegroundProperty, () => DshTheme.SidebarFill);
+
         var brandRow = new Border
         {
             Height = Columns.SidebarBrandRowHeight,
@@ -89,58 +118,60 @@ public static class SidebarView
                 Orientation = Avalonia.Layout.Orientation.Horizontal,
                 Spacing = 6,
                 VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-                Children =
-                {
-                    // 品牌符号：真实资源（斗拱形体），不是图标占位
-                    new Image
-                    {
-                        Source = BrandAssets.Symbol(DshTheme.IsDark),
-                        Width = 20,
-                        Height = 20,
-                        Stretch = Avalonia.Media.Stretch.Uniform,
-                        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-                    },
-                    new TextBlock
-                    {
-                        Text = "DOUGONG",
-                        FontSize = 13,
-                        FontWeight = Avalonia.Media.FontWeight.Bold,
-                        LetterSpacing = 0.5,
-                        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-                    },
-                    // dsh 的品牌名是"deepseek + HARNESS"双色；我们的对应是
-                    // "DOUGONG + NET"，后段用小号字弱化
-                    new Border
-                    {
-                        Background = DshTheme.Brush(DshTheme.LabelPrimary),
-                        CornerRadius = new CornerRadius(3),
-                        Padding = new Thickness(4, 1),
-                        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-                        Child = new TextBlock
-                        {
-                            Text = "NET",
-                            FontSize = 9,
-                            FontWeight = Avalonia.Media.FontWeight.SemiBold,
-                            Foreground = DshTheme.Brush(DshTheme.SidebarFill),
-                        },
-                    },
-                },
+                Children = { brandLogo, brandTitle, netBadge },
             },
         };
+
+        var newSessionLabel = new TextBlock
+        {
+            Text = "新会话",
+            FontSize = 14,
+            FontWeight = Avalonia.Media.FontWeight.Medium,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        };
+        var newSessionCard = BuildNewSessionCard(onSelect, newSessionLabel);
 
         // Header = 品牌行 + 新会话卡片（+ 工作区选择器与分组/扁平切换条）
         var headerStack = new StackPanel
         {
-            Children = { brandRow, BuildNewSessionCard(onSelect) },
+            Children = { brandRow, newSessionCard },
         };
+        Control? workspaceToolbar = null;
         if (workspaceOwner is not null)
-            headerStack.Children.Add(BuildWorkspaceToolbar(workspaceOwner));
+        {
+            workspaceToolbar = BuildWorkspaceToolbar(workspaceOwner);
+            headerStack.Children.Add(workspaceToolbar);
+        }
+
+        // 收起态自适应：隐藏字标、按钮文字与工作区条，只留居中图标，避免在 56/64px 轨道内裁切
+        void SyncCollapsedHeader()
+        {
+            var collapsed = sidebar.IsCollapsed;
+            brandTitle.IsVisible = !collapsed;
+            netBadge.IsVisible = !collapsed;
+            newSessionLabel.IsVisible = !collapsed;
+            if (workspaceToolbar is not null)
+                workspaceToolbar.IsVisible = !collapsed;
+            brandRow.Padding = collapsed
+                ? new Thickness(0)
+                : new Thickness(Columns.SidebarInlinePadding + 4, 0);
+            if (brandRow.Child is StackPanel bp)
+                bp.HorizontalAlignment = collapsed
+                    ? Avalonia.Layout.HorizontalAlignment.Center
+                    : Avalonia.Layout.HorizontalAlignment.Left;
+        }
+        sidebar.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Sidebar.IsCollapsedProperty)
+                SyncCollapsedHeader();
+        };
+        SyncCollapsedHeader();
 
         sidebar.Header = headerStack;
 
-        // 底部：设置入口（dsh 也是把 Settings 固定在底部）
-        // Footer 是 object 类型，可以直接放 SidebarItem
-        sidebar.Footer = MakeItem(SettingsKey, "设置");
+        // 底部：设置入口（补齐 Settings 图标，收起成图标轨道后依然可见）
+        sidebar.Footer = MakeItem(SettingsKey, "设置",
+            TKCode.Arc.Icons.Lucide.LucideIconKind.Settings);
 
         // 导航项：dsh 有「插件 / 自动化任务 / 更多」三项，在会话列表之前。
         // 它们不是会话，是全局入口，所以单列一个分区。
@@ -181,8 +212,12 @@ public static class SidebarView
             Variant = ButtonVariant.Ghost,
             Size = ControlSize.Small,
             Content = owner.ListMode == SessionListMode.Grouped ? "分组" : "扁平",
-            Padding = new Thickness(6, 2),
+            FontSize = 12,
+            Padding = new Thickness(6, 3),
         };
+        AutomationProperties.SetName(modeBtn, owner.ListMode == SessionListMode.Grouped
+            ? "会话排列：分组，点击切换扁平"
+            : "会话排列：扁平，点击切换分组");
         ToolTip.SetTip(modeBtn, owner.ListMode == SessionListMode.Grouped
             ? "当前按工作区分组，点击切换为扁平列表"
             : "当前扁平展示全部会话，点击切换为按工作区分组");
@@ -305,29 +340,19 @@ public static class SidebarView
         if (menus is null) return null;
         // Arc 的 SidebarItem 是数据对象，行控件由模板创建。通过尾部插槽把菜单挂到整行。
         var anchor = new Border { IsVisible = false };
+        TemplatedControl? attachedRow = null;
         anchor.AttachedToVisualTree += (_, _) =>
         {
             var row = anchor.FindAncestorOfType<TemplatedControl>();
-            if (row is not null)
-                ContextMenuBuilder.Attach(row, menus, () => new ContextMenuTarget(
-                    ContextMenuSurfaces.SidebarSession, session.Id, session.Title));
+            if (row is null || ReferenceEquals(row, attachedRow)) return;
+            attachedRow = row;
+            ContextMenuBuilder.Attach(row, menus, () => new ContextMenuTarget(
+                ContextMenuSurfaces.SidebarSession, session.Id, session.Title));
         };
         return anchor;
     }
 
-    /// <summary>
-    /// 新会话卡片。
-    /// </summary>
-    /// <remarks>
-    /// <b>为什么是卡片不是列表行</b>：它是侧栏唯一的主操作。dsh 用
-    /// 38px 高 + 描边 + 12px 圆角 + 抬升填充把它做成按钮形态，
-    /// 与下面的导航项、会话行明显区分。
-    /// <para>
-    /// <b>直接用 Arc 的 <see cref="TKCode.Arc.Button"/></b>：键盘可达性、悬停态、
-    /// 按压回弹与焦点环由组件自带，不再手写 PointerEntered/PointerExited 切底色。
-    /// </para>
-    /// </remarks>
-    private static Control BuildNewSessionCard(Action<string> onSelect)
+    private static Control BuildNewSessionCard(Action<string> onSelect, TextBlock label)
     {
         var content = new StackPanel
         {
@@ -342,13 +367,7 @@ public static class SidebarView
                     Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.CirclePlus,
                     Size = 15,
                 },
-                new TextBlock
-                {
-                    Text = "新会话",
-                    FontSize = 14,
-                    FontWeight = Avalonia.Media.FontWeight.Medium,
-                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-                },
+                label,
             },
         };
 
@@ -356,14 +375,16 @@ public static class SidebarView
         {
             Content = content,
             Variant = ButtonVariant.Secondary,
-            Height = 38,
-            Padding = new Thickness(12, 8),
+            Height = Columns.SidebarNewSessionHeight,
+            Padding = new Thickness(12, 6),
             Margin = new Thickness(Columns.SidebarPaintInset + 1, 0,
                 Columns.SidebarPaintInset + 1, 10),
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
             HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
             CornerRadius = new CornerRadius(Columns.RadiusMd),
         };
+        AutomationProperties.SetName(button, "新会话");
+        ToolTip.SetTip(button, OperatingSystem.IsMacOS() ? "新会话（⌘N）" : "新会话（Ctrl+N）");
 
         button.Click += (_, _) => onSelect(NewSessionKey);
         return button;

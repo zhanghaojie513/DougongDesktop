@@ -1,11 +1,15 @@
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using DougongDesktop.Ipc;
+using DougongDesktop.Ui.Core;
 using TKCode.Arc;
+using TKCode.Arc.Icons.Lucide;
 
 namespace DougongDesktop.App.Shell;
 
@@ -32,10 +36,11 @@ public sealed class ApprovalCard : UserControl
     private readonly ApprovalRequest _request;
     private readonly TextBlock _countdown;
     private readonly DispatcherTimer _timer;
-    private readonly StackPanel _buttons;
+    private readonly WrapPanel _buttons;
     private readonly TextBlock _resolved;
 
     private bool _answered;
+    private bool _urgent;
 
     /// <summary>用户做出决策。参数是决策与理由。</summary>
     public event Action<ApprovalDecision, string?>? Decided;
@@ -56,9 +61,12 @@ public sealed class ApprovalCard : UserControl
         _countdown = new TextBlock
         {
             FontSize = 11,
-            Opacity = 0.6,
+            FontFamily = DshTheme.MonoFont,
             VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
         };
+        DshTheme.Bind(_countdown, () =>
+            _countdown.Foreground = DshTheme.Brush(_urgent ? DshTheme.Danger : DshTheme.LabelSecondary));
 
         _resolved = new TextBlock
         {
@@ -66,26 +74,24 @@ public sealed class ApprovalCard : UserControl
             IsVisible = false,
             TextWrapping = TextWrapping.Wrap,
         };
+        DshTheme.Bind(_resolved, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
-        _buttons = new StackPanel
+        _buttons = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            ItemSpacing = 6,
+            LineSpacing = 6,
             Margin = new Thickness(0, 8, 0, 0),
         };
 
         BuildButtons();
 
-        Content = new Border
+        var frame = new Border
         {
             Margin = new Thickness(12, 6),
             Padding = new Thickness(12, 10),
-            CornerRadius = new CornerRadius(6),
-            // 审批用警示色边框而不是填充：填充会让整块看起来像"错误"，
-            // 而审批是正常流程的一部分
-            BorderBrush = new SolidColorBrush(Color.Parse("#D29922")),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
             BorderThickness = new Thickness(1),
-            Background = new SolidColorBrush(Color.FromArgb(12, 210, 153, 34)),
             Child = new StackPanel
             {
                 Spacing = 4,
@@ -98,22 +104,45 @@ public sealed class ApprovalCard : UserControl
                 },
             },
         };
+        // 审批用警示色边框而不是重填充：深浅主题均走语义 token 响应式绑定
+        DshTheme.Bind(frame, Border.BorderBrushProperty, () => DshTheme.Warning);
+        DshTheme.Bind(frame, Border.BackgroundProperty, () => DshTheme.WithAlpha(DshTheme.Warning, DshTheme.IsDark ? (byte)22 : (byte)16));
+        Content = frame;
+
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && !IsResolved)
+            {
+                e.Handled = true;
+                Resolve(ApprovalDecision.Deny, "用户取消");
+            }
+        };
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => Tick();
-        _timer.Start();
         Tick();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Tick();
+        if (!IsResolved)
+            _timer.Start();
     }
 
     private Control BuildHeader()
     {
+        var titleText = $"需要批准：{_request.ToolName}";
         var title = new TextBlock
         {
-            Text = $"需要批准：{_request.ToolName}",
+            Text = titleText,
             FontSize = 13,
             FontWeight = FontWeight.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        ToolTip.SetTip(title, titleText);
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         Grid.SetColumn(title, 0);
@@ -121,50 +150,59 @@ public sealed class ApprovalCard : UserControl
         Grid.SetColumn(_countdown, 1);
         row.Children.Add(_countdown);
 
-        // 不可撤销的副作用单独标出来：这是用户最该看一眼的信息，
-        // 混在正文里等于没说
+        // 不可撤销的副作用单独标出来：图标 + 语义文字，不靠纯色或裸 emoji
         if (!_request.MayHaveIrreversibleEffects) return row;
+
+        var warnIcon = new LucideIcon
+        {
+            Kind = LucideIconKind.TriangleAlert,
+            Size = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var warnLabel = new TextBlock
+        {
+            Text = "这个操作可能无法撤销。",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(warnIcon, LucideIcon.ForegroundProperty, () => DshTheme.Danger);
+        DshTheme.Bind(warnLabel, TextBlock.ForegroundProperty, () => DshTheme.Danger);
+
+        var warnRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 5,
+        };
+        Grid.SetColumn(warnIcon, 0);
+        Grid.SetColumn(warnLabel, 1);
+        warnRow.Children.Add(warnIcon);
+        warnRow.Children.Add(warnLabel);
 
         return new StackPanel
         {
             Spacing = 4,
-            Children =
-            {
-                row,
-                new TextBlock
-                {
-                    Text = "⚠ 这个操作可能无法撤销。",
-                    FontSize = 11,
-                    Foreground = new SolidColorBrush(Color.Parse("#F85149")),
-                },
-            },
+            Children = { row, warnRow },
         };
     }
 
     /// <summary>
     /// 工具预览：显示将要执行的命令 / 路径，不只是工具名。
     /// </summary>
-    /// <remarks>
-    /// <b>"工具名"不足以让人做判断</b>：<c>read_file</c> 是读 README 还是读
-    /// ~/.ssh/id_rsa，风险完全不同。所以参数必须显示出来。
-    /// <para>
-    /// <b>参数按键值对显示而不是原始 JSON</b>：一行压缩的 JSON 里找一个路径
-    /// 比对齐的键值对难得多，而审批要求用户真的看清。
-    /// </para>
-    /// </remarks>
     private Control BuildPreview()
     {
         var stack = new StackPanel { Spacing = 2 };
 
         if (_request.Summary is { Length: > 0 })
         {
-            stack.Children.Add(new TextBlock
+            var summary = new TextBlock
             {
                 Text = _request.Summary,
-                FontSize = 11,
-                Opacity = 0.75,
+                FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
-            });
+            };
+            DshTheme.Bind(summary, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            stack.Children.Add(summary);
         }
 
         foreach (var (key, value) in ParseArguments(_request.ArgumentsJson))
@@ -174,12 +212,19 @@ public sealed class ApprovalCard : UserControl
                 Text = $"{key}  {value}",
                 FontFamily = DshTheme.MonoFont,
                 FontSize = 11,
-                Opacity = 0.85,
                 TextWrapping = TextWrapping.Wrap,
             });
         }
 
-        return stack;
+        // 限制预览最大高度，防止 write_file 等大参数卡片把决策按钮顶出视口
+        return new ScrollArea
+        {
+            MaxHeight = 180,
+            Orientation = ScrollAreaOrientation.Vertical,
+            OverlayScrollbarMode = ScrollAreaScrollbarMode.Always,
+            FadeLength = 0,
+            Content = stack,
+        };
     }
 
     private static List<(string Key, string Value)> ParseArguments(string json)
@@ -244,14 +289,14 @@ public sealed class ApprovalCard : UserControl
     private TKCode.Arc.Button MakeButton(string text, ButtonVariant variant, Action onClick)
     {
         // Arc Button 靠 Variant 表达主次（默认是 Primary，不能漏设）；
-        // 此前用 FluentTheme 的 Classes.Add("accent") 对 Arc 不生效。
+        // 统一使用 ControlSize.Small 与其余交互卡片对齐。
         var button = new TKCode.Arc.Button
         {
             Content = text,
             Variant = variant,
-            FontSize = 12,
-            Padding = new Thickness(12, 5),
+            Size = ControlSize.Small,
         };
+        AutomationProperties.SetName(button, text);
 
         button.Click += (_, _) =>
         {
@@ -280,7 +325,6 @@ public sealed class ApprovalCard : UserControl
             ApprovalDecision.Deny => "已拒绝。",
             _ => "已拒绝并停止回合。",
         };
-        _resolved.Opacity = 0.7;
 
         Decided?.Invoke(decision, reason);
     }
@@ -304,14 +348,10 @@ public sealed class ApprovalCard : UserControl
             _buttons.IsEnabled = false;
             _resolved.IsVisible = true;
             _resolved.Text = "审批已过期，这条请求不能再答复。";
-            _resolved.Opacity = 0.55;
             _countdown.Text = "已过期";
-            _countdown.Foreground = new SolidColorBrush(Color.Parse("#F85149"));
+            _urgent = true;
+            _countdown.Foreground = DshTheme.Brush(DshTheme.Danger);
 
-            // 不在这里发 Denied：引擎侧的审批器有自己的超时（同一个 5 分钟），
-            // 它超时后会按拒绝处理并把结果投影给界面。这里再发一次就是**第二次答复**，
-            // 而"重复答复不能产生第二次授权/第二次拒绝"是硬规则。
-            // 这一层只负责让界面如实显示"已过期"。
             return;
         }
 
@@ -319,9 +359,13 @@ public sealed class ApprovalCard : UserControl
             ? $"{(int)left.TotalMinutes}:{left.Seconds:00} 后过期"
             : $"{left.TotalSeconds:0} 秒后过期";
 
-        // 最后 30 秒变红：还剩多久直接影响用户要不要现在处理
-        if (left.TotalSeconds <= 30)
-            _countdown.Foreground = new SolidColorBrush(Color.Parse("#F85149"));
+        // 最后 30 秒变红：还剩多久直接影响用户要不要现在处理（保持 100% 不透明度保证对比度）
+        var urgent = left.TotalSeconds <= 30;
+        if (urgent != _urgent)
+        {
+            _urgent = urgent;
+            _countdown.Foreground = DshTheme.Brush(_urgent ? DshTheme.Danger : DshTheme.LabelSecondary);
+        }
     }
 
     /// <summary>页面卸载时停表，避免定时器持有已移除的控件。</summary>

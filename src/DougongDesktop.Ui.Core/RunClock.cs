@@ -45,6 +45,15 @@ public sealed class RunClock
         _excluded = TimeSpan.Zero;
     }
 
+    /// <summary>清空当前计时（断开连接或重置状态时使用）。</summary>
+    public void Reset()
+    {
+        _startedAt = null;
+        _endedAt = null;
+        _excludedSince = null;
+        _excluded = TimeSpan.Zero;
+    }
+
     /// <summary>记录一个状态。负责开关"排除段"并标记结束。</summary>
     public void Observe(RunOutcome outcome, DateTimeOffset now)
     {

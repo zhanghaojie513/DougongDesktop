@@ -1,5 +1,6 @@
 using System.Globalization;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -32,7 +33,9 @@ public sealed class TrajectoryPanel : UserControl
     private readonly ScrollArea _scroll;
 
     private IReadOnlyList<TrajectoryTurnView> _turns = [];
+    private string[] _pickerTurnIds = [];
     private string? _selectedTurnId;
+    private string? _renderedTurnId;
     private bool _pinnedByUser;
     private bool _updatingPicker;
 
@@ -42,6 +45,7 @@ public sealed class TrajectoryPanel : UserControl
         {
             HorizontalAlignment = HorizontalAlignment.Left,
         };
+        AutomationProperties.SetName(_turnPicker, "选择对话轮次");
         _turnPicker.SelectionChanged += (_, _) =>
         {
             if (_updatingPicker) return;
@@ -54,14 +58,22 @@ public sealed class TrajectoryPanel : UserControl
             }
         };
 
+        var pickerScroller = new ScrollArea
+        {
+            Orientation = ScrollAreaOrientation.Horizontal,
+            OverlayScrollbarMode = ScrollAreaScrollbarMode.Auto,
+            FadeLength = 0,
+            Content = _turnPicker,
+        };
+
         _turnBar = new Border
         {
             Padding = new Thickness(10, 6),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
             IsVisible = false,
-            Child = _turnPicker,
+            Child = pickerScroller,
         };
+        DshTheme.Bind(_turnBar, Border.BorderBrushProperty, () => DshTheme.BorderL1);
 
         _timeline = new AgentTimeline
         {
@@ -73,44 +85,43 @@ public sealed class TrajectoryPanel : UserControl
         };
         _timeline.SpanSelected += OnSpanSelected;
 
+        var emptyText = new TextBlock
+        {
+            Text = "还没有运行轨迹。\n\n发送一条消息后，这里会按时间轴展示思考、工具调用、审批等待与子智能体协作。",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 18,
+        };
+        DshTheme.Bind(emptyText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
         _emptyHint = new Border
         {
             Padding = new Thickness(14, 18),
-            Child = new TextBlock
-            {
-                Text = "还没有运行轨迹。\n\n发送一条消息后，这里会按时间轴展示思考、工具调用、审批等待与子智能体协作。",
-                FontSize = 11,
-                Opacity = 0.55,
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 18,
-            },
+            Child = emptyText,
         };
 
         _detailTitle = new TextBlock
         {
             FontSize = 12,
             FontWeight = FontWeight.SemiBold,
-            Foreground = DshTheme.Brush(DshTheme.LabelPrimary),
             TextWrapping = TextWrapping.Wrap,
         };
+        DshTheme.Bind(_detailTitle, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
 
         _detailBody = new TextBlock
         {
             FontSize = 11,
             FontFamily = DshTheme.MonoFont,
-            Foreground = DshTheme.Brush(DshTheme.LabelSecondary),
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 16,
         };
+        DshTheme.Bind(_detailBody, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         _detailStrip = new Border
         {
             Margin = new Thickness(10, 0, 10, 10),
             Padding = new Thickness(10, 8),
-            CornerRadius = new CornerRadius(8),
-            Background = DshTheme.Brush(DshTheme.Layer2),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
             BorderThickness = new Thickness(1),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
             IsVisible = false,
             Child = new StackPanel
             {
@@ -118,6 +129,8 @@ public sealed class TrajectoryPanel : UserControl
                 Children = { _detailTitle, _detailBody },
             },
         };
+        DshTheme.Bind(_detailStrip, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(_detailStrip, Border.BorderBrushProperty, () => DshTheme.BorderL1);
 
         _scroll = new ScrollArea
         {
@@ -187,6 +200,8 @@ public sealed class TrajectoryPanel : UserControl
         if (_turns.Count == 0)
         {
             _selectedTurnId = null;
+            _renderedTurnId = null;
+            _pickerTurnIds = [];
             _pinnedByUser = false;
             _turnBar.IsVisible = false;
             _emptyHint.IsVisible = true;
@@ -212,28 +227,43 @@ public sealed class TrajectoryPanel : UserControl
     private void RebuildTurnPicker()
     {
         _turnBar.IsVisible = _turns.Count > 1;
-        if (_turns.Count <= 1) return;
+        if (_turns.Count <= 1)
+        {
+            _pickerTurnIds = [];
+            return;
+        }
+
+        var nextIds = _turns.Select(t => t.TurnId).ToArray();
+        var idsUnchanged = nextIds.SequenceEqual(_pickerTurnIds, StringComparer.Ordinal);
+        var selectedIdx = _turns.Count - 1;
+        for (var i = 0; i < _turns.Count; i++)
+        {
+            if (string.Equals(_turns[i].TurnId, _selectedTurnId, StringComparison.Ordinal))
+            {
+                selectedIdx = i;
+                break;
+            }
+        }
 
         _updatingPicker = true;
         try
         {
-            _turnPicker.Items.Clear();
-            var selectedIdx = _turns.Count - 1;
-
-            for (var i = 0; i < _turns.Count; i++)
+            if (!idsUnchanged)
             {
-                var turn = _turns[i];
-                _turnPicker.Items.Add(new SegmentedOption
+                _pickerTurnIds = nextIds;
+                _turnPicker.Items.Clear();
+                foreach (var turn in _turns)
                 {
-                    Value = turn.TurnId,
-                    Label = $"第 {turn.TurnNumber} 轮",
-                });
-
-                if (string.Equals(turn.TurnId, _selectedTurnId, StringComparison.Ordinal))
-                    selectedIdx = i;
+                    _turnPicker.Items.Add(new SegmentedOption
+                    {
+                        Value = turn.TurnId,
+                        Label = $"第 {turn.TurnNumber} 轮",
+                    });
+                }
             }
 
-            _turnPicker.SelectedIndex = selectedIdx;
+            if (_turnPicker.SelectedIndex != selectedIdx)
+                _turnPicker.SelectedIndex = selectedIdx;
         }
         finally
         {
@@ -246,6 +276,7 @@ public sealed class TrajectoryPanel : UserControl
         var turn = SelectedTurn;
         if (turn is null)
         {
+            _renderedTurnId = null;
             _emptyHint.IsVisible = true;
             _timeline.IsVisible = false;
             _detailStrip.IsVisible = false;
@@ -254,7 +285,13 @@ public sealed class TrajectoryPanel : UserControl
 
         _emptyHint.IsVisible = false;
         _timeline.IsVisible = true;
-        _detailStrip.IsVisible = false;
+
+        // 仅在真正切换到另一轮时关闭已打开的详情条，流式刷新同一轮时不打断用户阅读
+        if (!string.Equals(_renderedTurnId, turn.TurnId, StringComparison.Ordinal))
+        {
+            _renderedTurnId = turn.TurnId;
+            _detailStrip.IsVisible = false;
+        }
 
         var run = BuildArcRun(turn);
         _timeline.Run = run;

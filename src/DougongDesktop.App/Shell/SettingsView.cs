@@ -1,6 +1,8 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Media;
 using DougongDesktop.Ipc;
 using DougongDesktop.Ui.Core;
 using TKCode.Arc;
@@ -79,9 +81,9 @@ public sealed class SettingsView : UserControl
     private static readonly (string Key, string Label, string Note)[] ModeOptions =
     [
         ("compact", "紧凑", "不显示过程细节与推理预览"),
-        ("standard", "标准", "显示过程细节与推理预览"),
-        ("detailed", "详细（默认）", "分组标题只在历史轮次可折叠"),
-        ("verbose", "啰嗦", "不折叠轮次，过程始终可见"),
+        ("standard", "标准（默认）", "显示过程细节与推理预览"),
+        ("detailed", "详细", "分组标题只在历史轮次可折叠"),
+        ("verbose", "完整", "不折叠轮次，过程始终可见"),
     ];
 
     private static readonly (string Key, string Label)[] TimingOptions =
@@ -113,6 +115,10 @@ public sealed class SettingsView : UserControl
         var mode = _detailPicker;
         var timing = _timingPicker;
         var replies = _repliesPicker;
+
+        AutomationProperties.SetName(mode, "工作详情模式");
+        AutomationProperties.SetName(timing, "轮次折叠时机");
+        AutomationProperties.SetName(replies, "折叠时保留的回复");
 
         // SegmentedControl 子项使用官方 SegmentedOption（不套 Button），
         // 滑动胶囊指示器与禁用项方向键跳过依赖它。
@@ -369,13 +375,13 @@ public sealed class SettingsView : UserControl
         if (key.StartsWith("sk-", StringComparison.Ordinal))
             notes.Add("sk- 前缀");
         else
-            notes.Add("**不以 sk- 开头**（多半不是 API key，可能是 OAuth token）");
+            notes.Add("提示：不以 sk- 开头（多半不是 API key，可能是 OAuth token）");
 
         if (key.Length > 0 && (char.IsWhiteSpace(key[0]) || char.IsWhiteSpace(key[^1])))
-            notes.Add("**首尾有空白字符**（复制时带进来的，会导致认证失败）");
+            notes.Add("提示：首尾有空白字符（复制时带进来的，会导致认证失败）");
 
         if (key.Contains('"') || key.Contains('\''))
-            notes.Add("**含引号**（环境变量里不该再包引号）");
+            notes.Add("提示：含引号（环境变量里不该再包引号）");
 
         return string.Join(" · ", notes);
     }
@@ -460,10 +466,10 @@ public sealed class SettingsView : UserControl
                         Items =
                         {
                             Row("模型来源",
-                                "引擎启动时从 DOUGONG_PROVIDER_MODEL 读入，是只读快照",
+                                "引擎启动时从环境变量 DOUGONG_PROVIDER_MODEL 读取，启动后固定",
                                 Body("启动时固定")),
-                            Row("契约支持",
-                                "HostProtocol 只有 model/list（查询），没有切换命令",
+                            Row("在线切换",
+                                "当前引擎协议仅支持查询模型目录，暂不支持运行中热切换模型",
                                 Body("仅查询")),
                         },
                     },
@@ -504,7 +510,7 @@ public sealed class SettingsView : UserControl
         if (plugins.Count == 0)
         {
             _pluginList.Children.Add(Body(
-                "还没有加载任何 UI 插件。用环境变量 DOUGONG_UI_PLUGINS 指定插件目录。"));
+                "还没有加载任何 UI 插件。可在侧栏「插件」页安装，或通过环境变量 DOUGONG_UI_PLUGINS 指定插件目录。"));
             return;
         }
 
@@ -513,12 +519,13 @@ public sealed class SettingsView : UserControl
                      .OrderBy(g => g.Key))
         {
             var title = group.Key == SlotOccupantOrigin.BuiltIn ? "内置" : "第三方";
-            _pluginList.Children.Add(new TextBlock
+            var groupHeader = new TextBlock
             {
                 Text = $"{title}（{group.Count()}）",
                 Margin = new Thickness(0, 8, 0, 4),
-                Opacity = 0.6,
-            });
+            };
+            DshTheme.Bind(groupHeader, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            _pluginList.Children.Add(groupHeader);
 
             foreach (var p in group)
             {
@@ -541,7 +548,7 @@ public sealed class SettingsView : UserControl
     private SettingsSection BuildPluginsSection() => new()
     {
         Header = "插件",
-        Description = "当前产品内加载的 UI 插件。加载失败的原因走运行时日志，不在这里显示。",
+        Description = "当前产品内加载的 UI 插件。可在侧栏「插件」页管理或从市场安装。",
         Content = new StackPanel
         {
             Spacing = 12,
@@ -550,9 +557,12 @@ public sealed class SettingsView : UserControl
                 new SettingsGroup
                 {
                     Header = "已加载",
-                    Items = { Row("插件数量", "含内置与第三方", _pluginSummary) },
+                    Items =
+                    {
+                        Row("插件数量", "含内置与第三方", _pluginSummary),
+                        _pluginList,
+                    },
                 },
-                _pluginList,
             },
         },
     };
@@ -597,6 +607,7 @@ public sealed class SettingsView : UserControl
     /// </remarks>
     private SettingsSection BuildPermissionsSection()
     {
+        AutomationProperties.SetName(_presetPicker, "权限预设");
         _presetPicker.SelectionChanged += (_, _) =>
         {
             if (_updatingPresets) return;
@@ -688,35 +699,84 @@ public sealed class SettingsView : UserControl
             ? _presetKeys[_presetPicker.SelectedIndex]
             : null;
 
-    /// <summary>外观：主题跟随与字体（有真实来源的两项）。</summary>
-    private static SettingsSection BuildAppearanceSection() => new()
+    private readonly TKCode.Arc.SegmentedControl _themePicker = new();
+    private bool _updatingTheme;
+
+    private static readonly (string Key, string Label)[] ThemeOptions =
+    [
+        ("system", "跟随系统"),
+        ("light", "浅色"),
+        ("dark", "深色"),
+    ];
+
+    /// <summary>用户切换外观模式（<c>"system"</c> / <c>"light"</c> / <c>"dark"</c>）。</summary>
+    public event Action<string>? ThemeAppearanceRequested;
+
+    /// <summary>回填当前主题外观选项，不触发保存事件。</summary>
+    public void SetThemeAppearance(string? mode)
     {
-        Header = "外观",
-        Description = "配色与排版来自 dsh 的 design token，不做本地覆盖。",
-        Content = new SettingsGroup
+        var normalized = mode?.Trim().ToLowerInvariant() switch
         {
-            Header = "主题",
-            Items =
+            "light" => "light",
+            "dark" => "dark",
+            _ => "system",
+        };
+        var idx = Array.FindIndex(ThemeOptions, o => o.Key == normalized);
+        _updatingTheme = true;
+        try
+        {
+            _themePicker.SelectedIndex = idx >= 0 ? idx : 0;
+        }
+        finally
+        {
+            _updatingTheme = false;
+        }
+    }
+
+    /// <summary>外观：支持浅色/深色/跟随系统实时切换与字体说明。</summary>
+    private SettingsSection BuildAppearanceSection()
+    {
+        AutomationProperties.SetName(_themePicker, "主题外观");
+        foreach (var (key, label) in ThemeOptions)
+            _themePicker.Items.Add(new TKCode.Arc.SegmentedOption { Value = key, Label = label });
+        _themePicker.SelectedIndex = 0;
+
+        _themePicker.SelectionChanged += (_, _) =>
+        {
+            if (_updatingTheme) return;
+            var i = _themePicker.SelectedIndex;
+            if (i < 0 || i >= ThemeOptions.Length) return;
+            ThemeAppearanceRequested?.Invoke(ThemeOptions[i].Key);
+        };
+
+        return new SettingsSection
+        {
+            Header = "外观",
+            Description = "切换浅色、深色或跟随系统外观，全界面即时生效。",
+            Content = new SettingsGroup
             {
-                Row("配色", "跟随系统深浅色", Body("跟随系统")),
-                Row("等宽字体", "内嵌 Geist Mono（跨平台一致）",
-                    Body(DshTheme.MonoFont.Name ?? "Geist Mono")),
+                Header = "主题",
+                Items =
+                {
+                    RowWithControl("外观模式", "即时切换浅色、深色或跟随系统", _themePicker),
+                    Row("等宽字体", "内嵌字体，跨平台字形一致", Body("Geist Mono")),
+                },
             },
-        },
-    };
+        };
+    }
 
     /// <summary>诊断：引擎状态、检查数。</summary>
     private SettingsSection BuildDiagnosticsSection() => new()
     {
         Header = "诊断",
-        Description = "运行时观测，出问题时先看这里。",
+        Description = "运行时状态与自检概览，排查连接或渲染问题时可先看这里。",
         Content = new SettingsGroup
         {
             Header = "运行状态",
             Items =
             {
-                Row("引擎", "AgentHost 的连接状态", _engineSummary),
-                Row("行为检查", "架构守卫的条数（每条都能反证变红）", _checkCount),
+                Row("引擎连接", "本地引擎进程的连接状态", _engineSummary),
+                Row("内置检查", "当前启用的架构与行为检查项数量", _checkCount),
             },
         },
     };
@@ -754,10 +814,15 @@ public sealed class SettingsView : UserControl
         };
     }
 
-    private static TextBlock Body(string text) => new()
+    private static TextBlock Body(string text)
     {
-        Text = text,
-        VerticalAlignment = VerticalAlignment.Center,
-        Opacity = 0.75,
-    };
+        var tb = new TextBlock
+        {
+            Text = text,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        DshTheme.Bind(tb, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        return tb;
+    }
 }

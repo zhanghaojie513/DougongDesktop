@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -13,17 +14,31 @@ namespace DougongDesktop.App.Shell;
 /// <summary>
 /// 后台任务列表与可展开流式输出面板（P8d D5）。
 /// </summary>
-/// <remarks>
-/// <b>挂在输入区上方的非虚拟化附着区</b>：无后台任务时 <c>IsVisible = false</c> 不占空间；
-/// 有任务时先以紧凑汇总条出现，可一键展开任务清单并逐条展开等宽流式输出（含增量游标轮询、
-/// 复制按钮与运行中「停止」操作）。
-/// </remarks>
 public sealed class BackgroundTasksBar : UserControl
 {
+    private sealed class JobRowHandle
+    {
+        public required Border Root { get; init; }
+        public required Border Badge { get; init; }
+        public required TextBlock BadgeText { get; init; }
+        public required TextBlock CommandText { get; init; }
+        public required TextBlock BytesText { get; init; }
+        public required ArcButton OutputToggle { get; init; }
+        public required ArcButton StopButton { get; init; }
+        public required TextBlock DiagnosticText { get; init; }
+        public required Border OutputPanel { get; init; }
+        public required TextBlock OutputMeta { get; init; }
+        public required CopyButton CopyButton { get; init; }
+        public required TextBlock OutputText { get; init; }
+        public BackgroundJobState LastState { get; set; }
+        public int? LastExitCode { get; set; }
+    }
+
     private readonly TextBlock _summaryText;
     private readonly ArcButton _toggleTrayButton;
     private readonly ArcButton _refreshButton;
-    private readonly StackPanel _rowsHost = new() { Spacing = 6 };
+    private readonly StackPanel _rowsHost = new() { Spacing = 0 };
+    private readonly Dictionary<string, JobRowHandle> _rowHandles = new(StringComparer.Ordinal);
     private readonly DispatcherTimer _pollTimer;
 
     private bool _trayExpanded;
@@ -51,6 +66,7 @@ public sealed class BackgroundTasksBar : UserControl
         {
             FontSize = 12,
             FontWeight = FontWeight.Medium,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
 
@@ -72,22 +88,22 @@ public sealed class BackgroundTasksBar : UserControl
         };
         _toggleTrayButton.Click += (_, _) => SetTrayExpanded(!_trayExpanded);
 
-        var leftHeader = new StackPanel
+        var termIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Terminal,
+            Size = 14,
             VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                new TKCode.Arc.Icons.Lucide.LucideIcon
-                {
-                    Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Terminal,
-                    Size = 14,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
-                _summaryText,
-            },
         };
+        var leftHeader = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(termIcon, 0);
+        Grid.SetColumn(_summaryText, 1);
+        leftHeader.Children.Add(termIcon);
+        leftHeader.Children.Add(_summaryText);
 
         var rightHeader = new StackPanel
         {
@@ -110,23 +126,30 @@ public sealed class BackgroundTasksBar : UserControl
         _rowsHost.IsVisible = false;
         _rowsHost.Margin = new Thickness(0, 6, 0, 0);
 
-        Content = new Border
+        var frame = new Border
         {
             Margin = new Thickness(12, 4),
             Padding = new Thickness(10, 6),
-            CornerRadius = new CornerRadius(8),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL3),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
             BorderThickness = new Thickness(1),
-            Background = DshTheme.Brush(DshTheme.Layer2),
             Child = new StackPanel
             {
                 Spacing = 0,
                 Children = { headerGrid, _rowsHost },
             },
         };
+        DshTheme.Bind(frame, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshTheme.Bind(frame, Border.BackgroundProperty, () => DshTheme.Layer2);
+        Content = frame;
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _pollTimer.Tick += (_, _) => PollExpandedRunningJobs();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        SyncPollingTimer();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -150,7 +173,7 @@ public sealed class BackgroundTasksBar : UserControl
         }
     }
 
-    /// <summary>应用单条任务的增量输出与最新状态。</summary>
+    /// <summary>应用单条任务的增量输出与最新状态（原地更新，不破坏滚动位置与焦点）。</summary>
     public void ApplyOutput(BackgroundJobInfo job, string outputDelta)
     {
         Store.ApplyOutput(job, outputDelta);
@@ -163,6 +186,8 @@ public sealed class BackgroundTasksBar : UserControl
         _pollTimer.Stop();
         Store.Clear();
         _trayExpanded = false;
+        _rowHandles.Clear();
+        _rowsHost.Children.Clear();
         Render();
     }
 
@@ -195,6 +220,7 @@ public sealed class BackgroundTasksBar : UserControl
 
         if (entries.Count == 0)
         {
+            _rowHandles.Clear();
             _rowsHost.Children.Clear();
             _rowsHost.IsVisible = false;
             _pollTimer.Stop();
@@ -202,98 +228,113 @@ public sealed class BackgroundTasksBar : UserControl
         }
 
         var running = Store.RunningCount;
-        _summaryText.Text = running > 0
+        var summary = running > 0
             ? $"后台任务 · {running} 个运行中 / 共 {entries.Count} 个"
             : $"后台任务 · 共 {entries.Count} 个";
+        _summaryText.Text = summary;
+        ToolTip.SetTip(_summaryText, summary);
 
         _toggleTrayButton.Content = _trayExpanded ? "收起" : "展开";
         _rowsHost.IsVisible = _trayExpanded;
-        _rowsHost.Children.Clear();
 
         if (_trayExpanded)
         {
-            foreach (var entry in entries)
-                _rowsHost.Children.Add(BuildJobCard(entry));
+            var activeIds = new HashSet<string>(entries.Select(e => e.Info.Id), StringComparer.Ordinal);
+            foreach (var stale in _rowHandles.Keys.Where(id => !activeIds.Contains(id)).ToArray())
+            {
+                if (_rowHandles.Remove(stale, out var handle))
+                    _rowsHost.Children.Remove(handle.Root);
+            }
+
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                if (!_rowHandles.TryGetValue(entry.Info.Id, out var handle))
+                {
+                    handle = CreateJobRow(entry);
+                    _rowHandles[entry.Info.Id] = handle;
+                }
+
+                UpdateJobRow(handle, entry, isFirst: i == 0);
+
+                var currentIdx = _rowsHost.Children.IndexOf(handle.Root);
+                if (currentIdx < 0)
+                    _rowsHost.Children.Insert(Math.Min(i, _rowsHost.Children.Count), handle.Root);
+                else if (currentIdx != i)
+                {
+                    _rowsHost.Children.RemoveAt(currentIdx);
+                    _rowsHost.Children.Insert(Math.Min(i, _rowsHost.Children.Count), handle.Root);
+                }
+            }
         }
 
         SyncPollingTimer();
     }
 
-    private Control BuildJobCard(BackgroundJobEntry entry)
+    private static Color ResolveStateColor(BackgroundJobState state, int? exitCode) => state switch
     {
-        var info = entry.Info;
-        var stateLabel = BackgroundJobStore.FormatState(info);
-        var stateColor = info.State switch
-        {
-            BackgroundJobState.Running => DshTheme.BrandPrimary,
-            BackgroundJobState.Finished when info.ExitCode is null or 0 => DshTheme.LabelPrimary,
-            _ => DshTheme.Warning,
-        };
+        BackgroundJobState.Running => DshTheme.Accent,
+        BackgroundJobState.Finished when exitCode is null or 0 => DshTheme.Success,
+        BackgroundJobState.Finished => DshTheme.Danger,
+        _ => DshTheme.WarningText,
+    };
 
+    private JobRowHandle CreateJobRow(BackgroundJobEntry entry)
+    {
+        var jobId = entry.Info.Id;
+        var badgeText = new TextBlock
+        {
+            FontSize = 11,
+            FontWeight = FontWeight.Medium,
+        };
         var badge = new Border
         {
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(6, 2),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(DshTheme.WithAlpha(stateColor, 24)),
-            Child = new TextBlock
-            {
-                Text = stateLabel,
-                FontSize = 11,
-                FontWeight = FontWeight.Medium,
-                Foreground = new SolidColorBrush(stateColor),
-            },
+            Child = badgeText,
         };
 
         var commandText = new TextBlock
         {
-            Text = info.Command,
             FontFamily = DshTheme.MonoFont,
             FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        ToolTip.SetTip(commandText, $"{info.Id}\n{info.Command}");
 
         var bytesText = new TextBlock
         {
-            Text = BackgroundJobStore.FormatBytes(info.TotalBytes),
             FontFamily = DshTheme.MonoFont,
             FontSize = 11,
-            Opacity = 0.65,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(bytesText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
-        var jobId = info.Id;
         var outputToggle = new ArcButton
         {
-            Content = entry.IsExpanded ? "收起输出" : "输出",
             Variant = ButtonVariant.Ghost,
             Size = ControlSize.Small,
             VerticalAlignment = VerticalAlignment.Center,
         };
         outputToggle.Click += (_, _) => ToggleJobOutput(jobId);
 
+        var stopButton = new ArcButton
+        {
+            Content = "停止",
+            Variant = ButtonVariant.Danger,
+            Size = ControlSize.Small,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        stopButton.Click += (_, _) => StopRequested?.Invoke(jobId);
+
         var rowActions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { outputToggle },
+            Children = { outputToggle, stopButton },
         };
-
-        if (info.State == BackgroundJobState.Running)
-        {
-            var stopButton = new ArcButton
-            {
-                Content = "停止",
-                Variant = ButtonVariant.Danger,
-                Size = ControlSize.Small,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            stopButton.Click += (_, _) => StopRequested?.Invoke(jobId);
-            rowActions.Children.Add(stopButton);
-        }
 
         var rowGrid = new Grid
         {
@@ -309,72 +350,44 @@ public sealed class BackgroundTasksBar : UserControl
         Grid.SetColumn(rowActions, 3);
         rowGrid.Children.Add(rowActions);
 
-        var body = new StackPanel { Spacing = 6 };
-        body.Children.Add(rowGrid);
-
-        if (!string.IsNullOrWhiteSpace(info.Diagnostic))
+        var diagnosticText = new TextBlock
         {
-            body.Children.Add(new TextBlock
-            {
-                Text = info.Diagnostic,
-                FontSize = 11,
-                Foreground = DshTheme.Brush(DshTheme.Warning),
-                TextWrapping = TextWrapping.Wrap,
-            });
-        }
-
-        if (entry.IsExpanded)
-            body.Children.Add(BuildOutputPanel(entry));
-
-        return new Border
-        {
-            Padding = new Thickness(8, 6),
-            CornerRadius = new CornerRadius(6),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
-            BorderThickness = new Thickness(1),
-            Background = DshTheme.Brush(DshTheme.PageBackground),
-            Child = body,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false,
         };
-    }
-
-    private static Control BuildOutputPanel(BackgroundJobEntry entry)
-    {
-        var output = entry.Output;
-        var hasText = output.Length > 0;
+        DshTheme.Bind(diagnosticText, TextBlock.ForegroundProperty, () => DshTheme.WarningText);
 
         var copyBtn = new CopyButton
         {
-            Value = output,
             IsIconOnly = true,
             Variant = CopyButtonVariant.Plain,
+            Label = "复制输出",
+            CopiedLabel = "复制成功",
+            FailedLabel = "复制失败",
             ResetAfter = TimeSpan.FromMilliseconds(ConversationMetrics.CopyFeedbackMs),
             VerticalAlignment = VerticalAlignment.Center,
-            IsEnabled = hasText,
         };
+        ToolTip.SetTip(copyBtn, "复制输出");
+        AutomationProperties.SetName(copyBtn, "复制任务输出");
 
-        var metaLabel = entry.Info.OmittedBytes > 0
-            ? $"流式输出（头部已省略 {BackgroundJobStore.FormatBytes(entry.Info.OmittedBytes)}）"
-            : "流式输出";
-
-        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var metaText = new TextBlock
+        var outputMeta = new TextBlock
         {
-            Text = metaLabel,
             FontSize = 11,
-            Opacity = 0.65,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetColumn(metaText, 0);
-        bar.Children.Add(metaText);
+        DshTheme.Bind(outputMeta, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(outputMeta, 0);
+        bar.Children.Add(outputMeta);
         Grid.SetColumn(copyBtn, 1);
         bar.Children.Add(copyBtn);
 
         var outputText = new TextBlock
         {
-            Text = hasText ? output : "（暂无输出，等待任务写入…）",
             FontFamily = DshTheme.MonoFont,
             FontSize = 11,
-            Opacity = hasText ? 0.9 : 0.55,
             TextWrapping = TextWrapping.Wrap,
         };
 
@@ -387,17 +400,100 @@ public sealed class BackgroundTasksBar : UserControl
             Content = outputText,
         };
 
-        return new Border
+        // 展平嵌套：不再套双层卡片边框，用底色凹槽承载流式输出
+        var outputPanel = new Border
         {
+            IsVisible = false,
             Padding = new Thickness(8, 6),
             CornerRadius = new CornerRadius(6),
-            Background = DshTheme.Brush(DshTheme.Layer2),
             Child = new StackPanel
             {
                 Spacing = 4,
                 Children = { bar, scroll },
             },
         };
+        DshTheme.Bind(outputPanel, Border.BackgroundProperty, () => DshTheme.PageBackground);
+
+        var body = new StackPanel
+        {
+            Spacing = 6,
+            Children = { rowGrid, diagnosticText, outputPanel },
+        };
+
+        var root = new Border
+        {
+            Padding = new Thickness(4, 6),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = body,
+        };
+        DshTheme.Bind(root, Border.BorderBrushProperty, () => DshTheme.BorderL1);
+
+        var handle = new JobRowHandle
+        {
+            Root = root,
+            Badge = badge,
+            BadgeText = badgeText,
+            CommandText = commandText,
+            BytesText = bytesText,
+            OutputToggle = outputToggle,
+            StopButton = stopButton,
+            DiagnosticText = diagnosticText,
+            OutputPanel = outputPanel,
+            OutputMeta = outputMeta,
+            CopyButton = copyBtn,
+            OutputText = outputText,
+            LastState = entry.Info.State,
+            LastExitCode = entry.Info.ExitCode,
+        };
+
+        DshTheme.Bind(badge, () =>
+        {
+            var c = ResolveStateColor(handle.LastState, handle.LastExitCode);
+            badge.Background = DshTheme.Brush(DshTheme.WithAlpha(c, 24));
+            badgeText.Foreground = DshTheme.Brush(c);
+        });
+
+        return handle;
+    }
+
+    private static void UpdateJobRow(JobRowHandle handle, BackgroundJobEntry entry, bool isFirst)
+    {
+        var info = entry.Info;
+        handle.Root.BorderThickness = isFirst ? new Thickness(0) : new Thickness(0, 1, 0, 0);
+
+        handle.LastState = info.State;
+        handle.LastExitCode = info.ExitCode;
+        var stateColor = ResolveStateColor(info.State, info.ExitCode);
+        handle.BadgeText.Text = BackgroundJobStore.FormatState(info);
+        handle.Badge.Background = DshTheme.Brush(DshTheme.WithAlpha(stateColor, 24));
+        handle.BadgeText.Foreground = DshTheme.Brush(stateColor);
+
+        handle.CommandText.Text = info.Command;
+        ToolTip.SetTip(handle.CommandText, $"{info.Id}\n{info.Command}");
+
+        handle.BytesText.Text = BackgroundJobStore.FormatBytes(info.TotalBytes);
+        handle.OutputToggle.Content = entry.IsExpanded ? "收起输出" : "输出";
+        handle.StopButton.IsVisible = info.State == BackgroundJobState.Running;
+
+        var hasDiag = !string.IsNullOrWhiteSpace(info.Diagnostic);
+        handle.DiagnosticText.IsVisible = hasDiag;
+        handle.DiagnosticText.Text = hasDiag ? info.Diagnostic : string.Empty;
+
+        handle.OutputPanel.IsVisible = entry.IsExpanded;
+        if (entry.IsExpanded)
+        {
+            var output = entry.Output;
+            var hasText = output.Length > 0;
+            handle.OutputMeta.Text = info.OmittedBytes > 0
+                ? $"流式输出（头部已省略 {BackgroundJobStore.FormatBytes(info.OmittedBytes)}）"
+                : "流式输出";
+            handle.CopyButton.Value = output;
+            handle.CopyButton.IsEnabled = hasText;
+            var display = hasText ? output : "（暂无输出，等待任务写入…）";
+            if (!string.Equals(handle.OutputText.Text, display, StringComparison.Ordinal))
+                handle.OutputText.Text = display;
+            handle.OutputText.Foreground = DshTheme.Brush(hasText ? DshTheme.LabelPrimary : DshTheme.LabelSecondary);
+        }
     }
 
     private void SyncPollingTimer()

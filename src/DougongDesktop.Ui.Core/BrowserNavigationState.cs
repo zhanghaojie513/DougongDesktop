@@ -221,6 +221,14 @@ public sealed class BrowserNavigationState
         return decision;
     }
 
+    /// <summary>标记当前页面正在重新加载（保留前进/后退能力状态，不闪烁）。</summary>
+    public void MarkReloading()
+    {
+        if (CurrentUri is null) return;
+        LastError = null;
+        IsLoading = true;
+    }
+
     /// <summary>后退一步并返回目标地址；无法后退返回 null。</summary>
     public Uri? GoBack()
     {

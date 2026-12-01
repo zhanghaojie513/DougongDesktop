@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -33,6 +34,7 @@ public sealed class WorkspacePickerControl : UserControl
     private readonly ArcButton _button;
     private readonly TextBlock _label;
     private readonly MenuFlyout _menu = new();
+    private readonly Action _weakHandler;
 
     public WorkspacePickerControl(WorkspacePickerOwner owner, WorkspacePickerSurface surface)
     {
@@ -42,11 +44,38 @@ public sealed class WorkspacePickerControl : UserControl
         _label = new TextBlock
         {
             Text = owner.ActiveDisplayName,
-            FontSize = surface == WorkspacePickerSurface.EmptyHero ? 12 : 11,
+            FontSize = 12,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
-            MaxWidth = surface == WorkspacePickerSurface.EmptyHero ? 220 : 150,
+            MaxWidth = surface == WorkspacePickerSurface.EmptyHero ? 220 : double.PositiveInfinity,
         };
+
+        var folderIcon = new LucideIcon
+        {
+            Kind = LucideIconKind.FolderOpen,
+            Size = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var chevronIcon = new LucideIcon
+        {
+            Kind = LucideIconKind.ChevronDown,
+            Size = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(chevronIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var contentGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(folderIcon, 0);
+        Grid.SetColumn(_label, 1);
+        Grid.SetColumn(chevronIcon, 2);
+        contentGrid.Children.Add(folderIcon);
+        contentGrid.Children.Add(_label);
+        contentGrid.Children.Add(chevronIcon);
 
         _button = new ArcButton
         {
@@ -54,45 +83,43 @@ public sealed class WorkspacePickerControl : UserControl
                 ? ButtonVariant.Secondary
                 : ButtonVariant.Ghost,
             Size = ControlSize.Small,
-            CornerRadius = new CornerRadius(surface == WorkspacePickerSurface.EmptyHero ? 999 : 6),
+            HorizontalAlignment = surface == WorkspacePickerSurface.EmptyHero
+                ? HorizontalAlignment.Center
+                : HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            CornerRadius = new CornerRadius(surface == WorkspacePickerSurface.EmptyHero ? 999 : Columns.RadiusSm),
             Padding = surface == WorkspacePickerSurface.EmptyHero
                 ? new Thickness(12, 4)
                 : new Thickness(6, 3),
-            Content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 5,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
-                {
-                    new LucideIcon
-                    {
-                        Kind = LucideIconKind.FolderOpen,
-                        Size = 13,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    },
-                    _label,
-                    new LucideIcon
-                    {
-                        Kind = LucideIconKind.ChevronDown,
-                        Size = 12,
-                        Opacity = 0.65,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    },
-                },
-            },
+            Content = contentGrid,
         };
 
         _button.Click += (_, _) => Activate();
 
         Content = _button;
 
-        _owner.StateChanged += RefreshFromOwner;
-        DetachedFromVisualTree += (_, _) => _owner.StateChanged -= RefreshFromOwner;
+        // 使用弱引用回调：既支持无头测试在不挂视觉树时同步刷新 LabelText，又不让孤立控件常驻内存
+        var weakSelf = new WeakReference<WorkspacePickerControl>(this);
+        Action? handler = null;
+        handler = () =>
+        {
+            if (weakSelf.TryGetTarget(out var self))
+                self.RefreshFromOwner();
+            else if (handler is not null)
+                owner.StateChanged -= handler;
+        };
+        _weakHandler = handler;
+
+        _owner.StateChanged += _weakHandler;
+        DetachedFromVisualTree += (_, _) =>
+        {
+            _menu.Hide();
+            _owner.StateChanged -= _weakHandler;
+        };
         AttachedToVisualTree += (_, _) =>
         {
-            _owner.StateChanged -= RefreshFromOwner;
-            _owner.StateChanged += RefreshFromOwner;
+            _owner.StateChanged -= _weakHandler;
+            _owner.StateChanged += _weakHandler;
             RefreshFromOwner();
         };
 
@@ -128,9 +155,11 @@ public sealed class WorkspacePickerControl : UserControl
     private void RefreshFromOwner()
     {
         _label.Text = _owner.ActiveDisplayName;
-        ToolTip.SetTip(_button, string.IsNullOrWhiteSpace(_owner.ActiveWorkspace)
+        var tip = string.IsNullOrWhiteSpace(_owner.ActiveWorkspace)
             ? "选择工作区目录"
-            : _owner.ActiveWorkspace);
+            : _owner.ActiveWorkspace;
+        ToolTip.SetTip(_button, tip);
+        AutomationProperties.SetName(_button, $"选择工作区：{_owner.ActiveDisplayName}");
     }
 
     private void RebuildMenu()
@@ -140,10 +169,11 @@ public sealed class WorkspacePickerControl : UserControl
         foreach (var entry in _owner.Entries)
         {
             var suffix = entry.SessionCount > 0 ? $"（{entry.SessionCount}）" : string.Empty;
-            var prefix = entry.IsCurrent ? "✓ " : "   ";
             var item = new MenuItem
             {
-                Header = $"{prefix}{entry.DisplayName}{suffix}",
+                Header = $"{entry.DisplayName}{suffix}",
+                ToggleType = MenuItemToggleType.Radio,
+                IsChecked = entry.IsCurrent,
             };
             ToolTip.SetTip(item, entry.Path);
 
@@ -155,7 +185,11 @@ public sealed class WorkspacePickerControl : UserControl
         if (_owner.Entries.Count > 0)
             _menu.Items.Add(new Separator());
 
-        var browse = new MenuItem { Header = "打开其他目录…" };
+        var browse = new MenuItem
+        {
+            Header = "打开其他目录…",
+            Icon = new LucideIcon { Kind = LucideIconKind.FolderPlus, Size = 14 },
+        };
         browse.Click += (_, _) => _owner.RequestDirectoryFlow(_surface);
         _menu.Items.Add(browse);
     }

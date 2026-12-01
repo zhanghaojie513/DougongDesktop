@@ -41,6 +41,7 @@ public sealed class TerminalPanel : UserControl, IDisposable
     private readonly Func<PtyStartOptions, IPtySession> _ptyFactory;
     private readonly TerminalView _view;
     private readonly TextBlock _status;
+    private readonly Alert _errorAlert;
     private readonly ArcButton _clearButton;
     private readonly ArcButton _restartButton;
     private readonly object _pendingLock = new();
@@ -68,9 +69,18 @@ public sealed class TerminalPanel : UserControl, IDisposable
             Text = "终端就绪 · 点击「重启」启动 shell",
             FontSize = 11,
             FontFamily = DshTheme.MonoFont,
-            Foreground = DshTheme.Brush(DshTheme.LabelSecondary),
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(_status, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        ToolTip.SetTip(_status, _status.Text);
+
+        _errorAlert = new Alert
+        {
+            IsOpen = false,
+            IsDismissible = true,
+            Tone = AlertTone.Danger,
+            Margin = new Thickness(8, 6, 8, 0),
         };
 
         _clearButton = new ArcButton
@@ -79,6 +89,7 @@ public sealed class TerminalPanel : UserControl, IDisposable
             Variant = ButtonVariant.Ghost,
             Size = ControlSize.Small,
         };
+        ToolTip.SetTip(_clearButton, OperatingSystem.IsMacOS() ? "清空终端屏幕（⌘K）" : "清空终端屏幕（Ctrl+Shift+L）");
         _clearButton.Click += (_, _) => ClearScreen();
 
         _restartButton = new ArcButton
@@ -87,13 +98,13 @@ public sealed class TerminalPanel : UserControl, IDisposable
             Variant = ButtonVariant.Ghost,
             Size = ControlSize.Small,
         };
+        ToolTip.SetTip(_restartButton, "终止当前进程并重新启动 shell");
         _restartButton.Click += (_, _) => RestartShell();
 
         var toolbar = new Border
         {
             Padding = new Thickness(10, 4),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
             Child = new Grid
             {
                 ColumnDefinitions = new ColumnDefinitions("*,Auto"),
@@ -112,6 +123,7 @@ public sealed class TerminalPanel : UserControl, IDisposable
                 },
             },
         };
+        DshTheme.Bind(toolbar, Border.BorderBrushProperty, () => DshTheme.BorderL1);
 
         _view = new TerminalView
         {
@@ -132,11 +144,12 @@ public sealed class TerminalPanel : UserControl, IDisposable
 
         Content = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,*"),
             Children =
             {
                 toolbar,
-                PlaceRow(_view, 1),
+                PlaceRow(_errorAlert, 1),
+                PlaceRow(_view, 2),
             },
         };
     }
@@ -216,13 +229,19 @@ public sealed class TerminalPanel : UserControl, IDisposable
             pty.Exited += OnPtyExited;
 
             _lastTitle = null;
+            _errorAlert.IsOpen = false;
             UpdateStatusText();
             Refresh();
             return true;
         }
         catch (Exception ex)
         {
-            _status.Text = $"终端启动失败：{ex.Message}";
+            var msg = $"终端启动失败：{ex.Message}";
+            _status.Text = msg;
+            ToolTip.SetTip(_status, msg);
+            _errorAlert.Title = "终端启动失败";
+            _errorAlert.Content = ex.Message;
+            _errorAlert.IsOpen = true;
             Console.Error.WriteLine($"[terminal] PTY 启动失败：{ex}");
             return false;
         }
@@ -374,7 +393,12 @@ public sealed class TerminalPanel : UserControl, IDisposable
         catch (Exception ex)
         {
             _nativeLoadFailed = true;
-            _status.Text = $"原生终端库加载失败：{ex.Message}";
+            var msg = $"原生终端库加载失败：{ex.Message}";
+            _status.Text = msg;
+            ToolTip.SetTip(_status, msg);
+            _errorAlert.Title = "原生终端库加载失败";
+            _errorAlert.Content = ex.Message;
+            _errorAlert.IsOpen = true;
             Console.Error.WriteLine($"[terminal] 原生库加载失败：{ex}");
             return false;
         }
@@ -494,8 +518,11 @@ public sealed class TerminalPanel : UserControl, IDisposable
             return;
         }
 
-        // 清屏：macOS Cmd+K
-        if (isMac && mods == KeyModifiers.Meta && key == TerminalKey.K)
+        // 清屏：macOS Cmd+K / Win&Linux Ctrl+Shift+L
+        var isClear = isMac
+            ? mods == KeyModifiers.Meta && key == TerminalKey.K
+            : mods == (KeyModifiers.Control | KeyModifiers.Shift) && key == TerminalKey.L;
+        if (isClear)
         {
             ClearScreen();
             e.Handled = true;

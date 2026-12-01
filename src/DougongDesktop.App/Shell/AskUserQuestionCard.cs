@@ -1,5 +1,7 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -33,7 +35,10 @@ public sealed class AskUserQuestionCard : UserControl
     private readonly TextBlock _timerText;
     private readonly TextBlock _progressText;
     private readonly TKCode.Arc.SegmentedControl _questionTabs = new();
+    private readonly ScrollArea _tabsScroller;
     private readonly StackPanel _questionBody = new() { Spacing = 8 };
+    private readonly Dictionary<string, (ArcButton Button, TextBlock Label)> _activeOptionButtons = new(StringComparer.Ordinal);
+    private string? _renderedQuestionId;
     private readonly StackPanel _footerBar;
     private readonly ArcButton _submitButton;
     private readonly ArcButton _cancelButton;
@@ -91,24 +96,34 @@ public sealed class AskUserQuestionCard : UserControl
         _timerText = new TextBlock
         {
             FontSize = 11,
-            Opacity = 0.65,
             VerticalAlignment = VerticalAlignment.Center,
             FontFamily = DshTheme.MonoFont,
         };
+        DshTheme.Bind(_timerText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         _progressText = new TextBlock
         {
             FontSize = 11,
-            Opacity = 0.7,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(_progressText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         _resolvedSummary = new TextBlock
         {
             FontSize = 12,
             IsVisible = false,
             TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.85,
+        };
+        DshTheme.Bind(_resolvedSummary, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        AutomationProperties.SetName(_questionTabs, "问题切换");
+        _tabsScroller = new ScrollArea
+        {
+            Orientation = ScrollAreaOrientation.Horizontal,
+            OverlayScrollbarMode = ScrollAreaScrollbarMode.Auto,
+            FadeLength = 0,
+            Content = _questionTabs,
         };
 
         _cancelButton = new ArcButton
@@ -168,22 +183,33 @@ public sealed class AskUserQuestionCard : UserControl
             Children =
             {
                 BuildHeader(),
-                _questionTabs,
+                _tabsScroller,
                 _questionBody,
                 _footerBar,
                 _resolvedSummary,
             },
         };
 
-        Content = new Border
+        var cardBorder = new Border
         {
             Margin = new Thickness(12, 6),
             Padding = new Thickness(12, 10),
-            CornerRadius = new CornerRadius(8),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL3),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
             BorderThickness = new Thickness(1),
-            Background = DshTheme.Brush(DshTheme.Layer2),
             Child = stack,
+        };
+        DshTheme.Bind(cardBorder, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshTheme.Bind(cardBorder, Border.BackgroundProperty, () => DshTheme.Layer2);
+        Content = cardBorder;
+
+        KeyDown += (_, e) =>
+        {
+            if (IsResolved) return;
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                Cancel("用户跳过了提问");
+            }
         };
 
         RebuildTabs();
@@ -216,7 +242,7 @@ public sealed class AskUserQuestionCard : UserControl
         RenderActiveQuestion();
     }
 
-    /// <summary>编程勾选或切换预设选项（同步写入草稿并刷新按钮与提交态）。</summary>
+    /// <summary>编程勾选或切换预设选项（同步写入草稿并原地刷新按钮状态，不破坏键盘焦点）。</summary>
     public void ToggleOption(string questionId, string optionLabel)
     {
         if (IsResolved) return;
@@ -224,9 +250,16 @@ public sealed class AskUserQuestionCard : UserControl
             string.Equals(q.Id, questionId, StringComparison.Ordinal));
         if (prompt is null) return;
 
+        var hadAnswer = _draft.HasAnswer(questionId);
         _draft.ToggleOption(questionId, optionLabel, prompt.MultiSelect);
-        RebuildTabs();
-        RenderActiveQuestion();
+        if (_draft.HasAnswer(questionId) != hadAnswer)
+            RebuildTabs();
+
+        if (string.Equals(_renderedQuestionId, questionId, StringComparison.Ordinal))
+            SyncActiveOptionVisuals(prompt);
+        else
+            RenderActiveQuestion();
+
         UpdateProgressAndSubmit();
     }
 
@@ -234,8 +267,10 @@ public sealed class AskUserQuestionCard : UserControl
     public void SetCustomText(string questionId, string text)
     {
         if (IsResolved) return;
+        var hadAnswer = _draft.HasAnswer(questionId);
         _draft.SetCustomText(questionId, text);
-        RebuildTabs();
+        if (_draft.HasAnswer(questionId) != hadAnswer)
+            RebuildTabs();
         UpdateProgressAndSubmit();
     }
 
@@ -303,7 +338,9 @@ public sealed class AskUserQuestionCard : UserControl
 
     private void RebuildTabs()
     {
-        _questionTabs.IsVisible = !_resolved && _request.Questions.Count > 1;
+        var showTabs = !_resolved && _request.Questions.Count > 1;
+        _tabsScroller.IsVisible = showTabs;
+        _questionTabs.IsVisible = showTabs;
         if (_request.Questions.Count <= 1) return;
 
         _updatingTabs = true;
@@ -347,9 +384,12 @@ public sealed class AskUserQuestionCard : UserControl
     private void RenderActiveQuestion()
     {
         _questionBody.Children.Clear();
+        _activeOptionButtons.Clear();
+        _renderedQuestionId = null;
         if (_resolved || _request.Questions.Count == 0) return;
 
         var prompt = _request.Questions[_draft.ActiveIndex];
+        _renderedQuestionId = prompt.Id;
         var modeHint = prompt.MultiSelect ? "可多选" : "单选";
 
         _questionBody.Children.Add(new TextBlock
@@ -364,16 +404,22 @@ public sealed class AskUserQuestionCard : UserControl
             var optionsPanel = new StackPanel { Spacing = 6 };
             foreach (var opt in prompt.Options)
             {
-                var isSelected = _draft.IsSelected(prompt.Id, opt.Label);
                 var capturedLabel = opt.Label;
+                var textBlock = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                // 仅 _submitButton 使用 Primary，选项按钮统一用 Secondary + 强调边框区分选中态（遵守每屏一主按钮）
                 var btn = new ArcButton
                 {
-                    Content = isSelected ? $"✓ {opt.Label}" : opt.Label,
-                    Variant = isSelected ? ButtonVariant.Primary : ButtonVariant.Secondary,
+                    Content = textBlock,
+                    Variant = ButtonVariant.Secondary,
                     Size = ControlSize.Small,
                     HorizontalAlignment = HorizontalAlignment.Left,
                 };
                 btn.Click += (_, _) => ToggleOption(prompt.Id, capturedLabel);
+                _activeOptionButtons[capturedLabel] = (btn, textBlock);
 
                 if (string.IsNullOrWhiteSpace(opt.Description))
                 {
@@ -381,45 +427,62 @@ public sealed class AskUserQuestionCard : UserControl
                 }
                 else
                 {
+                    var desc = new TextBlock
+                    {
+                        Text = opt.Description,
+                        FontSize = 11,
+                        Margin = new Thickness(4, 0, 0, 0),
+                        TextWrapping = TextWrapping.Wrap,
+                    };
+                    DshTheme.Bind(desc, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
                     optionsPanel.Children.Add(new StackPanel
                     {
                         Spacing = 2,
-                        Children =
-                        {
-                            btn,
-                            new TextBlock
-                            {
-                                Text = opt.Description,
-                                FontSize = 11,
-                                Opacity = 0.65,
-                                Margin = new Thickness(4, 0, 0, 0),
-                                TextWrapping = TextWrapping.Wrap,
-                            },
-                        },
+                        Children = { btn, desc },
                     });
                 }
             }
 
+            SyncActiveOptionVisuals(prompt);
             _questionBody.Children.Add(optionsPanel);
         }
 
         if (prompt.AllowCustom)
         {
-            var customBox = new TextBox
+            var customBox = new Input
             {
                 Text = _draft.GetCustomText(prompt.Id),
+                Label = "补充说明",
+                IsLabelVisible = false,
                 PlaceholderText = "补充说明或自定义回答（自动保留草稿）…",
-                FontSize = 12,
-                AcceptsReturn = false,
+                Size = ControlSize.Small,
             };
+            AutomationProperties.SetName(customBox, $"{prompt.Header} 补充说明");
             customBox.TextChanged += (_, _) =>
             {
                 if (_resolved) return;
-                _draft.SetCustomText(prompt.Id, customBox.Text);
-                RebuildTabs();
-                UpdateProgressAndSubmit();
+                SetCustomText(prompt.Id, customBox.Text ?? string.Empty);
+            };
+            customBox.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Enter && _draft.IsComplete(_request.Questions))
+                {
+                    e.Handled = true;
+                    Submit();
+                }
             };
             _questionBody.Children.Add(customBox);
+        }
+    }
+
+    private void SyncActiveOptionVisuals(UserQuestionPrompt prompt)
+    {
+        foreach (var (optionLabel, (btn, textBlock)) in _activeOptionButtons)
+        {
+            var isSelected = _draft.IsSelected(prompt.Id, optionLabel);
+            textBlock.Text = isSelected ? $"✓ {optionLabel}" : optionLabel;
+            btn.BorderBrush = isSelected ? DshTheme.Brush(DshTheme.Accent) : null;
+            AutomationProperties.SetName(btn, isSelected ? $"{optionLabel}（已选中）" : optionLabel);
         }
     }
 
@@ -443,6 +506,7 @@ public sealed class AskUserQuestionCard : UserControl
         _timer.Stop();
         _draftStore.Remove(_request.RequestId);
 
+        _tabsScroller.IsVisible = false;
         _questionTabs.IsVisible = false;
         _questionBody.IsVisible = false;
         _footerBar.IsVisible = false;

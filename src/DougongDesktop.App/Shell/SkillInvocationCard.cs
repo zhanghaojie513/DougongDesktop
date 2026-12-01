@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -13,16 +14,14 @@ namespace DougongDesktop.App.Shell;
 /// <summary>
 /// 消息流内的 Skill 调用卡片（P8d D7）。
 /// </summary>
-/// <remarks>
-/// <b>不回退到通用 JSON ToolCall 卡片</b>：Skill 调用承载的是 `/skill-name` 规范加载与执行，
-/// 专用卡片把技能名、来源徽标、加载状态、耗时与可展开正文分清，用户一眼就能看出
-/// 模型实际加载了哪份 Skill。
-/// </remarks>
 public sealed class SkillInvocationCard : UserControl
 {
     private readonly Border? _detailPanel;
     private readonly ArcButton? _expandButton;
     private bool _expanded;
+
+    /// <summary>展开态变化回调（供 ConversationView 在列表刷新时保留展开状态）。</summary>
+    public event Action<bool>? ExpandedChanged;
 
     /// <summary>本卡片渲染的投影模型。</summary>
     public SkillInvocationView View { get; }
@@ -33,53 +32,64 @@ public sealed class SkillInvocationCard : UserControl
     /// <summary>展开/收起按钮（无详情内容时为 null）。</summary>
     public ArcButton? ExpandButton => _expandButton;
 
-    public SkillInvocationCard(SkillInvocationView view)
+    public SkillInvocationCard(SkillInvocationView view, bool initiallyExpanded = false)
     {
         View = view ?? throw new ArgumentNullException(nameof(view));
 
-        var statusColor = view.Status switch
+        Color ResolveStatusColor() => view.Status switch
         {
-            IpcToolCallStatus.Succeeded => DshTheme.BrandPrimary,
+            IpcToolCallStatus.Succeeded => DshTheme.Success,
             IpcToolCallStatus.Failed or IpcToolCallStatus.Rejected => DshTheme.Danger,
-            IpcToolCallStatus.Cancelled or IpcToolCallStatus.AwaitingApproval => DshTheme.Warning,
+            IpcToolCallStatus.Cancelled or IpcToolCallStatus.AwaitingApproval => DshTheme.WarningText,
+            IpcToolCallStatus.Running => DshTheme.Accent,
             _ => DshTheme.LabelSecondary,
         };
 
+        var skillLabel = new TextBlock
+        {
+            Text = $"/{view.SkillName}",
+            FontFamily = DshTheme.MonoFont,
+            FontSize = 11,
+            FontWeight = FontWeight.SemiBold,
+        };
         var skillBadge = new Border
         {
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(6, 2),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(DshTheme.WithAlpha(DshTheme.BrandPrimary, 24)),
-            Child = new TextBlock
-            {
-                Text = $"/{view.SkillName}",
-                FontFamily = DshTheme.MonoFont,
-                FontSize = 11,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = DshTheme.Brush(DshTheme.BrandPrimary),
-            },
+            Child = skillLabel,
         };
+        DshTheme.Bind(skillBadge, () =>
+        {
+            skillBadge.Background = DshTheme.Brush(DshTheme.WithAlpha(DshTheme.Accent, 24));
+            skillLabel.Foreground = DshTheme.Brush(DshTheme.Accent);
+        });
 
+        var statusText = new TextBlock
+        {
+            Text = view.StatusLabel,
+            FontSize = 11,
+            FontWeight = FontWeight.Medium,
+        };
         var statusBadge = new Border
         {
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(6, 2),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(DshTheme.WithAlpha(statusColor, 22)),
-            Child = new TextBlock
-            {
-                Text = view.StatusLabel,
-                FontSize = 11,
-                FontWeight = FontWeight.Medium,
-                Foreground = new SolidColorBrush(statusColor),
-            },
+            Child = statusText,
         };
+        DshTheme.Bind(statusBadge, () =>
+        {
+            var sc = ResolveStatusColor();
+            statusBadge.Background = DshTheme.Brush(DshTheme.WithAlpha(sc, 22));
+            statusText.Foreground = DshTheme.Brush(sc);
+        });
 
-        var leftHeader = new StackPanel
+        var leftHeader = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            ItemSpacing = 6,
+            LineSpacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
@@ -96,27 +106,29 @@ public sealed class SkillInvocationCard : UserControl
 
         if (!string.IsNullOrWhiteSpace(view.SourceLabel))
         {
-            leftHeader.Children.Add(new TextBlock
+            var srcLabel = new TextBlock
             {
                 Text = view.SourceLabel,
                 FontSize = 11,
-                Opacity = 0.65,
                 VerticalAlignment = VerticalAlignment.Center,
-            });
+            };
+            DshTheme.Bind(srcLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            leftHeader.Children.Add(srcLabel);
         }
 
         if (view.ExecutionElapsed is { } elapsed)
         {
-            leftHeader.Children.Add(new TextBlock
+            var elapsedLabel = new TextBlock
             {
                 Text = elapsed.TotalSeconds >= 1
                     ? $"{elapsed.TotalSeconds:0.0}s"
-                    : $"{elapsed.TotalMilliseconds:0}ms",
+                    : $"{Math.Max(1, (int)Math.Round(elapsed.TotalMilliseconds))}ms",
                 FontFamily = DshTheme.MonoFont,
                 FontSize = 11,
-                Opacity = 0.6,
                 VerticalAlignment = VerticalAlignment.Center,
-            });
+            };
+            DshTheme.Bind(elapsedLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            leftHeader.Children.Add(elapsedLabel);
         }
 
         var rightHeader = new StackPanel
@@ -133,9 +145,14 @@ public sealed class SkillInvocationCard : UserControl
                 Value = view.ResultDetail,
                 IsIconOnly = true,
                 Variant = CopyButtonVariant.Plain,
+                Label = "复制内容",
+                CopiedLabel = "复制成功",
+                FailedLabel = "复制失败",
                 ResetAfter = TimeSpan.FromMilliseconds(ConversationMetrics.CopyFeedbackMs),
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            ToolTip.SetTip(copy, "复制 Skill 内容");
+            AutomationProperties.SetName(copy, $"复制 /{view.SkillName} 内容");
             rightHeader.Children.Add(copy);
 
             _expandButton = new ArcButton
@@ -164,49 +181,49 @@ public sealed class SkillInvocationCard : UserControl
 
         if (!string.IsNullOrWhiteSpace(view.Description))
         {
-            body.Children.Add(new TextBlock
+            var desc = new TextBlock
             {
                 Text = view.Description,
                 FontSize = 12,
-                Opacity = 0.8,
                 TextWrapping = TextWrapping.Wrap,
-            });
+            };
+            DshTheme.Bind(desc, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            body.Children.Add(desc);
         }
 
         if (!string.IsNullOrWhiteSpace(view.Arguments))
         {
-            body.Children.Add(new TextBlock
+            var argsText = new TextBlock
             {
                 Text = $"参数：{view.Arguments}",
                 FontFamily = DshTheme.MonoFont,
                 FontSize = 11,
-                Opacity = 0.72,
                 TextWrapping = TextWrapping.Wrap,
-            });
+            };
+            DshTheme.Bind(argsText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            body.Children.Add(argsText);
         }
 
         if (!string.IsNullOrWhiteSpace(view.ResultSummary))
         {
-            body.Children.Add(new TextBlock
+            var summary = new TextBlock
             {
                 Text = view.ResultSummary,
                 FontSize = 11,
-                Opacity = 0.7,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-            });
+            };
+            DshTheme.Bind(summary, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            body.Children.Add(summary);
         }
 
         if (!string.IsNullOrWhiteSpace(view.ResultDetail))
         {
             _detailPanel = new Border
             {
-                IsVisible = false,
+                IsVisible = initiallyExpanded,
                 Margin = new Thickness(0, 4, 0, 0),
                 Padding = new Thickness(8, 6),
                 CornerRadius = new CornerRadius(6),
-                Background = DshTheme.Brush(DshTheme.PageBackground),
-                BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
-                BorderThickness = new Thickness(1),
                 Child = new ScrollArea
                 {
                     MaxHeight = 200,
@@ -222,10 +239,17 @@ public sealed class SkillInvocationCard : UserControl
                     },
                 },
             };
+            DshTheme.Bind(_detailPanel, Border.BackgroundProperty, () => DshTheme.PageBackground);
             body.Children.Add(_detailPanel);
+
+            if (initiallyExpanded)
+            {
+                _expanded = true;
+                if (_expandButton is not null) _expandButton.Content = "收起";
+            }
         }
 
-        Content = new Border
+        var frame = new Border
         {
             Margin = new Thickness(
                 ConversationMetrics.Gutter,
@@ -233,12 +257,13 @@ public sealed class SkillInvocationCard : UserControl
                 ConversationMetrics.Gutter,
                 ConversationMetrics.GapDefault),
             Padding = new Thickness(12, 8),
-            CornerRadius = new CornerRadius(8),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL3),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
             BorderThickness = new Thickness(1),
-            Background = DshTheme.Brush(DshTheme.Layer2),
             Child = body,
         };
+        DshTheme.Bind(frame, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshTheme.Bind(frame, Border.BackgroundProperty, () => DshTheme.Layer2);
+        Content = frame;
     }
 
     /// <summary>切换详情正文展开态。</summary>
@@ -248,5 +273,6 @@ public sealed class SkillInvocationCard : UserControl
         _expanded = !_expanded;
         _detailPanel.IsVisible = _expanded;
         _expandButton.Content = _expanded ? "收起" : "查看内容";
+        ExpandedChanged?.Invoke(_expanded);
     }
 }

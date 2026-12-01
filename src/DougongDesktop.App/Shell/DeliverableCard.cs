@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -12,18 +13,13 @@ namespace DougongDesktop.App.Shell;
 /// <summary>
 /// 交付物卡片（P8d D3）：展示回合产出的文件清单、增删行统计、可展开行级 diff 与直达文档预览入口。
 /// </summary>
-/// <remarks>
-/// <b>不依赖 internal 的 <c>AiDiffText</c></b>（经 DLL 元数据核实其为 <c>NotPublic</c>），
-/// 由宿主在回合前后采样中小型文本原文、经 <see cref="DeliverableProjection"/> 投影出逐行差异，
-/// 复用 Arc <see cref="ScrollArea"/>、<see cref="CopyButton"/> 与 <see cref="ArcButton"/> 渲染，
-/// 同时复用于中区会话附着交付卡与右栏「改动」tab。
-/// </remarks>
 public sealed class DeliverableCard : UserControl
 {
-    private readonly StackPanel _rowsHost = new() { Spacing = 6 };
+    private readonly StackPanel _rowsHost = new() { Spacing = 0 };
     private readonly TextBlock _headlineText;
     private readonly ArcButton? _dismissButton;
     private readonly HashSet<string> _expandedPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (ArcButton DiffButton, Control DiffHost)> _diffHandles = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>当前展示的交付物汇总模型。</summary>
     public DeliverableSummary Summary { get; private set; } = DeliverableProjection.Project(null);
@@ -43,25 +39,26 @@ public sealed class DeliverableCard : UserControl
         {
             FontSize = 12,
             FontWeight = FontWeight.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
 
-        var leftHeader = new StackPanel
+        var diffIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.FileDiff,
+            Size = 14,
             VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                new TKCode.Arc.Icons.Lucide.LucideIcon
-                {
-                    Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.FileDiff,
-                    Size = 14,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
-                _headlineText,
-            },
         };
+        var leftHeader = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(diffIcon, 0);
+        Grid.SetColumn(_headlineText, 1);
+        leftHeader.Children.Add(diffIcon);
+        leftHeader.Children.Add(_headlineText);
 
         var headerGrid = new Grid
         {
@@ -75,30 +72,32 @@ public sealed class DeliverableCard : UserControl
         {
             _dismissButton = new ArcButton
             {
-                Content = "收起",
+                Content = "关闭",
                 Variant = ButtonVariant.Ghost,
                 Size = ControlSize.Small,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            ToolTip.SetTip(_dismissButton, "关闭本次交付物卡片");
             _dismissButton.Click += (_, _) => DismissRequested?.Invoke();
             Grid.SetColumn(_dismissButton, 1);
             headerGrid.Children.Add(_dismissButton);
         }
 
-        Content = new Border
+        var frame = new Border
         {
             Margin = new Thickness(12, 4),
             Padding = new Thickness(10, 8),
-            CornerRadius = new CornerRadius(8),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL3),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
             BorderThickness = new Thickness(1),
-            Background = DshTheme.Brush(DshTheme.Layer2),
             Child = new StackPanel
             {
-                Spacing = 8,
+                Spacing = 6,
                 Children = { headerGrid, _rowsHost },
             },
         };
+        DshTheme.Bind(frame, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshTheme.Bind(frame, Border.BackgroundProperty, () => DshTheme.Layer2);
+        Content = frame;
     }
 
     /// <summary>刷新交付物文件清单；空列表时隐藏。</summary>
@@ -107,50 +106,67 @@ public sealed class DeliverableCard : UserControl
         Summary = DeliverableProjection.Project(files);
         IsVisible = Summary.TotalFiles > 0;
         _headlineText.Text = Summary.Headline;
+        ToolTip.SetTip(_headlineText, Summary.Headline);
         _expandedPaths.Clear();
         RenderRows();
     }
 
-    /// <summary>切换指定文件的行级差异展开状态。</summary>
+    /// <summary>切换指定文件的行级差异展开状态（原地切换可见性，保留焦点与其他 diff 滚动位置）。</summary>
     public bool ToggleDiff(string relativePath)
     {
         if (string.IsNullOrWhiteSpace(relativePath)) return false;
         var expanded = _expandedPaths.Add(relativePath);
         if (!expanded) _expandedPaths.Remove(relativePath);
-        RenderRows();
+
+        if (_diffHandles.TryGetValue(relativePath, out var handle))
+        {
+            handle.DiffHost.IsVisible = expanded;
+            handle.DiffButton.Content = expanded ? "收起差异" : "差异";
+        }
+        else
+        {
+            RenderRows();
+        }
+
         return expanded;
     }
 
     private void RenderRows()
     {
         _rowsHost.Children.Clear();
-        foreach (var file in Summary.Files)
-            _rowsHost.Children.Add(BuildFileRow(file));
+        _diffHandles.Clear();
+        for (var i = 0; i < Summary.Files.Count; i++)
+            _rowsHost.Children.Add(BuildFileRow(Summary.Files[i], isFirst: i == 0));
     }
 
-    private Control BuildFileRow(DeliverableFileView file)
+    private static Color ResolveKindColor(WorkspaceFileChangeKind kind) => kind switch
     {
-        var kindColor = file.Kind switch
-        {
-            WorkspaceFileChangeKind.Added => DshTheme.BrandPrimary,
-            WorkspaceFileChangeKind.Deleted => DshTheme.Danger,
-            _ => DshTheme.Warning,
-        };
+        WorkspaceFileChangeKind.Added => DshTheme.Success,
+        WorkspaceFileChangeKind.Deleted => DshTheme.Danger,
+        _ => DshTheme.WarningText,
+    };
 
+    private Control BuildFileRow(DeliverableFileView file, bool isFirst)
+    {
+        var kindText = new TextBlock
+        {
+            Text = file.KindLabel,
+            FontSize = 11,
+            FontWeight = FontWeight.Medium,
+        };
         var kindBadge = new Border
         {
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(6, 2),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(DshTheme.WithAlpha(kindColor, 24)),
-            Child = new TextBlock
-            {
-                Text = file.KindLabel,
-                FontSize = 11,
-                FontWeight = FontWeight.Medium,
-                Foreground = new SolidColorBrush(kindColor),
-            },
+            Child = kindText,
         };
+        DshTheme.Bind(kindBadge, () =>
+        {
+            var c = ResolveKindColor(file.Kind);
+            kindBadge.Background = DshTheme.Brush(DshTheme.WithAlpha(c, 24));
+            kindText.Foreground = DshTheme.Brush(c);
+        });
 
         var pathText = new TextBlock
         {
@@ -167,9 +183,9 @@ public sealed class DeliverableCard : UserControl
             Text = file.StatSummary,
             FontFamily = DshTheme.MonoFont,
             FontSize = 11,
-            Opacity = 0.72,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(statText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         var actions = new StackPanel
         {
@@ -179,10 +195,12 @@ public sealed class DeliverableCard : UserControl
         };
 
         var capturedPath = file.Path;
+        ArcButton? diffButton = null;
+        Control? diffViewer = null;
         if (file.HasInlineDiff)
         {
             var isExpanded = _expandedPaths.Contains(capturedPath);
-            var diffButton = new ArcButton
+            diffButton = new ArcButton
             {
                 Content = isExpanded ? "收起差异" : "差异",
                 Variant = ButtonVariant.Ghost,
@@ -225,27 +243,32 @@ public sealed class DeliverableCard : UserControl
 
         if (!string.IsNullOrWhiteSpace(file.Note))
         {
-            stack.Children.Add(new TextBlock
+            var noteText = new TextBlock
             {
                 Text = file.Note,
                 FontSize = 11,
-                Opacity = 0.68,
                 TextWrapping = TextWrapping.Wrap,
-            });
+            };
+            DshTheme.Bind(noteText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            stack.Children.Add(noteText);
         }
 
-        if (file.HasInlineDiff && _expandedPaths.Contains(capturedPath))
-            stack.Children.Add(BuildDiffViewer(file));
-
-        return new Border
+        if (file.HasInlineDiff && diffButton is not null)
         {
-            Padding = new Thickness(8, 6),
-            CornerRadius = new CornerRadius(6),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
-            BorderThickness = new Thickness(1),
-            Background = DshTheme.Brush(DshTheme.PageBackground),
+            diffViewer = BuildDiffViewer(file);
+            diffViewer.IsVisible = _expandedPaths.Contains(capturedPath);
+            _diffHandles[capturedPath] = (diffButton, diffViewer);
+            stack.Children.Add(diffViewer);
+        }
+
+        var row = new Border
+        {
+            Padding = new Thickness(4, 6),
+            BorderThickness = isFirst ? new Thickness(0) : new Thickness(0, 1, 0, 0),
             Child = stack,
         };
+        DshTheme.Bind(row, Border.BorderBrushProperty, () => DshTheme.BorderL1);
+        return row;
     }
 
     private static Control BuildDiffViewer(DeliverableFileView file)
@@ -255,18 +278,23 @@ public sealed class DeliverableCard : UserControl
             Value = file.RawUnifiedDiff ?? string.Empty,
             IsIconOnly = true,
             Variant = CopyButtonVariant.Plain,
+            Label = "复制差异",
+            CopiedLabel = "复制成功",
+            FailedLabel = "复制失败",
             ResetAfter = TimeSpan.FromMilliseconds(ConversationMetrics.CopyFeedbackMs),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        ToolTip.SetTip(copy, "复制差异");
+        AutomationProperties.SetName(copy, $"复制 {file.Path} 的差异");
 
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var label = new TextBlock
         {
             Text = $"行级差异（{file.StatSummary}）",
             FontSize = 11,
-            Opacity = 0.65,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(label, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
         Grid.SetColumn(label, 0);
         header.Children.Add(label);
         Grid.SetColumn(copy, 1);
@@ -275,17 +303,9 @@ public sealed class DeliverableCard : UserControl
         var linesStack = new StackPanel { Spacing = 1 };
         foreach (var line in file.DiffLines)
         {
-            IBrush bg = line.Kind switch
+            var lineKind = line.Kind;
+            var lineBorder = new Border
             {
-                DeliverableDiffLineKind.Added => new SolidColorBrush(Color.FromArgb(28, 46, 160, 67)),
-                DeliverableDiffLineKind.Removed => new SolidColorBrush(Color.FromArgb(28, 248, 81, 73)),
-                DeliverableDiffLineKind.HunkHeader => new SolidColorBrush(DshTheme.WithAlpha(DshTheme.BrandPrimary, 16)),
-                _ => Brushes.Transparent,
-            };
-
-            linesStack.Children.Add(new Border
-            {
-                Background = bg,
                 Padding = new Thickness(4, 1),
                 Child = new TextBlock
                 {
@@ -294,7 +314,19 @@ public sealed class DeliverableCard : UserControl
                     FontSize = 11,
                     TextWrapping = TextWrapping.Wrap,
                 },
-            });
+            };
+            if (lineKind != DeliverableDiffLineKind.Context)
+            {
+                DshTheme.Bind(lineBorder, Border.BackgroundProperty, () => lineKind switch
+                {
+                    DeliverableDiffLineKind.Added => DshTheme.DiffAddedBg,
+                    DeliverableDiffLineKind.Removed => DshTheme.DiffDeletedBg,
+                    DeliverableDiffLineKind.HunkHeader => DshTheme.WithAlpha(DshTheme.Accent, 18),
+                    _ => Colors.Transparent,
+                });
+            }
+
+            linesStack.Children.Add(lineBorder);
         }
 
         var scroll = new ScrollArea
@@ -306,16 +338,17 @@ public sealed class DeliverableCard : UserControl
             Content = linesStack,
         };
 
-        return new Border
+        var well = new Border
         {
             Padding = new Thickness(6),
             CornerRadius = new CornerRadius(6),
-            Background = DshTheme.Brush(DshTheme.Layer2),
             Child = new StackPanel
             {
                 Spacing = 4,
                 Children = { header, scroll },
             },
         };
+        DshTheme.Bind(well, Border.BackgroundProperty, () => DshTheme.PageBackground);
+        return well;
     }
 }

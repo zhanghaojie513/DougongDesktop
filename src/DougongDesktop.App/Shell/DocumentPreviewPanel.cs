@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -15,7 +16,7 @@ namespace DougongDesktop.App.Shell;
 /// 文档预览面板（P8e E7）：Markdown / 代码高亮 / 图片 / 纯文本预览，
 /// 对 PDF/Office/二进制文件如实提示格式与大小，不灌乱码。
 /// </summary>
-public sealed class DocumentPreviewPanel : UserControl
+public sealed class DocumentPreviewPanel : UserControl, IDisposable
 {
     private readonly TextBlock _pathLabel;
     private readonly TextBlock _metaLabel;
@@ -27,6 +28,7 @@ public sealed class DocumentPreviewPanel : UserControl
     private FileReadEvent? _current;
     private DocumentPreviewKind _currentKind = DocumentPreviewKind.PlainText;
     private bool _showMarkdownSource;
+    private Bitmap? _activeBitmap;
 
     /// <summary>用户点击「返回列表」关闭预览。</summary>
     public event Action? CloseRequested;
@@ -50,24 +52,26 @@ public sealed class DocumentPreviewPanel : UserControl
                 },
             },
         };
+        AutomationProperties.SetName(_backButton, "返回文件列表");
+        ToolTip.SetTip(_backButton, "返回文件列表（Esc）");
         _backButton.Click += (_, _) => CloseRequested?.Invoke();
 
         _pathLabel = new TextBlock
         {
             FontSize = 11,
             FontFamily = DshTheme.MonoFont,
-            Foreground = DshTheme.Brush(DshTheme.LabelPrimary),
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(_pathLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
 
         _metaLabel = new TextBlock
         {
-            FontSize = 10,
-            Foreground = DshTheme.Brush(DshTheme.LabelSecondary),
+            FontSize = 11,
+            FontFamily = DshTheme.MonoFont,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 0, 0, 0),
         };
+        DshTheme.Bind(_metaLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         _sourceToggleButton = new ArcButton
         {
@@ -77,10 +81,12 @@ public sealed class DocumentPreviewPanel : UserControl
             Padding = new Thickness(6, 2),
             IsVisible = false,
         };
+        ToolTip.SetTip(_sourceToggleButton, "切换 Markdown 源码与渲染预览");
         _sourceToggleButton.Click += (_, _) =>
         {
             _showMarkdownSource = !_showMarkdownSource;
             _sourceToggleButton.Content = _showMarkdownSource ? "预览" : "源码";
+            UpdateHeaderCopyVisibility();
             RenderCurrent();
         };
 
@@ -88,15 +94,31 @@ public sealed class DocumentPreviewPanel : UserControl
         {
             IsIconOnly = true,
             Variant = CopyButtonVariant.Plain,
+            Label = "复制全文",
+            CopiedLabel = "复制成功",
+            FailedLabel = "复制失败",
             ResetAfter = TimeSpan.FromMilliseconds(ConversationMetrics.CopyFeedbackMs),
             IsVisible = false,
+        };
+        ToolTip.SetTip(_copyButton, "复制全文");
+        AutomationProperties.SetName(_copyButton, "复制文件内容");
+
+        var titleGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                _pathLabel,
+                PlaceCol(_metaLabel, 1),
+            },
         };
 
         var header = new Border
         {
             Padding = new Thickness(8, 5),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
             Child = new Grid
             {
                 ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
@@ -104,14 +126,7 @@ public sealed class DocumentPreviewPanel : UserControl
                 Children =
                 {
                     _backButton,
-                    PlaceCol(
-                        new StackPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            VerticalAlignment = VerticalAlignment.Center,
-                            Children = { _pathLabel, _metaLabel },
-                        },
-                        1),
+                    PlaceCol(titleGrid, 1),
                     PlaceCol(
                         new StackPanel
                         {
@@ -124,6 +139,7 @@ public sealed class DocumentPreviewPanel : UserControl
                 },
             },
         };
+        DshTheme.Bind(header, Border.BorderBrushProperty, () => DshTheme.BorderL1);
 
         _bodyHost = new ContentControl();
 
@@ -153,16 +169,35 @@ public sealed class DocumentPreviewPanel : UserControl
     /// <summary>当前预览的文件相对路径。</summary>
     public string? CurrentPath => _current?.Path;
 
+    /// <summary>清空当前预览并释放持有的图片位图内存。</summary>
+    public void Clear()
+    {
+        _current = null;
+        _showMarkdownSource = false;
+        _bodyHost.Content = null;
+        DisposeActiveBitmap();
+    }
+
+    public void Dispose() => Clear();
+
+    private void DisposeActiveBitmap()
+    {
+        _activeBitmap?.Dispose();
+        _activeBitmap = null;
+    }
+
     /// <summary>显示加载中状态。</summary>
     public void ShowLoading(string path)
     {
         _current = null;
         _showMarkdownSource = false;
         _pathLabel.Text = path;
+        ToolTip.SetTip(_pathLabel, path);
         _metaLabel.Text = string.Empty;
         _sourceToggleButton.IsVisible = false;
         _copyButton.IsVisible = false;
         _bodyHost.Content = Hint($"正在读取 {path}…");
+        DisposeActiveBitmap();
     }
 
     /// <summary>渲染服务端返回的文档载荷。</summary>
@@ -185,23 +220,27 @@ public sealed class DocumentPreviewPanel : UserControl
             : string.Empty;
 
         _sourceToggleButton.IsVisible = _currentKind == DocumentPreviewKind.Markdown;
-
-        if (file.TextContent is { Length: > 0 } text)
-        {
-            _copyButton.Value = text;
-            _copyButton.IsVisible = true;
-        }
-        else
-        {
-            _copyButton.IsVisible = false;
-        }
+        _copyButton.Value = file.TextContent ?? string.Empty;
+        UpdateHeaderCopyVisibility();
 
         RenderCurrent();
+    }
+
+    private void UpdateHeaderCopyVisibility()
+    {
+        // CodeBlock 自带复制按钮；仅在 Markdown 渲染态显示头部复制按钮，避免两颗复制按钮并列
+        var usesCodeBlock = _currentKind is DocumentPreviewKind.Code or DocumentPreviewKind.PlainText
+            || (_currentKind == DocumentPreviewKind.Markdown && _showMarkdownSource);
+        _copyButton.IsVisible = !usesCodeBlock && _current?.TextContent is { Length: > 0 };
     }
 
     private void RenderCurrent()
     {
         if (_current is not { } file) return;
+
+        // 先卸掉旧内容再释放旧位图，防止 Skia 正在绘制已释放句柄
+        _bodyHost.Content = null;
+        DisposeActiveBitmap();
 
         var content = _currentKind switch
         {
@@ -215,21 +254,24 @@ public sealed class DocumentPreviewPanel : UserControl
 
         if (file.Truncated is { Length: > 0 } note)
         {
-            var stack = new StackPanel { Spacing = 8 };
-            stack.Children.Add(new Border
+            var noteText = new TextBlock
+            {
+                Text = note,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            DshTheme.Bind(noteText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            var noteBox = new Border
             {
                 Margin = new Thickness(10, 8, 10, 0),
                 Padding = new Thickness(10, 6),
                 CornerRadius = new CornerRadius(6),
-                Background = DshTheme.Brush(DshTheme.Layer2),
-                Child = new TextBlock
-                {
-                    Text = note,
-                    FontSize = 11,
-                    Foreground = DshTheme.Brush(DshTheme.LabelSecondary),
-                    TextWrapping = TextWrapping.Wrap,
-                },
-            });
+                Child = noteText,
+            };
+            DshTheme.Bind(noteBox, Border.BackgroundProperty, () => DshTheme.Layer2);
+
+            var stack = new StackPanel { Spacing = 8 };
+            stack.Children.Add(noteBox);
             stack.Children.Add(content);
             _bodyHost.Content = stack;
             return;
@@ -280,46 +322,47 @@ public sealed class DocumentPreviewPanel : UserControl
             },
         };
 
-    private static Control BuildImageView(FileReadEvent file)
+    private Control BuildImageView(FileReadEvent file)
     {
         try
         {
             var bytes = Convert.FromBase64String(file.Base64Content ?? string.Empty);
             using var ms = new MemoryStream(bytes);
             var bitmap = new Bitmap(ms);
+            _activeBitmap = bitmap;
             var dims = $"{bitmap.PixelSize.Width} × {bitmap.PixelSize.Height}";
             var size = DocumentPreviewClassifier.FormatFileSize(file.SizeBytes);
+
+            var imgBorder = new Border
+            {
+                Padding = new Thickness(6),
+                CornerRadius = new CornerRadius(Columns.RadiusSm),
+                BorderThickness = new Thickness(1),
+                Child = new Image
+                {
+                    Source = bitmap,
+                    Stretch = Stretch.Uniform,
+                    MaxHeight = 460,
+                },
+            };
+            DshTheme.Bind(imgBorder, Border.BackgroundProperty, () => DshTheme.Layer2);
+            DshTheme.Bind(imgBorder, Border.BorderBrushProperty, () => DshTheme.BorderL1);
+
+            var caption = new TextBlock
+            {
+                Text = $"{dims} · {size}",
+                FontSize = 11,
+                FontFamily = DshTheme.MonoFont,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            DshTheme.Bind(caption, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
             return new StackPanel
             {
                 Spacing = 8,
                 Margin = new Thickness(12),
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Children =
-                {
-                    new Border
-                    {
-                        Padding = new Thickness(6),
-                        CornerRadius = new CornerRadius(8),
-                        Background = DshTheme.Brush(DshTheme.Layer2),
-                        BorderThickness = new Thickness(1),
-                        BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
-                        Child = new Image
-                        {
-                            Source = bitmap,
-                            Stretch = Stretch.Uniform,
-                            MaxHeight = 460,
-                        },
-                    },
-                    new TextBlock
-                    {
-                        Text = $"{dims} · {size}",
-                        FontSize = 11,
-                        FontFamily = DshTheme.MonoFont,
-                        Foreground = DshTheme.Brush(DshTheme.LabelSecondary),
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                    },
-                },
+                Children = { imgBorder, caption },
             };
         }
         catch (Exception ex)
@@ -334,27 +377,46 @@ public sealed class DocumentPreviewPanel : UserControl
         var kindLabel = string.IsNullOrWhiteSpace(ext) ? "二进制文件" : $"{ext.TrimStart('.').ToUpperInvariant()} 文件";
         var size = DocumentPreviewClassifier.FormatFileSize(file.SizeBytes);
 
-        return new Border
+        var icon = new LucideIcon
+        {
+            Kind = LucideIconKind.FileText,
+            Size = 24,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        DshTheme.Bind(icon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var meta = new TextBlock
+        {
+            Text = $"{kindLabel} · {size}",
+            FontSize = 11,
+            FontFamily = DshTheme.MonoFont,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        DshTheme.Bind(meta, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var desc = new TextBlock
+        {
+            Text = "该格式暂不支持内嵌预览（不以乱码文本强行展示），请在外部应用中打开。",
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0),
+        };
+        DshTheme.Bind(desc, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var box = new Border
         {
             Margin = new Thickness(12),
             Padding = new Thickness(16, 18),
-            CornerRadius = new CornerRadius(8),
-            Background = DshTheme.Brush(DshTheme.Layer2),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
             BorderThickness = new Thickness(1),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL1),
             Child = new StackPanel
             {
                 Spacing = 6,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Children =
                 {
-                    new LucideIcon
-                    {
-                        Kind = LucideIconKind.FileText,
-                        Size = 24,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        Opacity = 0.65,
-                    },
+                    icon,
                     new TextBlock
                     {
                         Text = Path.GetFileName(file.Path),
@@ -363,40 +425,32 @@ public sealed class DocumentPreviewPanel : UserControl
                         HorizontalAlignment = HorizontalAlignment.Center,
                         TextWrapping = TextWrapping.Wrap,
                     },
-                    new TextBlock
-                    {
-                        Text = $"{kindLabel} · {size}",
-                        FontSize = 11,
-                        FontFamily = DshTheme.MonoFont,
-                        Foreground = DshTheme.Brush(DshTheme.LabelSecondary),
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                    },
-                    new TextBlock
-                    {
-                        Text = "该格式暂不支持内嵌预览（不以乱码文本强行展示），请在外部应用中打开。",
-                        FontSize = 11,
-                        Opacity = 0.6,
-                        TextWrapping = TextWrapping.Wrap,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        Margin = new Thickness(0, 4, 0, 0),
-                    },
+                    meta,
+                    desc,
                 },
             },
         };
+        DshTheme.Bind(box, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(box, Border.BorderBrushProperty, () => DshTheme.BorderL1);
+        return box;
     }
 
-    private static Control Hint(string text) => new Border
+    private static Control Hint(string text)
     {
-        Padding = new Thickness(14, 18),
-        Child = new TextBlock
+        var tb = new TextBlock
         {
             Text = text,
-            FontSize = 11,
-            Opacity = 0.6,
+            FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 18,
-        },
-    };
+        };
+        DshTheme.Bind(tb, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        return new Border
+        {
+            Padding = new Thickness(14, 18),
+            Child = tb,
+        };
+    }
 
     private static Control PlaceRow(Control c, int row)
     {

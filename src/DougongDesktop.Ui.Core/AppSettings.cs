@@ -107,6 +107,10 @@ public sealed class AppSettings
     [JsonPropertyName("pluginFeedUrl")]
     public string? PluginFeedUrl { get; init; }
 
+    /// <summary>主题外观（<c>"system"</c> / <c>"light"</c> / <c>"dark"</c>；null 时默认跟随系统）。</summary>
+    [JsonPropertyName("themeAppearance")]
+    public string? ThemeAppearance { get; init; }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -167,6 +171,13 @@ public sealed class AppSettings
             var activeWorkspace = WorkspaceCatalog.NormalizePath(loaded.ActiveWorkspace);
             var pluginDir = WorkspaceCatalog.NormalizePath(loaded.PluginDirectory);
             var feedUrl = string.IsNullOrWhiteSpace(loaded.PluginFeedUrl) ? null : loaded.PluginFeedUrl.Trim();
+            var themeAppearance = loaded.ThemeAppearance?.Trim().ToLowerInvariant() switch
+            {
+                "light" => "light",
+                "dark" => "dark",
+                "system" => "system",
+                _ => null,
+            };
 
             return new AppSettings
             {
@@ -181,6 +192,7 @@ public sealed class AppSettings
                 SessionListMode = loaded.SessionListMode,
                 PluginDirectory = pluginDir.Length > 0 ? pluginDir : null,
                 PluginFeedUrl = feedUrl,
+                ThemeAppearance = themeAppearance,
             };
         }
         catch

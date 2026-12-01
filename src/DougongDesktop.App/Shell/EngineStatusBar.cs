@@ -1,8 +1,9 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Controls.Shapes;
 using DougongDesktop.App.Services;
 using DougongDesktop.Ipc;
 
@@ -23,8 +24,11 @@ namespace DougongDesktop.App.Shell;
 /// </remarks>
 public sealed class EngineStatusBar : UserControl
 {
+    private enum Tone { Success, Warning, Danger, Neutral }
+
     private readonly Ellipse _dot;
     private readonly TextBlock _text;
+    private Tone _tone = Tone.Neutral;
 
     public EngineStatusBar()
     {
@@ -39,34 +43,50 @@ public sealed class EngineStatusBar : UserControl
         _text = new TextBlock
         {
             FontSize = 11,
-            Opacity = 0.7,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
             Text = "未连接",
         };
+        DshTheme.Bind(_text, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        DshTheme.Bind(_dot, Shape.FillProperty, () => ResolveColor(_tone));
 
-        Content = new StackPanel
+        var row = new Grid
         {
-            Orientation = Orientation.Horizontal,
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _dot, _text },
         };
+        Grid.SetColumn(_dot, 0);
+        Grid.SetColumn(_text, 1);
+        row.Children.Add(_dot);
+        row.Children.Add(_text);
 
+        Content = row;
         SetConnection(EngineConnectionState.Disconnected, null);
     }
+
+    /// <summary>收起态下隐藏文字只保留状态色点与悬停提示，避免在 56/64px 轨道内硬裁切。</summary>
+    public void SetCompact(bool compact) => _text.IsVisible = !compact;
 
     /// <summary>连接状态变化（还没收到引擎自报状态时用这个）。</summary>
     public void SetConnection(EngineConnectionState state, string? detail)
     {
-        var (text, color) = state switch
+        if (state is EngineConnectionState.Disconnected
+            or EngineConnectionState.Starting
+            or EngineConnectionState.Connecting)
         {
-            EngineConnectionState.Connected => ("已连接", Green),
-            EngineConnectionState.Connecting => ("连接中…", Grey),
-            EngineConnectionState.Starting => ("启动引擎…", Grey),
-            EngineConnectionState.Failed => (detail ?? "连接失败", Red),
-            _ => (detail ?? "未连接", Grey),
+            _modelName = null;
+        }
+
+        var (text, tone) = state switch
+        {
+            EngineConnectionState.Connected => ("已连接", Tone.Success),
+            EngineConnectionState.Connecting => ("连接中…", Tone.Neutral),
+            EngineConnectionState.Starting => ("启动引擎…", Tone.Neutral),
+            EngineConnectionState.Failed => (string.IsNullOrWhiteSpace(detail) ? "连接失败" : detail, Tone.Danger),
+            _ => (string.IsNullOrWhiteSpace(detail) ? "未连接" : detail, Tone.Neutral),
         };
 
-        Apply(text, color);
+        Apply(text, tone);
     }
 
     /// <summary>
@@ -80,35 +100,40 @@ public sealed class EngineStatusBar : UserControl
     {
         if (modelName is { Length: > 0 }) _modelName = modelName;
 
-        var (word, color) = state switch
+        var (word, tone) = state switch
         {
-            EngineState.Ready => ("就绪", Green),
-            EngineState.Busy => ("工作中", Amber),
-            EngineState.Failed => ("失败", Red),
-            _ => ("启动中", Grey),
+            EngineState.Ready => ("就绪", Tone.Success),
+            EngineState.Busy => ("工作中", Tone.Warning),
+            EngineState.Failed => ("失败", Tone.Danger),
+            _ => ("启动中", Tone.Neutral),
         };
 
         // 失败时优先显示具体原因，否则用户只知道"坏了"不知道为什么
-        var text = state == EngineState.Failed && detail is { Length: > 0 }
+        var text = state == EngineState.Failed && !string.IsNullOrWhiteSpace(detail)
             ? $"{word}：{detail}"
             : word;
 
-        Apply(text, color);
+        Apply(text, tone);
     }
 
     /// <summary>最近一次已知的模型名。</summary>
     private string? _modelName;
 
-    private void Apply(string text, Color color)
+    private void Apply(string text, Tone tone)
     {
-        _dot.Fill = new SolidColorBrush(color);
-        _text.Text = _modelName is { Length: > 0 } ? $"{text} · {_modelName}" : text;
+        _tone = tone;
+        _dot.Fill = DshTheme.Brush(ResolveColor(tone));
+        var full = _modelName is { Length: > 0 } ? $"{text} · {_modelName}" : text;
+        _text.Text = full;
+        ToolTip.SetTip(this, full);
+        AutomationProperties.SetName(this, $"引擎状态：{full}");
     }
 
-    // 用固定的语义色而不是主题令牌：这三个颜色要跨深浅色都能一眼分辨，
-    // 跟随主题会让"失败红"在某个主题下变成灰。
-    private static readonly Color Green = Color.Parse("#3FB950");
-    private static readonly Color Amber = Color.Parse("#D29922");
-    private static readonly Color Red = Color.Parse("#F85149");
-    private static readonly Color Grey = Color.Parse("#8B949E");
+    private static Color ResolveColor(Tone tone) => tone switch
+    {
+        Tone.Success => DshTheme.Success,
+        Tone.Warning => DshTheme.WarningText,
+        Tone.Danger => DshTheme.Danger,
+        _ => DshTheme.LabelTertiary,
+    };
 }

@@ -164,18 +164,19 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         // 交通灯的让位改由侧栏顶部内边距承担，见 AppShell 的 SidebarTopInset。
         if (OperatingSystem.IsMacOS())
         {
+            // 仅隐藏标题栏绘制，保留窗口无障碍标题与系统窗口菜单名称
             IsTitleBarVisible = false;
-            Title = string.Empty;
         }
 
-        // 窗口图标用真实品牌资源（品牌规格：纯黑白，无渐变）
-        Icon = new Avalonia.Controls.WindowIcon(
-            Avalonia.Platform.AssetLoader.Open(new Uri("avares://DougongDesktop.App/Assets/dougong.ico")));
+        // 窗口图标用真实品牌资源（品牌规格：纯黑白，无渐变），用完释放流
+        using (var iconStream = Avalonia.Platform.AssetLoader.Open(
+            new Uri("avares://DougongDesktop.App/Assets/dougong.ico")))
+        {
+            Icon = new Avalonia.Controls.WindowIcon(iconStream);
+        }
 
-        // 页面底色用 dsh 的 bg-base，不用 Arc 默认。
-        // 这是"看起来像不像 dsh"最直接的一块：Arc 的默认底色与 dsh 差一档明度，
-        // 而侧边栏/主区都是从它上面叠出来的。
-        Background = DshTheme.Brush(DshTheme.PageBackground);
+        // 页面底色响应式绑定 dsh bg-base，切浅/深主题自动重绘
+        DshTheme.Bind(this, BackgroundProperty, () => DshTheme.PageBackground);
 
         // 毛玻璃：dsh 的 macOS 侧边栏是半透明叠加窗口 vibrancy。
         // Avalonia 12 有 AcrylicBlur（Windows）/Blur/Mica，先按能力降级声明；
@@ -207,6 +208,18 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         var shell = new AppShell(_slots, _vm);
         Content = shell;
         Shell = shell;
+
+        // 启动时立刻恢复持久化主题外观与工作详情策略（不等用户打开设置页才生效）
+        if (!string.IsNullOrWhiteSpace(shell.Settings.ThemeAppearance))
+            DshTheme.ApplyAppearance(shell.Settings.ThemeAppearance);
+
+        _conversation.SetPresentation(ChatPresentation.Resolve(
+            ChatPresentation.ParseMode(shell.Settings.TranscriptView),
+            ChatPresentation.ParseTiming(shell.Settings.CollapseTiming),
+            ChatPresentation.ParseReplies(shell.Settings.FoldedReplies)));
+
+        // 全局快捷键：与命令面板标示的 ⌘/Ctrl+N、⌘/Ctrl+,、⌘/Ctrl+B 对齐，并支持 Esc 退出预览/子页面
+        KeyDown += OnWindowKeyDown;
 
         // P8d D1：工作区偏好从 AppSettings 恢复，两个 picker 表面（EmptyHero + 侧栏）共用 _workspaceOwner。
         var initialWorkspace = shell.Settings.ActiveWorkspace
@@ -258,7 +271,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         _rightDock.FilePreviewClosed += () => _fileNavigationRequest = null;
         _rightDock.FileSelected += path => _ = RequestFilePreviewAsync(path);
 
-        // 窗口关闭时回收右栏持有的 PTY 子进程与插件市场网络句柄，不留孤儿 shell。
+        // 窗口关闭时回收引擎 IPC、右栏持有的 PTY 子进程、原生 WebView、位图与插件市场网络句柄
         Closed += (_, _) =>
         {
             _marketplaceSearchCts?.Cancel();
@@ -266,6 +279,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _pluginMarketplace.Dispose();
             _pluginInstaller.Dispose();
             _rightDock.Dispose();
+            _ = _engine.DisposeAsync();
         };
 
         // 消息反馈 → 引擎（宿主侧只落本地诊断，不改会话状态）
@@ -868,14 +882,18 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// </remarks>
     private Control BuildSettingsPanel()
     {
-        _settingsView ??= new SettingsView();
+        if (_settingsView is null)
+        {
+            _settingsView = new SettingsView();
+            // 仅在首次构建时绑定事件，防止反复进入设置页叠加重复回调
+            _settingsView.PermissionPresetRequested += key => _ = SendPermissionSwitchAsync(key);
+            _settingsView.WorkDetailRequested += SaveWorkDetail;
+            _settingsView.ThemeAppearanceRequested += OnThemeAppearanceRequested;
+        }
 
         if (_lastCatalog is { } catalog)
             _settingsView.SetModelCatalog(catalog.Models, catalog.Providers, catalog.Current);
 
-        // 插件清单：直接读加载器的已加载列表，不另存一份。
-        // 用户在客户端生命周期内装不了新插件（安装链路属 P8e），
-        // 所以这里不需要订阅变化。
         _settingsView.SetPlugins(_uiPlugins.Loaded);
 
         _settingsView.SetDiagnostics(
@@ -883,38 +901,66 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             providerProtocol: Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_PROTOCOL") ?? "openai",
             checkCount: ArchitectureCheckCount);
 
-        // 权限预设：缓存里有就补喂（与模型目录同样的时序问题——
-        // permission/listed 在连接后立刻返回，设置页可能之后才打开）。
         if (_lastPermissionState is { } presets)
             _settingsView.SetPermissionPresets(presets);
 
-        // 切预设 → 发命令。绑定在这里而不是构造期：设置页是惰性建的。
-        // **不在本地先改**：以引擎回的 permission/listed 为准，
-        // 否则"切换失败"会显示成"成功"。
-        _settingsView.PermissionPresetRequested += key => _ = SendPermissionSwitchAsync(key);
-
-        // 工作详情偏好（M16）：回填 + 保存。
-        //
-        // **回填必须在绑定事件之前**：SetWorkDetail 设 SelectedIndex 会触发
-        // SelectionChanged，若那时已绑好事件，回填会被当成"用户改了"而写盘。
-        // （SettingsView 内部也有 _updatingWorkDetail 兜底，两处都要。）
         _settingsView.SetWorkDetail(
             Shell?.Settings.TranscriptView,
             Shell?.Settings.CollapseTiming,
             Shell?.Settings.FoldedReplies);
 
-        _settingsView.WorkDetailRequested += SaveWorkDetail;
-
-        // 启动时应用已保存的档位（否则重启后界面回到默认，与设置页显示不一致）
-        if (Shell?.Settings is { } savedSettings)
-        {
-            _conversation.SetPresentation(ChatPresentation.Resolve(
-                ChatPresentation.ParseMode(savedSettings.TranscriptView),
-                ChatPresentation.ParseTiming(savedSettings.CollapseTiming),
-                ChatPresentation.ParseReplies(savedSettings.FoldedReplies)));
-        }
+        _settingsView.SetThemeAppearance(Shell?.Settings.ThemeAppearance);
 
         return _settingsView;
+    }
+
+    private void OnThemeAppearanceRequested(string mode)
+    {
+        DshTheme.ApplyAppearance(mode);
+        Shell?.SaveThemeAppearance(mode);
+    }
+
+    private void OnWindowKeyDown(object? sender, Avalonia.Input.KeyEventArgs e)
+    {
+        var primary = OperatingSystem.IsMacOS()
+            ? Avalonia.Input.KeyModifiers.Meta
+            : Avalonia.Input.KeyModifiers.Control;
+
+        if (e.KeyModifiers == primary)
+        {
+            switch (e.Key)
+            {
+                case Avalonia.Input.Key.N:
+                    e.Handled = true;
+                    OnSidebarSelect(SidebarView.NewSessionKey);
+                    return;
+                case Avalonia.Input.Key.OemComma:
+                    e.Handled = true;
+                    OnSidebarSelect(SidebarView.SettingsKey);
+                    return;
+                case Avalonia.Input.Key.B:
+                    e.Handled = true;
+                    Shell?.ToggleSidebar();
+                    return;
+            }
+        }
+
+        if (e.Key == Avalonia.Input.Key.Escape && e.KeyModifiers == Avalonia.Input.KeyModifiers.None)
+        {
+            if (_rightDock.Preview is not null && _rightDock.ActiveTab == RightDock.Keys.Files
+                && _rightDock.Preview.CurrentPath is not null)
+            {
+                _rightDock.CloseFilePreview();
+                e.Handled = true;
+                return;
+            }
+
+            if (_vm.ActivePanel is "settings" or "plugins")
+            {
+                _vm.ActivePanel = ReservedSlots.Conversation;
+                e.Handled = true;
+            }
+        }
     }
 
     /// <summary>构建（并补齐数据）插件管理与市场面板（P8e E1 + E2 + E3）。</summary>
@@ -1059,6 +1105,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 HandleNuGetInstallResult(entry.PackageId, result));
         }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui-plugin] 安装市场包 {entry.PackageId} 异常：{ex.Message}");
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                _pluginsView?.SetMarketplaceStatus(TKCode.Arc.AlertTone.Danger, "安装失败", ex.Message));
+        }
         finally
         {
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
@@ -1091,6 +1143,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 HandleNuGetInstallResult(packageId, result));
         }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui-plugin] 安装 NuGet 包 {packageId} 异常：{ex.Message}");
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                _pluginsView?.SetMarketplaceStatus(TKCode.Arc.AlertTone.Danger, "NuGet 安装失败", ex.Message));
+        }
         finally
         {
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
@@ -1101,6 +1159,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// <summary>打开系统文件选择器挑选本地 <c>.nupkg</c> 文件并离线安装。</summary>
     private async Task PickAndInstallLocalNupkgAsync()
     {
+        _pluginsView?.SetLocalInstallBusy(true);
         try
         {
             var provider = StorageProvider;
@@ -1137,6 +1196,10 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 TKCode.Arc.AlertTone.Danger,
                 "本地包安装失败",
                 ex.Message);
+        }
+        finally
+        {
+            _pluginsView?.SetLocalInstallBusy(false);
         }
     }
 
@@ -1610,6 +1673,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _rightDock.ApplyPlan(opened.Snapshot.Turns.SelectMany(t => t.Items).OfType<PlanItem>().LastOrDefault());
                 _trajectory.LoadSnapshot(opened.Snapshot);
                 RefreshTrajectory();
+                _conversation.SetHeaderTitle(opened.Snapshot.Title);
 
                 if (!string.IsNullOrWhiteSpace(opened.Snapshot.Workspace))
                     _workspaceOwner.AddWorkspace(opened.Snapshot.Workspace, select: true);
@@ -1619,8 +1683,11 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 break;
 
             case ApprovalRequestedEvent approval:
-                _capsule.OnApprovalRequested(approval.Request.ToolName);
-                ShowApproval(approval.Request);
+                if (_selectedSessionId is null || string.Equals(approval.Request.SessionId, _selectedSessionId, StringComparison.Ordinal))
+                {
+                    _capsule.OnApprovalRequested(approval.Request.ToolName);
+                    ShowApproval(approval.Request);
+                }
                 break;
 
             case UserQuestionRequestedEvent question:
@@ -2282,6 +2349,13 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _fileNavigationRequest = null;
             _rightDock.ApplyPlan(null);
             _rightDock.ApplyWorkspaceChanges(sessionId is not null ? _sessionChanges.GetValueOrDefault(sessionId) : null);
+            _trajectory.Clear();
+            RefreshTrajectory();
+            _approvalQueue.Clear();
+            _conversation.Composer.SetApprovalPending(false);
+            _conversation.SetHeaderTitle(sessionId is null
+                ? "新会话"
+                : _currentSessions?.FirstOrDefault(s => s.Id == sessionId)?.Title);
             _ = RequestDirectoryAsync(string.Empty);
         }
         _selectedCreateRequest = null;
@@ -2382,40 +2456,39 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         RefreshTrajectory();
     }
 
-    private static Control Placeholder(string title, string subtitle) => new Border
+    private static Control Placeholder(string title, string subtitle)
     {
-        Padding = new Avalonia.Thickness(20),
-        Child = new StackPanel
+        var sub = new TextBlock
         {
-            Spacing = 8,
-            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            Text = subtitle,
+            FontSize = 12,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
-            Children =
+        };
+        DshTheme.Bind(sub, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        return new Border
+        {
+            Padding = new Avalonia.Thickness(20),
+            Child = new StackPanel
             {
-                new TextBlock
+                Spacing = 8,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                Children =
                 {
-                    Text = title,
-                    FontSize = 16,
-                    FontWeight = Avalonia.Media.FontWeight.SemiBold,
-                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
-                },
-                new TextBlock
-                {
-                    Text = subtitle,
-                    Opacity = 0.55,
-                    FontSize = 12,
-                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
-                },
-                new TextBlock
-                {
-                    Text = "（P3a 占位，内容在后续阶段接入）",
-                    Opacity = 0.35,
-                    FontSize = 11,
-                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                    new TextBlock
+                    {
+                        Text = title,
+                        FontSize = 16,
+                        FontWeight = Avalonia.Media.FontWeight.SemiBold,
+                        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                    },
+                    sub,
                 },
             },
-        },
-    };
+        };
+    }
 
     /// <summary>
     /// 造一个 slot 模板。
@@ -2716,7 +2789,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         {
             var tabs = _rightDock.GetVisualDescendants().OfType<TKCode.Arc.TabItem>().ToArray();
             Console.Error.WriteLine(
-                $"[shell] RightDock tab {tabs.Length} 个（期望 6），" +
+                $"[shell] RightDock tab {tabs.Length} 个（期望 7），" +
                 $"可用 {tabs.Count(t => t.IsEnabled)}，当前={_rightDock.ActiveTab}，" +
                 $"内容={(tabs.FirstOrDefault(t => t.IsSelected)?.Content is null ? "**空**" : "有")}");
         }

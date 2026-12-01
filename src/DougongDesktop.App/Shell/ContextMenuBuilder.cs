@@ -26,7 +26,18 @@ public static class ContextMenuBuilder
         var menu = new ContextMenu();
         menu.Opening += (_, e) =>
         {
-            var target = targetFactory();
+            ContextMenuTarget target;
+            try
+            {
+                target = targetFactory();
+            }
+            catch (Exception ex)
+            {
+                onError?.Invoke("context-menu.target", ex);
+                e.Cancel = true;
+                return;
+            }
+
             var count = Rebuild(menu, registry, target, onError);
             if (count == 0)
                 e.Cancel = true;
@@ -66,8 +77,8 @@ public static class ContextMenuBuilder
                     IsEnabled = resolved.Enabled,
                     Tag = contribution.Id,
                 };
-                if (contribution.IsDanger)
-                    item.Foreground = DshTheme.Brush(DshTheme.Danger);
+                if (contribution.IsDanger && resolved.Enabled)
+                    DshTheme.Bind(item, MenuItem.ForegroundProperty, () => DshTheme.Danger);
 
                 item.Click += (_, _) => ContextMenuRegistry.ExecuteSafely(contribution, target, onError);
                 menu.Items.Add(item);

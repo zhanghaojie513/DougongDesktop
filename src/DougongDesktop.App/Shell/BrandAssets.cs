@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 
@@ -19,6 +20,7 @@ namespace DougongDesktop.App.Shell;
 public static class BrandAssets
 {
     private const string BaseUri = "avares://DougongDesktop.App/Assets/";
+    private static readonly ConcurrentDictionary<string, Bitmap> Cache = new(StringComparer.Ordinal);
 
     /// <summary>
     /// 品牌符号（方形，只含构件，不含文字）。
@@ -33,5 +35,9 @@ public static class BrandAssets
     public static Bitmap Horizontal(bool dark) => Load(dark ? "horizontal-white.png" : "horizontal.png");
 
     private static Bitmap Load(string name) =>
-        new(AssetLoader.Open(new Uri(BaseUri + name)));
+        Cache.GetOrAdd(name, static key =>
+        {
+            using var stream = AssetLoader.Open(new Uri(BaseUri + key));
+            return new Bitmap(stream);
+        });
 }

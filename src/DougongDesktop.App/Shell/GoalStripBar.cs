@@ -74,18 +74,18 @@ public sealed class GoalStripBar : UserControl
         {
             FontSize = 11,
             FontFamily = DshTheme.MonoFont,
-            Opacity = 0.7,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(_roundText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         _blockedText = new TextBlock
         {
             FontSize = 11,
             IsVisible = false,
             TextWrapping = TextWrapping.Wrap,
-            Foreground = DshTheme.Brush(DshTheme.Warning),
             Margin = new Thickness(20, 2, 0, 0),
         };
+        DshTheme.Bind(_blockedText, TextBlock.ForegroundProperty, () => DshTheme.WarningText);
 
         _pauseButton = MakeActionButton("暂停", GoalCommandAction.Pause);
         _resumeButton = MakeActionButton("继续", GoalCommandAction.Resume);
@@ -117,10 +117,11 @@ public sealed class GoalStripBar : UserControl
         Grid.SetColumn(_roundText, 3);
         leftInfo.Children.Add(_roundText);
 
-        var actions = new StackPanel
+        var actions = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 4,
+            ItemSpacing = 4,
+            LineSpacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
             Children = { _pauseButton, _resumeButton, _completeButton, _clearButton },
         };
@@ -135,20 +136,35 @@ public sealed class GoalStripBar : UserControl
         Grid.SetColumn(actions, 1);
         topRow.Children.Add(actions);
 
-        Content = new Border
+        var frame = new Border
         {
             Margin = new Thickness(0, 0, 0, 6),
             Padding = new Thickness(10, 6),
-            CornerRadius = new CornerRadius(8),
-            BorderBrush = DshTheme.Brush(DshTheme.BorderL3),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
             BorderThickness = new Thickness(1),
-            Background = DshTheme.Brush(DshTheme.Layer2),
             Child = new StackPanel
             {
                 Spacing = 2,
                 Children = { topRow, _blockedText },
             },
         };
+        DshTheme.Bind(frame, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshTheme.Bind(frame, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(_phaseBadge, ApplyPhaseColors);
+        Content = frame;
+    }
+
+    private void ApplyPhaseColors()
+    {
+        var badgeColor = CurrentView.Phase switch
+        {
+            GoalPhaseKind.Active => DshTheme.Accent,
+            GoalPhaseKind.Blocked => DshTheme.WarningText,
+            GoalPhaseKind.Complete => DshTheme.Success,
+            _ => DshTheme.LabelSecondary,
+        };
+        _phaseBadge.Background = DshTheme.Brush(DshTheme.WithAlpha(badgeColor, 26));
+        _phaseText.Foreground = DshTheme.Brush(badgeColor);
     }
 
     /// <summary>按会话目标快照刷新条带；传入 null 时隐藏不占位。</summary>
@@ -166,16 +182,7 @@ public sealed class GoalStripBar : UserControl
         _objectiveText.Text = view.Objective;
         ToolTip.SetTip(_objectiveText, view.Objective);
         _roundText.Text = view.RoundSummary;
-
-        var badgeColor = view.Phase switch
-        {
-            GoalPhaseKind.Active => DshTheme.BrandPrimary,
-            GoalPhaseKind.Blocked => DshTheme.Warning,
-            GoalPhaseKind.Complete => DshTheme.LabelPrimary,
-            _ => DshTheme.LabelSecondary,
-        };
-        _phaseBadge.Background = new SolidColorBrush(DshTheme.WithAlpha(badgeColor, 26));
-        _phaseText.Foreground = new SolidColorBrush(badgeColor);
+        ApplyPhaseColors();
 
         _blockedText.Text = view.BlockedDetail;
         _blockedText.IsVisible = !string.IsNullOrWhiteSpace(view.BlockedDetail);

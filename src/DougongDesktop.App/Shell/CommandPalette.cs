@@ -48,6 +48,7 @@ public static class CommandPaletteModule
             PanelTopRatio = 0.18,          // 偏上：留出下方结果列表的空间
         };
 
+        var mod = OperatingSystem.IsMacOS() ? "⌘" : "Ctrl+";
         var items = new List<CommandPaletteItem>
         {
             // 全局命令排在最前：它们是"任何上下文下都该能找到"的
@@ -57,7 +58,7 @@ public static class CommandPaletteModule
                 Label = "新建会话",
                 Group = "会话",
                 Keywords = ["new", "chat", "新", "建"],
-                Shortcut = "N",
+                Shortcut = $"{mod}N",
             },
             new()
             {
@@ -65,7 +66,7 @@ public static class CommandPaletteModule
                 Label = "打开设置",
                 Group = "导航",
                 Keywords = ["settings", "配置", "provider", "提供商"],
-                Shortcut = ",",
+                Shortcut = $"{mod},",
             },
             new()
             {
@@ -80,7 +81,7 @@ public static class CommandPaletteModule
                 Label = "折叠/展开侧边栏",
                 Group = "视图",
                 Keywords = ["sidebar", "侧栏", "收起"],
-                Shortcut = "B",
+                Shortcut = $"{mod}B",
             },
         };
 
@@ -93,7 +94,7 @@ public static class CommandPaletteModule
                 items.Add(new CommandPaletteItem
                 {
                     Id = "session:" + s.Id,
-                    Label = s.Title is { Length: > 0 } ? s.Title : s.Id,
+                    Label = string.IsNullOrWhiteSpace(s.Title) ? s.Id : s.Title,
                     Description = s.UpdatedAt.ToLocalTime().ToString("MM-dd HH:mm"),
                     Group = "会话",
                     Keywords = [s.Id],

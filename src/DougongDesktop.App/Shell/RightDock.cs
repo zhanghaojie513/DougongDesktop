@@ -210,14 +210,19 @@ public sealed class RightDock : UserControl, IDisposable
                 {
                     Id = tab.Key,
                     Title = tab.Title,
+                    IsEnabled = tab.IsEnabled,
                     CanClose = false,
                     CanFloat = true,
                 };
+                // 预置非惰性外部进程面板的内容，避免在 Dock 模式点开其他标签页看到空白
+                if (tab.Key is not (Keys.Terminal or Keys.Browser))
+                    pane.Content = BuildBody(tab.Key);
                 _dockPanes[tab.Key] = pane;
             }
             else
             {
                 pane.Title = tab.Title;
+                pane.IsEnabled = tab.IsEnabled;
             }
 
             (tab.Placement == RightDockTabPlacement.Document ? docs : tools).Add(pane);
@@ -308,11 +313,25 @@ public sealed class RightDock : UserControl, IDisposable
         }
         else if (_tabItems.TryGetValue(ActiveTab, out var item))
         {
-            item.Content = BuildBody(ActiveTab);
+            _syncingTabs = true;
+            try
+            {
+                _tabs.SelectedItem = item;
+                item.IsSelected = true;
+            }
+            finally
+            {
+                _syncingTabs = false;
+            }
+            item.Content = ActiveTab == Keys.Files && _showingPreview
+                ? GetOrUpdateFilePreviewHost()
+                : BuildBody(ActiveTab);
         }
         else if (_dockPanes.TryGetValue(ActiveTab, out var pane))
         {
-            pane.Content = BuildBody(ActiveTab);
+            pane.Content = ActiveTab == Keys.Files && _showingPreview
+                ? GetOrUpdateFilePreviewHost()
+                : BuildBody(ActiveTab);
         }
     }
 
@@ -380,6 +399,7 @@ public sealed class RightDock : UserControl, IDisposable
             CurrentDirectory = string.Empty;
             _latestDirectory = null;
             _showingPreview = false;
+            _preview?.Clear();
             SetTabContent(Keys.Files, BuildFilesTab());
             _terminals.TryGetValue(path, out _terminal);
             if (ActiveTab == Keys.Terminal || (_dockPanes.TryGetValue(Keys.Terminal, out var pane) && pane.Content is not null))
@@ -421,6 +441,8 @@ public sealed class RightDock : UserControl, IDisposable
         _terminal = null;
         _browser?.Dispose();
         _browser = null;
+        _preview?.Dispose();
+        _preview = null;
     }
 
     /// <summary>
@@ -478,10 +500,14 @@ public sealed class RightDock : UserControl, IDisposable
         ActiveTab = key;
         _surfaces.SaveActiveTab(_currentSessionKey, key);
 
+        var body = key == Keys.Files && _showingPreview
+            ? GetOrUpdateFilePreviewHost()
+            : BuildBody(key);
+
         if (_dockPanes.TryGetValue(key, out var pane))
-            pane.Content = BuildBody(key);
+            pane.Content = body;
         else if (_tabItems.TryGetValue(key, out var item))
-            item.Content = BuildBody(key);
+            item.Content = body;
 
         TabChanged?.Invoke(key);
     }
@@ -542,11 +568,13 @@ public sealed class RightDock : UserControl, IDisposable
         SetTabContent(Keys.Files, BuildFilesTab(listed));
     }
 
-    /// <summary>在文件 tab 内切入文档预览加载态（点击文件时调用）。</summary>
+    /// <summary>在文件 tab 内切入文档预览加载态（点击文件时自动切回文件 tab 防止预览加载在隐藏页）。</summary>
     public void ShowFileLoading(string path)
     {
         EnsurePreviewPanel().ShowLoading(path);
         _showingPreview = true;
+        if (ActiveTab != Keys.Files)
+            SelectTab(Keys.Files);
         SetTabContent(Keys.Files, GetOrUpdateFilePreviewHost());
     }
 
@@ -642,36 +670,33 @@ public sealed class RightDock : UserControl, IDisposable
 
         foreach (var entry in listed.Entries)
         {
+            var displayName = entry.IsDirectory ? $"{entry.Name}/" : entry.Name;
             var label = new TextBlock
             {
-                Text = entry.IsDirectory ? $"{entry.Name}/" : entry.Name,
+                Text = displayName,
                 FontSize = 12,
-                Opacity = entry.IsDirectory ? 0.9 : 0.75,
+                TextTrimming = TextTrimming.CharacterEllipsis,
                 FontFamily = entry.IsDirectory
                     ? FontFamily.Default
                     : DshTheme.MonoFont,
             };
+            DshTheme.Bind(label, TextBlock.ForegroundProperty, () =>
+                entry.IsDirectory ? DshTheme.LabelPrimary : DshTheme.LabelSecondary);
 
-            // 目录与文件都可点，但**点击含义不同**：
-            //   目录 → 进入（发 DirectoryRequested）
-            //   文件 → 选中（发 FileSelected）
-            //
-            // 这一点之前做错了：目录只是不可点的文字，
-            // 于是 "@" 引用只能看到根目录那一层，用户引用不了
-            // src/App/Shell/X.cs 这种深层文件——功能等于半残。
-            var button = new Avalonia.Controls.Button
+            var button = new ArcButton
             {
                 Content = label,
-                Padding = new Thickness(4, 2),
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                Padding = new Thickness(6, 3),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
             };
 
             var path = string.IsNullOrEmpty(listed.Path)
                 ? entry.Name
                 : $"{listed.Path}/{entry.Name}";
+            ToolTip.SetTip(button, path);
 
             if (entry.IsDirectory)
                 button.Click += (_, _) => DirectoryRequested?.Invoke(path);
@@ -699,13 +724,19 @@ public sealed class RightDock : UserControl, IDisposable
         if (listed.Truncated is { Length: > 0 })
             list.Children.Add(Hint(listed.Truncated));
 
-        return new ScrollArea
+        // 固定面包屑在顶部 Auto 行（与文档预览态一致），长目录滚动时随时可见返回入口
+        var scroll = new ScrollArea
         {
-            Content = new StackPanel { Children = { BuildBreadcrumb(), list } },
+            Content = list,
             Orientation = ScrollAreaOrientation.Vertical,
             OverlayScrollbarMode = ScrollAreaScrollbarMode.Always,
             FadeLength = 0,
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+        };
+        return new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*"),
+            Children = { BuildBreadcrumb(), PlaceRow(scroll, 1) },
         };
     }
 
@@ -824,15 +855,16 @@ public sealed class RightDock : UserControl, IDisposable
             });
         }
 
-        list.Children.Add(new TextBlock
+        var note = new TextBlock
         {
             Text = "只显示变更描述（长度/存在性变化），没有行级差异——" +
-                   "SDK 的文件版本只保存内容哈希，不保存原文。",
-            FontSize = 10,
-            Opacity = 0.45,
+                   "当前记录仅保存内容哈希，未保留原文。",
+            FontSize = 11,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 8, 0, 0),
-        });
+        };
+        DshTheme.Bind(note, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        list.Children.Add(note);
 
         return new ScrollArea
         {
@@ -963,16 +995,20 @@ public sealed class RightDock : UserControl, IDisposable
         };
     }
 
-    private static Control Hint(string text) => new Border
+    private static Control Hint(string text)
     {
-        Padding = new Thickness(14, 18),
-        Child = new TextBlock
+        var tb = new TextBlock
         {
             Text = text,
-            FontSize = 11,
-            Opacity = 0.55,
+            FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 18,
-        },
-    };
+        };
+        DshTheme.Bind(tb, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        return new Border
+        {
+            Padding = new Thickness(14, 18),
+            Child = tb,
+        };
+    }
 }

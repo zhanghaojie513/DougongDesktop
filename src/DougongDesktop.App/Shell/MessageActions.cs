@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using DougongDesktop.Ui.Core;
@@ -39,9 +40,9 @@ public sealed class MessageActions : UserControl
         {
             Text = showTimestamp.ToLocalTime().ToString("HH:mm"),
             FontSize = 11,
-            Opacity = 0.4,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(_time, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
 
         _copyButton = new CopyButton
         {
@@ -55,7 +56,8 @@ public sealed class MessageActions : UserControl
             VerticalAlignment = VerticalAlignment.Center,
         };
 
-        ToolTip.SetTip(_copyButton, "复制");
+        ToolTip.SetTip(_copyButton, "复制消息");
+        AutomationProperties.SetName(_copyButton, "复制消息");
 
         Content = new StackPanel
         {

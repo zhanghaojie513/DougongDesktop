@@ -46,8 +46,6 @@ public sealed class StatusCapsule : UserControl
     /// <summary>本回合是否还在进行。</summary>
     private bool _running;
 
-    private EngineConnectionState _connection = EngineConnectionState.Disconnected;
-
     public StatusCapsule()
     {
         _status = new AgentStatus
@@ -62,11 +60,12 @@ public sealed class StatusCapsule : UserControl
         _elapsed = new TextBlock
         {
             FontSize = 11,
-            Opacity = 0.6,
+            FontFamily = DshTheme.MonoFont,
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
             Margin = new Thickness(6, 0, 0, 0),
             Text = "—",   // 未开始显示破折号，不显示 0
         };
+        DshTheme.Bind(_elapsed, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         Content = new StackPanel
         {
@@ -75,24 +74,38 @@ public sealed class StatusCapsule : UserControl
             Children = { _status, _elapsed },
         };
 
-        // 100ms 一跳：要能看出"它还在动"，1 秒一跳太粗
+        // 100ms 一跳：仅在回合进行且挂载在视觉树上时运行，避免空闲空转和卸载泄漏
         _ticker = new Avalonia.Threading.DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(100),
         };
         _ticker.Tick += (_, _) => UpdateElapsed();
-        _ticker.Start();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (_running)
+        {
+            UpdateElapsed();
+            _ticker.Start();
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        _ticker.Stop();
+        base.OnDetachedFromVisualTree(e);
     }
 
     /// <summary>引擎连接状态变化。断开时不应显示"工作中"。</summary>
     public void SetConnection(EngineConnectionState state, string? detail)
     {
-        _connection = state;
-
         if (state is EngineConnectionState.Failed or EngineConnectionState.Disconnected)
         {
             _status.Status = AgentStatusRunState.Failed;
-            _status.Activity = new AgentStatusActivity(detail ?? "引擎未连接");
+            _status.Activity = new AgentStatusActivity(
+                string.IsNullOrWhiteSpace(detail) ? "引擎未连接" : detail);
             StopTiming();
             return;
         }
@@ -116,7 +129,10 @@ public sealed class StatusCapsule : UserControl
 
         _status.Status = AgentStatusRunState.Working;
         _status.StartedAt = _clock.StartedAt;
+        _status.EndedAt = null;
         _status.Activity = new AgentStatusActivity("思考中");
+        UpdateElapsed();
+        _ticker.Start();
     }
 
     /// <summary>
@@ -146,8 +162,11 @@ public sealed class StatusCapsule : UserControl
     }
 
     /// <summary>工具执行中：更新活动描述。</summary>
-    public void OnToolRunning(string toolName) =>
+    public void OnToolRunning(string toolName)
+    {
+        if (!_running) return;
         _status.Activity = new AgentStatusActivity($"执行 {toolName}");
+    }
 
     /// <summary>
     /// 工具结束、回到模型思考。
@@ -198,8 +217,15 @@ public sealed class StatusCapsule : UserControl
 
         _status.Status = runState;
 
-        if (diagnostic is { Length: > 0 })
-            _status.Activity = new AgentStatusActivity(diagnostic);
+        var activityText = !string.IsNullOrWhiteSpace(diagnostic)
+            ? diagnostic
+            : status switch
+            {
+                TurnStatus.Completed => "已完成",
+                TurnStatus.Cancelled => "已停止",
+                _ => "已失败",
+            };
+        _status.Activity = new AgentStatusActivity(activityText);
 
         // 停表但不清 startedAt：UpdateElapsed 还要用它算最终耗时
         _status.EndedAt = now;
@@ -211,8 +237,10 @@ public sealed class StatusCapsule : UserControl
     {
         _running = false;
         _ticker.Stop();
+        _clock.Reset();
         _elapsed.Text = "—";
         _status.StartedAt = null;
+        _status.EndedAt = null;
     }
 
     /// <summary>

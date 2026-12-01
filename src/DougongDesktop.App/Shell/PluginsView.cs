@@ -1,5 +1,7 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using DougongDesktop.Ui.Core;
 using TKCode.Arc;
@@ -187,9 +189,10 @@ public sealed class PluginsView : UserControl
             Placeholder = "输入关键词、标签或 NuGet 包名…",
             ClearText = "清空搜索",
             Size = ControlSize.Small,
-            MinWidth = 220,
+            MinWidth = 180,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        AutomationProperties.SetName(_filterPicker, "按来源筛选插件");
         _marketSearchField.SearchSubmitted += (_, e) =>
             MarketplaceSearchRequested?.Invoke(e.Query?.Trim() ?? string.Empty);
 
@@ -209,8 +212,17 @@ public sealed class PluginsView : UserControl
             IsLabelVisible = false,
             Placeholder = NuGetPluginInstaller.DefaultServiceIndexUrl,
             Size = ControlSize.Small,
-            MinWidth = 240,
+            MinWidth = 180,
             VerticalAlignment = VerticalAlignment.Center,
+        };
+        _feedUrlInput.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                var raw = _feedUrlInput.Text?.Trim();
+                MarketplaceFeedChanged?.Invoke(string.IsNullOrWhiteSpace(raw) ? null : raw);
+            }
         };
 
         _applyFeedButton = new ArcButton
@@ -249,21 +261,53 @@ public sealed class PluginsView : UserControl
         _packageIdInput = new ArcInput
         {
             Label = "NuGet 包 ID",
-            IsLabelVisible = false,
+            IsLabelVisible = true,
             Placeholder = "例如 Sample.Dougong.Plugin",
             Size = ControlSize.Small,
-            MinWidth = 220,
-            VerticalAlignment = VerticalAlignment.Center,
+            MinWidth = 180,
+            VerticalAlignment = VerticalAlignment.Bottom,
+        };
+        _packageIdInput.TextChanged += (_, _) =>
+        {
+            if (_packageIdInput.IsInvalid)
+            {
+                _packageIdInput.IsInvalid = false;
+                _packageIdInput.ErrorMessage = null;
+            }
+        };
+        _packageIdInput.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                SubmitDirectNuGetInstall();
+            }
         };
 
         _packageVersionInput = new ArcInput
         {
             Label = "版本号（可选）",
-            IsLabelVisible = false,
+            IsLabelVisible = true,
             Placeholder = "留空自动选最新版",
             Size = ControlSize.Small,
-            Width = 150,
-            VerticalAlignment = VerticalAlignment.Center,
+            MinWidth = 130,
+            VerticalAlignment = VerticalAlignment.Bottom,
+        };
+        _packageVersionInput.TextChanged += (_, _) =>
+        {
+            if (_packageVersionInput.IsInvalid)
+            {
+                _packageVersionInput.IsInvalid = false;
+                _packageVersionInput.ErrorMessage = null;
+            }
+        };
+        _packageVersionInput.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                SubmitDirectNuGetInstall();
+            }
         };
 
         _installNuGetButton = new ArcButton
@@ -271,7 +315,7 @@ public sealed class PluginsView : UserControl
             Content = "安装 NuGet 包",
             Variant = ButtonVariant.Secondary,
             Size = ControlSize.Small,
-            VerticalAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
         };
         _installNuGetButton.Click += (_, _) => SubmitDirectNuGetInstall();
 
@@ -365,10 +409,20 @@ public sealed class PluginsView : UserControl
     public void SetMarketplaceLoading(bool isLoading, string? message = null)
     {
         _marketSearchButton.IsEnabled = !isLoading;
+        _marketSearchField.IsEnabled = !isLoading;
+        _applyFeedButton.IsEnabled = !isLoading;
+        _resetFeedButton.IsEnabled = !isLoading;
         if (isLoading)
         {
             _marketMetaText.Text = string.IsNullOrWhiteSpace(message) ? "正在检索插件源…" : message;
         }
+    }
+
+    /// <summary>标记本地离线包安装中（防止双击重复解包）。</summary>
+    public void SetLocalInstallBusy(bool busy)
+    {
+        _installLocalNupkgButton.IsEnabled = !busy;
+        _installLocalNupkgButton.Content = busy ? "正在安装本地包…" : "从本地 .nupkg 安装…";
     }
 
     /// <summary>显示市场/安装器的事实性状态提示（成功/信息/警告/错误）。</summary>
@@ -415,7 +469,7 @@ public sealed class PluginsView : UserControl
         if (installedPackages is not null)
             _installedPackages = installedPackages;
 
-        _marketSearchButton.IsEnabled = true;
+        SetMarketplaceLoading(false);
 
         if (!string.IsNullOrWhiteSpace(result.Error))
         {
@@ -528,10 +582,11 @@ public sealed class PluginsView : UserControl
 
     private SettingsSection BuildMarketplaceSection()
     {
-        var searchControls = new StackPanel
+        var searchControls = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            ItemSpacing = 8,
+            LineSpacing = 6,
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
@@ -540,10 +595,11 @@ public sealed class PluginsView : UserControl
             },
         };
 
-        var feedControls = new StackPanel
+        var feedControls = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            ItemSpacing = 8,
+            LineSpacing = 6,
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
@@ -553,11 +609,12 @@ public sealed class PluginsView : UserControl
             },
         };
 
-        var directInstallControls = new StackPanel
+        var directInstallControls = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
+            ItemSpacing = 8,
+            LineSpacing = 6,
+            VerticalAlignment = VerticalAlignment.Bottom,
             Children =
             {
                 _packageIdInput,
