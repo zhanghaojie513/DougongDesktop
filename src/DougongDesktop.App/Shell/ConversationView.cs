@@ -204,8 +204,44 @@ public sealed class ConversationView : UserControl
 
     private readonly Avalonia.Controls.Button _scrollToBottom;
 
+    /// <summary>会话历史分页窗口与滚动锚点状态（P8g M14）。</summary>
+    private readonly ConversationHistoryWindow _historyWindow = new();
+    private readonly Border _loadEarlierBar;
+    private readonly TKCode.Arc.Button _loadEarlierButton;
+    private bool _positioningHistory;
+    private double? _lastCompensatedOffset;
+
+    /// <summary>分页历史窗口（供诊断与无头检查断言）。</summary>
+    public ConversationHistoryWindow HistoryWindow => _historyWindow;
+
+    /// <summary>顶部「加载更早」容器条（无头检查用）。</summary>
+    public Border LoadEarlierBarForProbe => _loadEarlierBar;
+
+    /// <summary>顶部「加载更早」Arc 按钮（无头检查用）。</summary>
+    public TKCode.Arc.Button LoadEarlierButtonForProbe => _loadEarlierButton;
+
+    /// <summary>最近一次锚点补偿算出的目标偏移（无头检查用）。</summary>
+    public double? LastCompensatedOffsetForProbe => _lastCompensatedOffset;
+
     public ConversationView()
     {
+        _loadEarlierButton = new TKCode.Arc.Button
+        {
+            Content = "加载更早",
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        _loadEarlierButton.Click += (_, _) => LoadEarlier();
+
+        _loadEarlierBar = new Border
+        {
+            IsVisible = false,
+            Padding = new Thickness(0, 10, 0, 6),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Child = _loadEarlierButton,
+        };
+
         _list = new ItemsControl
         {
             ItemsSource = _roots,
@@ -228,7 +264,7 @@ public sealed class ConversationView : UserControl
 
         _scroll = new ScrollArea
         {
-            // 列表 + 状态行放进同一个滚动内容。
+            // 顶部「加载更早」+ 列表 + 状态行放进同一个滚动内容。
             //
             // 状态行必须**在滚动区里**：它是"即将出现新内容"的指示，
             // 放在滚动区外（比如审批区那一行）的话，用户上滚看历史时
@@ -236,7 +272,7 @@ public sealed class ConversationView : UserControl
             //
             // 用 Arc 的 ScrollArea（P8a A13）：常驻细悬浮滚动条贴合 dsh 的 5px 细条；
             // FadeLength 设 0，因为底部已有 36px 专属渐变遮罩，避免双重渐隐。
-            Content = new StackPanel { Children = { _list, _runStatus } },
+            Content = new StackPanel { Children = { _loadEarlierBar, _list, _runStatus } },
             Orientation = ScrollAreaOrientation.Vertical,
             OverlayScrollbarMode = ScrollAreaScrollbarMode.Always,
             FadeLength = 0,
@@ -273,6 +309,8 @@ public sealed class ConversationView : UserControl
             var extent = _scroll.Extent.Height;
             var offset = _scroll.Offset.Y;
             var viewport = _scroll.Viewport.Height;
+
+            if (_positioningHistory) return;
 
             // 布局还没完成（视口或内容为 0）时不做任何判断：
             // 此时的 distance 是个无意义的大数，会把跟随状态打成"已暂停"
@@ -701,10 +739,189 @@ public sealed class ConversationView : UserControl
     public void Clear()
     {
         _items.Clear();
+        _roots.Clear();
+        _itemTurn.Clear();
+        _turnStatus.Clear();
+        _stoppedAssistantIds.Clear();
+        _historyWindow.Clear();
+        _currentTurnId = null;
+        _lastCompensatedOffset = null;
         _list.ItemsSource = null;
-        _list.ItemsSource = _items;
+        _list.ItemsSource = _roots;
         _emptyHint.IsVisible = true;
         _stickToBottom = true;
+        UpdateLoadEarlierBar();
+        RefreshTurnRail();
+    }
+
+    /// <summary>
+    /// 按分页窗口载入完整会话快照（P8g M14）：首屏仅挂载最新一页轮次，
+    /// 更早轮次留在窗口外供顶部「加载更早」按钮与 M13 导航条未加载刻度按需前插。
+    /// </summary>
+    public void LoadSessionTurns(
+        IReadOnlyList<TurnSnapshot> turns,
+        int? initialPageTurns = null, bool preserveReadingPosition = false)
+    {
+        ArgumentNullException.ThrowIfNull(turns);
+        var following = !preserveReadingPosition || _stickToBottom;
+        var anchor = following ? null : CaptureReadingPosition();
+        var selectedTurn = preserveReadingPosition ? _currentTurnId : null;
+        if (preserveReadingPosition)
+        {
+            var oldest = _historyWindow.AllTurnIds.FirstOrDefault(_historyWindow.IsTurnLoaded);
+            for (var i = 0; i < turns.Count; i++)
+                if (turns[i].Id == oldest)
+                {
+                    initialPageTurns = turns.Count - i;
+                    break;
+                }
+        }
+        Clear();
+
+        var visibleTurns = _historyWindow.LoadSession(turns, initialPageTurns);
+        foreach (var turn in visibleTurns)
+        {
+            RestoreTurnStatus(turn);
+            foreach (var item in turn.Items)
+            {
+                _itemTurn[item.Id] = turn.Id;
+                _items.Add(item);
+            }
+
+            _currentTurnId = turn.Id;
+        }
+
+        if (!following && selectedTurn is not null && _turnStatus.ContainsKey(selectedTurn))
+            _currentTurnId = selectedTurn;
+        _stickToBottom = following;
+        Refresh();
+        if (anchor is not null) RestoreReadingPosition(anchor);
+        if (_items.Count > 0 && _stickToBottom)
+            QueueScrollToBottom();
+    }
+
+    /// <summary>
+    /// 向前加载更早一页历史轮次并执行滚动锚点补偿（P8g M14）。
+    /// </summary>
+    /// <returns>本次新前插进消息流的条目数。</returns>
+    public int LoadEarlier(int? stepTurns = null)
+    {
+        return PrependTurns(_historyWindow.LoadEarlier(stepTurns), preservePosition: true);
+    }
+
+    public int LoadEarlierThrough(string turnId) =>
+        PrependTurns(_historyWindow.LoadThroughTurn(turnId), preservePosition: true);
+
+    private int PrependTurns(IReadOnlyList<TurnSnapshot> earlierTurns, bool preservePosition)
+    {
+        if (earlierTurns.Count == 0) return 0;
+        var anchor = preservePosition ? CaptureReadingPosition() : null;
+
+        var prepended = new List<ConversationItem>();
+        foreach (var turn in earlierTurns)
+        {
+            RestoreTurnStatus(turn);
+            foreach (var item in turn.Items)
+            {
+                _itemTurn[item.Id] = turn.Id;
+                prepended.Add(item);
+            }
+        }
+
+        // 加载历史时主动解除贴底跟随，避免下一帧把用户拽回底部
+        _stickToBottom = false;
+        _positioningHistory = true;
+        try
+        {
+            _items.InsertRange(0, prepended);
+            Refresh();
+            if (anchor is not null) RestoreReadingPosition(anchor);
+        }
+        finally
+        {
+            _positioningHistory = false;
+        }
+        return prepended.Count;
+    }
+
+    private void RestoreTurnStatus(TurnSnapshot turn)
+    {
+        _turnStatus[turn.Id] = turn.Status;
+        if (turn.Status == TurnStatus.Cancelled && turn.Items.OfType<AssistantMessageItem>().LastOrDefault() is { } last)
+            _stoppedAssistantIds.Add(last.Id);
+    }
+
+    private void RestoreReadingPosition(ScrollAnchorSnapshot anchor)
+    {
+        _positioningHistory = true;
+        try
+        {
+            UpdateLayout();
+            var offset = ConversationHistoryWindow.ComputeCompensatedOffset(
+                anchor.ExtentBefore, anchor.OffsetBefore, _scroll.Extent.Height, _scroll.Viewport.Height);
+            if (anchor.AnchorItemId is { } id)
+            {
+                var index = _roots.FindIndex(root => FirstItem(root).Id == id);
+                if (RowTop(index) is { } top) offset = top - anchor.ViewportY;
+            }
+            SetHistoryOffset(offset);
+            _lastCompensatedOffset = _scroll.Offset.Y;
+        }
+        finally
+        {
+            _positioningHistory = false;
+        }
+    }
+
+    private static ConversationItem FirstItem(ConversationRoot root) => root switch
+    {
+        IndependentRoot independent => independent.Item,
+        ProcessGroupRoot group => group.Items[0],
+        TurnProcessRoot turn => turn.Groups[0].Items[0],
+        _ => throw new ArgumentOutOfRangeException(nameof(root)),
+    };
+
+    private ScrollAnchorSnapshot? CaptureReadingPosition()
+    {
+        if (_scroll.Viewport.Height <= 0) return null;
+        var offset = _scroll.Offset.Y;
+        var extent = _scroll.Extent.Height;
+        foreach (var row in _list.GetRealizedContainers())
+        {
+            var top = row.TranslatePoint(default, (Control)_scroll.Content!)?.Y;
+            if (top is null || top + row.Bounds.Height <= offset || top >= offset + _scroll.Viewport.Height)
+                continue;
+            var index = _list.IndexFromContainer(row);
+            if (index >= 0)
+                return new(extent, offset, FirstItem(_roots[index]).Id, top.Value - offset);
+        }
+        return new(extent, offset, null);
+    }
+
+    private double? RowTop(int index)
+    {
+        if (index < 0 || _scroll.Viewport.Height <= 0) return null;
+        if (_list.ContainerFromIndex(index) is null)
+        {
+            _list.ScrollIntoView(index);
+            UpdateLayout();
+        }
+        return _list.ContainerFromIndex(index)?.TranslatePoint(default, (Control)_scroll.Content!)?.Y;
+    }
+
+    private void SetHistoryOffset(double offset)
+    {
+        _scroll.Offset = new Vector(_scroll.Offset.X, offset);
+        _lastOffset = _scroll.Offset.Y;
+        _lastExtent = _scroll.Extent.Height;
+        _baselineKnown = true;
+        _scrollToBottom.IsVisible = _lastExtent > _scroll.Viewport.Height;
+    }
+
+    private void UpdateLoadEarlierBar()
+    {
+        _loadEarlierBar.IsVisible = _historyWindow.HasEarlier;
+        _loadEarlierButton.Content = _historyWindow.FormatLoadEarlierLabel();
     }
 
     /// <summary>追加条目。</summary>
@@ -728,6 +945,7 @@ public sealed class ConversationView : UserControl
         if (turnId is { Length: > 0 })
         {
             _itemTurn[item.Id] = turnId;
+            _historyWindow.RecordLiveTurn(turnId);
 
             // 最新出现的轮次就是"当前正在读的那一轮"——轨道上它最长。
             // dsh 用滚动位置算 activeTurn；我们没有逐轮的滚动锚点，
@@ -795,7 +1013,7 @@ public sealed class ConversationView : UserControl
     /// 即使末尾是工具卡（中途停的），被截断的文字仍在最后那条 assistant 里。
     /// </para>
     /// </remarks>
-    public void MarkLastAssistantStopped()
+    public void MarkLastAssistantStopped(string? turnId = null)
     {
         // 回合还在跑时不标：那是自相矛盾的状态（"正在生成"和"已停止"
         // 同时出现）。真实调用顺序是先 OnTurnEnded 再标记，
@@ -804,7 +1022,7 @@ public sealed class ConversationView : UserControl
 
         for (var i = _items.Count - 1; i >= 0; i--)
         {
-            if (_items[i] is not AssistantMessageItem assistant) continue;
+            if (_items[i] is not AssistantMessageItem assistant || (turnId is not null && TurnIdOf(assistant) != turnId)) continue;
 
             if (!_stoppedAssistantIds.Add(assistant.Id)) return;   // 已标过
 
@@ -1439,9 +1657,10 @@ public sealed class ConversationView : UserControl
         _list.ItemsSource = null;
         _list.ItemsSource = _roots;
 
-        _emptyHint.IsVisible = _items.Count == 0;
+        _emptyHint.IsVisible = _items.Count == 0 && !_historyWindow.HasEarlier;
+        UpdateLoadEarlierBar();
 
-        // 轨道刻度跟随轮次变化（M13）
+        // 轨道刻度跟随轮次变化（M13 + M14 未加载刻度）
         RefreshTurnRail();
 
         // 重建 source 会让 Offset 归零、Extent 先缩后涨，那些中间态
@@ -2239,9 +2458,14 @@ public sealed class ConversationView : UserControl
     {
         if (_turnRail is null) return;
 
-        // 轮次顺序 = 首次出现顺序（与 ProcessGrouping 的轮次边界一致）
+        // 轮次顺序 = 全量分页轮次（含未加载前缀）+ 实时列表内首次出现顺序
         var turnIds = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var id in _historyWindow.AllTurnIds)
+        {
+            if (seen.Add(id)) turnIds.Add(id);
+        }
 
         foreach (var item in _items)
         {
@@ -2285,12 +2509,17 @@ public sealed class ConversationView : UserControl
             markControl.Tag = turnId;
 
             var active = turnId == _currentTurnId;
+            var isLoaded = _historyWindow.IsTurnLoaded(turnId);
+            var markState = active
+                ? TurnMarkState.Active
+                : isLoaded
+                    ? TurnMarkState.Resting
+                    : TurnMarkState.Unloaded;
 
             Canvas.SetTop(markControl, TurnRail.CenterOf(i) - TurnRail.MarkHeight / 2);
             Canvas.SetRight(markControl, 0);
 
-            ApplyTurnMarkState(markControl, active ? TurnMarkState.Active : TurnMarkState.Resting,
-                active);
+            ApplyTurnMarkState(markControl, markState, active);
         }
 
         UpdateTurnRailOffset();
@@ -2331,7 +2560,15 @@ public sealed class ConversationView : UserControl
 
         mark.PointerExited += (_, _) =>
         {
-            if (mark.Tag is string id && id == _currentTurnId) return;
+            if (mark.Tag is string id)
+            {
+                if (id == _currentTurnId) return;
+                var restState = _historyWindow.IsTurnLoaded(id)
+                    ? TurnMarkState.Resting
+                    : TurnMarkState.Unloaded;
+                ApplyTurnMarkState(mark, restState, false);
+                return;
+            }
             ApplyTurnMarkState(mark, TurnMarkState.Resting, false);
         };
 
@@ -2350,25 +2587,27 @@ public sealed class ConversationView : UserControl
     /// 每轮的消息长度差很多（一个长回答可能是短问题的 50 倍），
     /// 等比换算会落到完全错误的地方。
     /// <para>
-    /// 偏移取"该轮之前的条目总高度"。我们拿不到逐条高度（虚拟化），
-    /// 所以用比例估计后交给 <c>BringIntoView</c> 修正——它会把目标条目
-    /// 真正滚进视野，估计只是为了让滚动从附近开始，避免长距离跳动。
+    /// 按渲染后的消息根定位；虚拟化容器尚未生成时先让列表实现该行，再读取其坐标。
     /// </para>
     /// </remarks>
     private void ScrollToTurn(string turnId)
     {
-        var index = _items.FindIndex(i => TurnIdOf(i) == turnId);
+        PrependTurns(_historyWindow.LoadThroughTurn(turnId), preservePosition: false);
+        var index = _roots.FindIndex(root => TurnIdOf(FirstItem(root)) == turnId);
         if (index < 0) return;
 
-        // 关掉自动贴底，否则下一帧又被拽回底部
         _stickToBottom = false;
-
-        var ratio = _items.Count <= 1 ? 0 : (double)index / _items.Count;
-        var extent = _scroll.Extent.Height;
-        var viewport = _scroll.Viewport.Height;
-        var target = Math.Max(0, ratio * extent - viewport / 3);
-
-        _scroll.Offset = new Avalonia.Vector(_scroll.Offset.X, target);
+        _positioningHistory = true;
+        try
+        {
+            UpdateLayout();
+            if (RowTop(index) is { } top)
+                SetHistoryOffset(top);
+        }
+        finally
+        {
+            _positioningHistory = false;
+        }
 
         // 记住"用户选了哪一轮"，刻度上它是最长的
         _currentTurnId = turnId;

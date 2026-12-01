@@ -649,6 +649,7 @@ public sealed class IpcServer : IAsyncDisposable
             {
                 await connection.SendAsync(new DirectoryListedEvent
                 {
+                    RequestId = command.RequestId,
                     Sequence = NextStatusSequence(),
                     Path = relative,
                     Entries = [],
@@ -661,6 +662,7 @@ public sealed class IpcServer : IAsyncDisposable
             {
                 await connection.SendAsync(new DirectoryListedEvent
                 {
+                    RequestId = command.RequestId,
                     Sequence = NextStatusSequence(),
                     Path = relative,
                     Entries = [],
@@ -685,6 +687,7 @@ public sealed class IpcServer : IAsyncDisposable
 
             await connection.SendAsync(new DirectoryListedEvent
             {
+                RequestId = command.RequestId,
                 Sequence = NextStatusSequence(),
                 Path = relative,
                 Entries = entries,
@@ -697,6 +700,7 @@ public sealed class IpcServer : IAsyncDisposable
         {
             await connection.SendAsync(new DirectoryListedEvent
             {
+                RequestId = command.RequestId,
                 Sequence = NextStatusSequence(),
                 Path = relative,
                 Entries = [],

@@ -571,6 +571,7 @@ public sealed class AppShell : UserControl
                 RecentWorkspaces = _settings.RecentWorkspaces,
                 SessionListMode = _settings.SessionListMode,
                 PluginDirectory = _settings.PluginDirectory,
+                PluginFeedUrl = _settings.PluginFeedUrl,
             };
             _settings.Save(_store);
         }
@@ -599,6 +600,7 @@ public sealed class AppShell : UserControl
                 RecentWorkspaces = recentWorkspaces.Count > 0 ? [.. recentWorkspaces] : null,
                 SessionListMode = WorkspaceCatalog.FormatMode(listMode),
                 PluginDirectory = _settings.PluginDirectory,
+                PluginFeedUrl = _settings.PluginFeedUrl,
             };
             _settings.Save(_store);
         }
@@ -625,12 +627,40 @@ public sealed class AppShell : UserControl
                 RecentWorkspaces = _settings.RecentWorkspaces,
                 SessionListMode = _settings.SessionListMode,
                 PluginDirectory = normalized.Length > 0 ? normalized : null,
+                PluginFeedUrl = _settings.PluginFeedUrl,
             };
             _settings.Save(_store);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[shell] 保存插件目录失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>保存插件市场 / NuGet 源地址（P8e E2/E3）。</summary>
+    public void SavePluginFeedUrl(string? feedUrl)
+    {
+        try
+        {
+            var normalized = string.IsNullOrWhiteSpace(feedUrl) ? null : feedUrl.Trim();
+            _settings = new AppSettings
+            {
+                PaneSizes = _settings.PaneSizes,
+                RightbarWidth = _settings.RightbarWidth,
+                TranscriptView = _settings.TranscriptView,
+                CollapseTiming = _settings.CollapseTiming,
+                FoldedReplies = _settings.FoldedReplies,
+                ActiveWorkspace = _settings.ActiveWorkspace,
+                RecentWorkspaces = _settings.RecentWorkspaces,
+                SessionListMode = _settings.SessionListMode,
+                PluginDirectory = _settings.PluginDirectory,
+                PluginFeedUrl = normalized,
+            };
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存插件源地址失败：{ex.Message}");
         }
     }
 
@@ -738,6 +768,7 @@ public sealed class AppShell : UserControl
                 RecentWorkspaces = current.RecentWorkspaces,
                 SessionListMode = current.SessionListMode,
                 PluginDirectory = current.PluginDirectory,
+                PluginFeedUrl = current.PluginFeedUrl,
             };
             _settings.Save(_store);
         }

@@ -40,6 +40,9 @@ public sealed class AppSettings
     /// </remarks>
     public static string FilePath { get; } = System.IO.Path.Combine(DirectoryPath, "ui.json");
 
+    /// <summary>默认托管 UI 插件目录（<c>~/.dougong-desktop/plugins</c>，P8e E2/E3）。</summary>
+    public static string DefaultPluginsPath { get; } = System.IO.Path.Combine(DirectoryPath, "plugins");
+
     /// <summary>
     /// 三栏宽度百分比。
     /// </summary>
@@ -100,6 +103,10 @@ public sealed class AppSettings
     [JsonPropertyName("pluginDirectory")]
     public string? PluginDirectory { get; init; }
 
+    /// <summary>自定义插件市场 / NuGet v3 源地址（P8e E2/E3；null 时默认使用 nuget.org v3）。</summary>
+    [JsonPropertyName("pluginFeedUrl")]
+    public string? PluginFeedUrl { get; init; }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -159,6 +166,7 @@ public sealed class AppSettings
 
             var activeWorkspace = WorkspaceCatalog.NormalizePath(loaded.ActiveWorkspace);
             var pluginDir = WorkspaceCatalog.NormalizePath(loaded.PluginDirectory);
+            var feedUrl = string.IsNullOrWhiteSpace(loaded.PluginFeedUrl) ? null : loaded.PluginFeedUrl.Trim();
 
             return new AppSettings
             {
@@ -172,6 +180,7 @@ public sealed class AppSettings
                 RecentWorkspaces = recentWorkspaces is { Length: > 0 } ? recentWorkspaces : null,
                 SessionListMode = loaded.SessionListMode,
                 PluginDirectory = pluginDir.Length > 0 ? pluginDir : null,
+                PluginFeedUrl = feedUrl,
             };
         }
         catch

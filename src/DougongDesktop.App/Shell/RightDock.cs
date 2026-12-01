@@ -57,6 +57,7 @@ public sealed class RightDock : UserControl, IDisposable
         public const string Trajectory = "trajectory";
         public const string Context = "context";
         public const string Terminal = "terminal";
+        public const string Browser = "browser";
     }
 
     /// <summary>当前选中的 tab。</summary>
@@ -172,6 +173,7 @@ public sealed class RightDock : UserControl, IDisposable
         _tabRegistry.Register(new RightDockTabDescriptor(Keys.Trajectory, "轨迹", () => BuildTrajectoryTab(), Order: 40, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Tool, Origin: SlotOccupantOrigin.BuiltIn));
         _tabRegistry.Register(new RightDockTabDescriptor(Keys.Context, "上下文（未实现）", () => BuildNotImplemented(Keys.Context), Order: 50, Priority: 100, IsEnabled: false, Placement: RightDockTabPlacement.Tool, Origin: SlotOccupantOrigin.BuiltIn));
         _tabRegistry.Register(new RightDockTabDescriptor(Keys.Terminal, "终端", () => BuildTerminalTab(), Order: 60, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Document, Origin: SlotOccupantOrigin.BuiltIn));
+        _tabRegistry.Register(new RightDockTabDescriptor(Keys.Browser, "浏览器", () => BuildBrowserTab(), Order: 70, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Document, Origin: SlotOccupantOrigin.BuiltIn));
     }
 
     /// <summary>Dock 模式下的布局（仅 <c>DOUGONG_UI_DOCK=1</c> 时非空）。</summary>
@@ -364,7 +366,26 @@ public sealed class RightDock : UserControl, IDisposable
     }
 
     /// <summary>终端启动时的工作目录（默认当前工作区目录）。</summary>
-    public string WorkingDirectory { get; set; } = Environment.CurrentDirectory;
+    private string _workingDirectory = Environment.CurrentDirectory;
+    private readonly Dictionary<string, TerminalPanel> _terminals = new(WorkspaceCatalog.PathComparer);
+
+    public string WorkingDirectory
+    {
+        get => _workingDirectory;
+        set
+        {
+            var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value));
+            if (WorkspaceCatalog.PathComparer.Equals(path, _workingDirectory)) return;
+            _workingDirectory = path;
+            CurrentDirectory = string.Empty;
+            _latestDirectory = null;
+            _showingPreview = false;
+            SetTabContent(Keys.Files, BuildFilesTab());
+            _terminals.TryGetValue(path, out _terminal);
+            if (ActiveTab == Keys.Terminal || (_dockPanes.TryGetValue(Keys.Terminal, out var pane) && pane.Content is not null))
+                SetTabContent(Keys.Terminal, BuildTerminalTab());
+        }
+    }
 
     /// <summary>
     /// 终端面板（P8f F1–F4）。惰性创建——不点这个 tab 就不加载原生库、也不起 shell 进程；
@@ -375,13 +396,31 @@ public sealed class RightDock : UserControl, IDisposable
     /// <summary>终端面板实例（诊断与自检用）。</summary>
     public TerminalPanel? Terminal => _terminal;
 
-    /// <summary>回收右栏持有的外部资源（终端 PTY 子进程与插件槽位监听）。</summary>
+    /// <summary>
+    /// 内置浏览器面板（P8f F5）。惰性创建，跨 tab 切换保活，窗口关闭时通过 <see cref="Dispose"/> 回收。
+    /// </summary>
+    private BrowserPanel? _browser;
+
+    /// <summary>内置浏览器面板实例（诊断与自检用）。</summary>
+    public BrowserPanel? Browser => _browser;
+
+    /// <summary>切到浏览器 tab 并按安全白名单打开指定 URL。</summary>
+    public bool OpenUrlInBrowser(string url)
+    {
+        SelectTab(Keys.Browser);
+        return _browser?.Navigate(url) ?? false;
+    }
+
+    /// <summary>回收右栏持有的外部资源（终端 PTY 子进程、原生 WebView 与插件槽位监听）。</summary>
     public void Dispose()
     {
         _tabRegistry.Changed -= SyncTabsFromRegistry;
         UnbindPluginSlot();
-        _terminal?.Dispose();
+        foreach (var terminal in _terminals.Values) terminal.Dispose();
+        _terminals.Clear();
         _terminal = null;
+        _browser?.Dispose();
+        _browser = null;
     }
 
     /// <summary>
@@ -411,7 +450,7 @@ public sealed class RightDock : UserControl, IDisposable
     {
         if (_terminal is null)
         {
-            _terminal = new TerminalPanel(workingDirectory: WorkingDirectory);
+            _terminal = _terminals[WorkingDirectory] = new TerminalPanel(workingDirectory: WorkingDirectory);
 
             if (Environment.GetEnvironmentVariable("DOUGONG_UI_TERMINAL") is "1")
             {
@@ -425,6 +464,12 @@ public sealed class RightDock : UserControl, IDisposable
         }
 
         return _terminal;
+    }
+
+    private Control BuildBrowserTab()
+    {
+        _browser ??= new BrowserPanel();
+        return _browser;
     }
 
     /// <summary>切换 tab 并加载内容（两种承载方式都支持）。</summary>
@@ -514,9 +559,12 @@ public sealed class RightDock : UserControl, IDisposable
     }
 
     /// <summary>关闭文档预览，回到当前目录的文件树。</summary>
+    public event Action? FilePreviewClosed;
+
     public void CloseFilePreview()
     {
         if (!_showingPreview) return;
+        FilePreviewClosed?.Invoke();
         _showingPreview = false;
         SetTabContent(Keys.Files, BuildFilesTab(_latestDirectory));
     }
@@ -559,8 +607,7 @@ public sealed class RightDock : UserControl, IDisposable
     public void ApplyPlan(PlanItem? plan)
     {
         _latestPlan = plan;
-        if (_tabItems.TryGetValue(Keys.Plan, out var item))
-            item.Content = BuildPlanTab();
+        SetTabContent(Keys.Plan, BuildPlanTab());
     }
 
     private PlanItem? _latestPlan;
@@ -800,11 +847,10 @@ public sealed class RightDock : UserControl, IDisposable
     private WorkspaceChangedEvent? _latestDiff;
 
     /// <summary>把回合结束时的改动填进改动 tab。</summary>
-    public void ApplyWorkspaceChanges(WorkspaceChangedEvent changed)
+    public void ApplyWorkspaceChanges(WorkspaceChangedEvent? changed)
     {
         _latestDiff = changed;
-        if (_tabItems.TryGetValue(Keys.Changes, out var item))
-            item.Content = BuildChangesTab();
+        SetTabContent(Keys.Changes, BuildChangesTab());
     }
 
     private static IEnumerable<(string Key, string Value)> ParseArgs(string? json)

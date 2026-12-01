@@ -60,6 +60,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// <summary>当前连接状态。设置页要把它翻成中文再显示。</summary>
     private EngineConnectionState? _connectionState;
     private string? _selectedSessionId;
+    private string? _displayedSnapshotId;
+    private string? _fileNavigationRequest;
+    private readonly Dictionary<string, WorkspaceChangedEvent> _sessionChanges = new(StringComparer.Ordinal);
     private IReadOnlyList<SessionSummary>? _currentSessions;
     private readonly StatusCapsule _capsule = new();
     private readonly ConversationView _conversation = new();
@@ -85,6 +88,11 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// <summary>当前生效的 UI 插件扫描目录与来源说明。</summary>
     private string? _activePluginDir;
     private string _pluginDirSource = "未配置";
+
+    /// <summary>NuGet Flat Container 插件安装器与市场检索客户端（P8e E2/E3）。</summary>
+    private readonly NuGetPluginInstaller _pluginInstaller = new(activate: action => Avalonia.Threading.Dispatcher.UIThread.Invoke(action));
+    private readonly PluginMarketplaceClient _pluginMarketplace;
+    private CancellationTokenSource? _marketplaceSearchCts;
 
     /// <summary>已发现的 Skill 清单（用于 `/` 斜杠命令补全与调用卡片，P8d D7）。</summary>
     private IReadOnlyList<SkillInfo> _discoveredSkills = [];
@@ -193,6 +201,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             msg => Console.Error.WriteLine(msg),
             new DiagnosticsLog(),
             _contextMenus);
+        _pluginMarketplace = new PluginMarketplaceClient(installer: _pluginInstaller);
         RegisterBuiltInModules();
 
         var shell = new AppShell(_slots, _vm);
@@ -246,10 +255,18 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         _rightDock.WorkingDirectory = _workspaceOwner.ActiveWorkspace ?? Environment.CurrentDirectory;
         _rightDock.DirectoryRequested += path => _ = RequestDirectoryAsync(path);
         _rightDock.DirectoryUpRequested += path => _ = RequestDirectoryAsync(path);
+        _rightDock.FilePreviewClosed += () => _fileNavigationRequest = null;
         _rightDock.FileSelected += path => _ = RequestFilePreviewAsync(path);
 
-        // 窗口关闭时回收右栏持有的 PTY 子进程，不留孤儿 shell。
-        Closed += (_, _) => _rightDock.Dispose();
+        // 窗口关闭时回收右栏持有的 PTY 子进程与插件市场网络句柄，不留孤儿 shell。
+        Closed += (_, _) =>
+        {
+            _marketplaceSearchCts?.Cancel();
+            _marketplaceSearchCts?.Dispose();
+            _pluginMarketplace.Dispose();
+            _pluginInstaller.Dispose();
+            _rightDock.Dispose();
+        };
 
         // 消息反馈 → 引擎（宿主侧只落本地诊断，不改会话状态）
         _conversation.FeedbackRequested += (itemId, rating, reason) =>
@@ -257,9 +274,15 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
         LoadUiPlugins();
 
-        // 设置页 / 插件管理页自检：直接切到对应面板，省得手动点侧栏。
+        // 设置页 / 插件管理页 / 插件市场自检：直接切到对应面板，省得手动点侧栏。
         if (Environment.GetEnvironmentVariable("DOUGONG_UI_SETTINGS") is "1")
             _vm.ActivePanel = "settings";
+        else if (Environment.GetEnvironmentVariable("DOUGONG_UI_MARKETPLACE") is "1")
+        {
+            _vm.ActivePanel = "plugins";
+            _pluginsView?.SelectSection(1);
+            SeedSelfTestMarketplace();
+        }
         else if (Environment.GetEnvironmentVariable("DOUGONG_UI_PLUGINS_PAGE") is "1")
             _vm.ActivePanel = "plugins";
 
@@ -354,6 +377,35 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 Phase: GoalPhaseKind.Active,
                 RoundsStarted: 2,
                 MaxGoalRounds: 8));
+        }
+
+        // 分页加载自检（P8g M14）：构造 16 轮历史会话，验证顶部「加载更早」与右侧未加载刻度
+        if (Environment.GetEnvironmentVariable("DOUGONG_UI_PAGINATION") is "1")
+        {
+            var baseTime = DateTimeOffset.Now.AddMinutes(-32);
+            var turns = Enumerable.Range(1, 16)
+                .Select(i => new TurnSnapshot(
+                    Id: $"turn-page-{i:D2}",
+                    StartedAt: baseTime.AddMinutes(i * 2 - 2),
+                    Status: TurnStatus.Completed,
+                    Items:
+                    [
+                        new UserMessageItem
+                        {
+                            Id = $"u-page-{i:D2}",
+                            At = baseTime.AddMinutes(i * 2 - 2),
+                            Text = $"第 {i} 轮提问：演示消息分页与滚动锚点补偿",
+                        },
+                        new AssistantMessageItem
+                        {
+                            Id = $"a-page-{i:D2}",
+                            At = baseTime.AddMinutes(i * 2 - 1),
+                            Text = $"第 {i} 轮回复：点击顶部「加载更早」将向前加载历史轮次，同时保持当前阅读位置不跳动。",
+                            IsStreaming = false,
+                        },
+                    ]))
+                .ToArray();
+            _conversation.LoadSessionTurns(turns);
         }
 
         // 后台任务自检（P8d D5）：灌入运行中与已完成任务及流式输出，便于无 provider 预览
@@ -537,6 +589,15 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _rightDock.SelectTab(RightDock.Keys.Trajectory);
                 Console.Error.WriteLine(
                     $"[shell] 轨迹面板 轮次={_rightDock.Trajectory?.TurnCount ?? 0}");
+            }
+
+            if (Environment.GetEnvironmentVariable("DOUGONG_UI_BROWSER") is { Length: > 0 } browserArg)
+            {
+                _rightDock.SelectTab(RightDock.Keys.Browser);
+                if (browserArg != "1")
+                    _rightDock.OpenUrlInBrowser(browserArg);
+                Console.Error.WriteLine(
+                    $"[shell] 浏览器面板 内核={_rightDock.Browser?.Adapter.EngineName} 已附着={_rightDock.Browser?.IsNativeAttached}");
             }
 
             if (Environment.GetEnvironmentVariable("DOUGONG_UI_NAV") is "1")
@@ -856,7 +917,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         return _settingsView;
     }
 
-    /// <summary>构建（并补齐数据）插件管理面板（P8e E1）。</summary>
+    /// <summary>构建（并补齐数据）插件管理与市场面板（P8e E1 + E2 + E3）。</summary>
     private Control BuildPluginsPanel()
     {
         if (_pluginsView is null)
@@ -866,6 +927,13 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _pluginsView.ReloadRequested += ReloadUiPlugins;
             _pluginsView.BrowseDirectoryRequested += () => _ = PickPluginDirectoryAsync();
             _pluginsView.ClearDirectoryRequested += ClearPluginDirectory;
+            _pluginsView.MarketplaceSearchRequested += query => _ = SearchMarketplaceAsync(query);
+            _pluginsView.MarketplaceFeedChanged += OnMarketplaceFeedChanged;
+            _pluginsView.MarketplaceInstallRequested += entry => _ = InstallMarketplaceEntryAsync(entry);
+            _pluginsView.NuGetPackageInstallRequested += (id, ver) => _ = InstallNuGetPackageAsync(id, ver);
+            _pluginsView.InstallLocalPackageRequested += () => _ = PickAndInstallLocalNupkgAsync();
+            _pluginsView.UninstallPackageRequested += UninstallNuGetPackage;
+            _pluginsView.SetFeedUrl(ResolvePluginFeedUrl());
         }
 
         RefreshPluginsViews();
@@ -876,14 +944,279 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     private void RefreshPluginsViews()
     {
         var filter = _pluginsView?.CurrentFilter ?? PluginFilterKind.All;
-        _pluginsView?.Apply(PluginManagerCatalog.Build(
-            BuiltInModules.All,
-            _uiPlugins.Loaded,
-            _lastPluginResults,
-            _activePluginDir,
-            _pluginDirSource,
-            filter));
+        var installedPackages = NuGetPluginInstaller.ListInstalled(_activePluginDir);
+        _pluginsView?.Apply(
+            PluginManagerCatalog.Build(
+                BuiltInModules.All,
+                _uiPlugins.Loaded,
+                _lastPluginResults,
+                _activePluginDir,
+                _pluginDirSource,
+                filter),
+            installedPackages);
         _settingsView?.SetPlugins(_uiPlugins.Loaded);
+    }
+
+    /// <summary>解析当前生效的插件市场 / NuGet 源地址。</summary>
+    private string ResolvePluginFeedUrl()
+    {
+        var envFeed = Environment.GetEnvironmentVariable("DOUGONG_PLUGIN_FEED");
+        if (!string.IsNullOrWhiteSpace(envFeed))
+            return envFeed.Trim();
+
+        if (!string.IsNullOrWhiteSpace(Shell?.Settings.PluginFeedUrl))
+            return Shell.Settings.PluginFeedUrl.Trim();
+
+        return NuGetPluginInstaller.DefaultServiceIndexUrl;
+    }
+
+    /// <summary>确保有可用的落盘安装目录（未配置时自动启用默认托管目录）。</summary>
+    private string EnsurePluginInstallDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(_activePluginDir))
+        {
+            Directory.CreateDirectory(_activePluginDir);
+            return _activePluginDir;
+        }
+
+        var defaultDir = AppSettings.DefaultPluginsPath;
+        Directory.CreateDirectory(defaultDir);
+        _activePluginDir = defaultDir;
+        _pluginDirSource = "默认托管目录";
+        Shell?.SavePluginDirectory(defaultDir);
+        return defaultDir;
+    }
+
+    /// <summary>在插件市场中异步检索并更新界面。</summary>
+    private async Task SearchMarketplaceAsync(string query)
+    {
+        if (_pluginsView is null) return;
+
+        _marketplaceSearchCts?.Cancel();
+        _marketplaceSearchCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _marketplaceSearchCts = cts;
+
+        var feedUrl = ResolvePluginFeedUrl();
+        _pluginsView.ClearMarketplaceStatus();
+        _pluginsView.SetMarketplaceLoading(true, $"正在从 {feedUrl} 检索…");
+
+        var result = await _pluginMarketplace.SearchAsync(query, feedUrl, includePrerelease: true, ct: cts.Token);
+        if (cts.IsCancellationRequested) return;
+
+        var installedPackages = NuGetPluginInstaller.ListInstalled(_activePluginDir);
+        await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            _pluginsView?.ApplyMarketplaceResult(result, installedPackages);
+        });
+    }
+
+    /// <summary>切换插件市场 / NuGet 源地址并持久化。</summary>
+    private void OnMarketplaceFeedChanged(string? feedUrl)
+    {
+        Shell?.SavePluginFeedUrl(feedUrl);
+        _pluginsView?.SetFeedUrl(ResolvePluginFeedUrl());
+        _ = SearchMarketplaceAsync(_pluginsView?.MarketplaceSearchField.Text?.Trim() ?? string.Empty);
+    }
+
+    /// <summary>从插件市场条目安装或更新插件包，并立即热加载。</summary>
+    private async Task InstallMarketplaceEntryAsync(MarketplacePluginEntry entry)
+    {
+        if (_pluginsView is null) return;
+
+        _pluginsView.SetPackageInstalling(entry.PackageId, true);
+        _pluginsView.SetMarketplaceStatus(
+            TKCode.Arc.AlertTone.Info,
+            "正在安装插件包",
+            $"正在下载并解包 {entry.PackageId} {entry.Version}…");
+
+        try
+        {
+            var installRoot = EnsurePluginInstallDirectory();
+            NuGetPackageInstallResult result;
+
+            if (!string.IsNullOrWhiteSpace(entry.LocalPackagePath) && File.Exists(entry.LocalPackagePath))
+            {
+                result = await Task.Run(() => _pluginInstaller.InstallFromNupkgFile(
+                    entry.LocalPackagePath,
+                    installRoot,
+                    sourceLabel: entry.SourceName,
+                    loader: _uiPlugins, expectedPackageId: entry.PackageId, expectedVersion: entry.Version));
+            }
+            else
+            {
+                var feedUrl = string.IsNullOrWhiteSpace(entry.SourceUrl)
+                    ? ResolvePluginFeedUrl()
+                    : entry.SourceUrl;
+                result = await _pluginInstaller.InstallAsync(
+                    entry.PackageId,
+                    entry.Version,
+                    installRoot,
+                    feedUrl,
+                    loader: _uiPlugins);
+            }
+
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                HandleNuGetInstallResult(entry.PackageId, result));
+        }
+        finally
+        {
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                _pluginsView?.SetPackageInstalling(entry.PackageId, false));
+        }
+    }
+
+    /// <summary>按 NuGet 包 ID（与可选版本）经 Flat Container 直接安装并热加载。</summary>
+    private async Task InstallNuGetPackageAsync(string packageId, string? version)
+    {
+        if (_pluginsView is null) return;
+
+        _pluginsView.SetPackageInstalling(packageId, true);
+        _pluginsView.SetMarketplaceStatus(
+            TKCode.Arc.AlertTone.Info,
+            "正在通过 NuGet 安装",
+            $"正在从插件源拉取 {packageId}{(version is null ? "（最新稳定版）" : " " + version)}…");
+
+        try
+        {
+            var installRoot = EnsurePluginInstallDirectory();
+            var feedUrl = ResolvePluginFeedUrl();
+            var result = await _pluginInstaller.InstallAsync(
+                packageId,
+                version,
+                installRoot,
+                feedUrl,
+                loader: _uiPlugins);
+
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                HandleNuGetInstallResult(packageId, result));
+        }
+        finally
+        {
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                _pluginsView?.SetPackageInstalling(packageId, false));
+        }
+    }
+
+    /// <summary>打开系统文件选择器挑选本地 <c>.nupkg</c> 文件并离线安装。</summary>
+    private async Task PickAndInstallLocalNupkgAsync()
+    {
+        try
+        {
+            var provider = StorageProvider;
+            if (provider is null || !provider.CanOpen) return;
+
+            var picked = await provider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+            {
+                Title = "选择本地 .nupkg 插件包",
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new Avalonia.Platform.Storage.FilePickerFileType("NuGet 插件包")
+                    {
+                        Patterns = ["*.nupkg"],
+                    },
+                ],
+            });
+
+            var localPath = picked.FirstOrDefault()?.Path.LocalPath;
+            if (string.IsNullOrWhiteSpace(localPath)) return;
+
+            var installRoot = EnsurePluginInstallDirectory();
+            var result = await Task.Run(() => _pluginInstaller.InstallFromNupkgFile(
+                localPath,
+                installRoot,
+                loader: _uiPlugins));
+
+            HandleNuGetInstallResult(result.Package?.PackageId ?? Path.GetFileName(localPath), result);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui-plugin] 安装本地 .nupkg 失败：{ex.Message}");
+            _pluginsView?.SetMarketplaceStatus(
+                TKCode.Arc.AlertTone.Danger,
+                "本地包安装失败",
+                ex.Message);
+        }
+    }
+
+    /// <summary>卸载 NuGet 托管插件包（先热卸载 ALC 再删磁盘目录）。</summary>
+    private void UninstallNuGetPackage(string packageId)
+    {
+        if (string.IsNullOrWhiteSpace(_activePluginDir)) return;
+
+        var removed = NuGetPluginInstaller.Uninstall(_activePluginDir, packageId, _uiPlugins);
+        if (!removed)
+        {
+            _pluginsView?.SetMarketplaceStatus(
+                TKCode.Arc.AlertTone.Warning,
+                "卸载未完成",
+                $"请确认 {packageId} 的安装目录存在、可写且未被占用。");
+            return;
+        }
+
+        Console.Error.WriteLine($"[ui-plugin] 已卸载并移除 NuGet 包：{packageId}");
+        _pluginsView?.SetMarketplaceStatus(
+            TKCode.Arc.AlertTone.Success,
+            "已卸载插件包",
+            $"已卸载 {packageId} 并释放对应插件槽位。");
+        RefreshPluginsViews();
+    }
+
+    private void HandleNuGetInstallResult(string packageId, NuGetPackageInstallResult result)
+    {
+        if (!result.Succeeded || result.Package is null)
+        {
+            Console.Error.WriteLine($"[ui-plugin] 安装 {packageId} 失败：{result.Error}");
+            _pluginsView?.SetMarketplaceStatus(
+                TKCode.Arc.AlertTone.Danger,
+                $"安装 {packageId} 失败",
+                result.Error ?? "未知错误");
+            return;
+        }
+
+        _lastPluginResults = [.. _lastPluginResults, .. result.LoadResults];
+        var loadedCount = result.LoadResults.Count(r => r.Status == ExtensionLoadStatus.Loaded);
+        var failedCount = result.LoadResults.Count(r => r.Status is ExtensionLoadStatus.Failed or ExtensionLoadStatus.Rejected or ExtensionLoadStatus.Ambiguous);
+
+        var summary = loadedCount > 0
+            ? $"已安装 {result.Package.PackageId} v{result.Package.Version}（{result.Package.TargetFramework}），并立即热加载 {loadedCount} 个 UI 插件。"
+            : failedCount > 0
+                ? $"已解包 {result.Package.PackageId} v{result.Package.Version}，但加载出现 {failedCount} 条异常，请查看「目录与诊断」。"
+                : $"已解包 {result.Package.PackageId} v{result.Package.Version}（{result.Package.TargetFramework}），包内不含 IDesktopUiExtension 实现。";
+
+        Console.Error.WriteLine($"[ui-plugin] {summary}");
+        _pluginsView?.SetMarketplaceStatus(
+            failedCount > 0 ? TKCode.Arc.AlertTone.Warning : TKCode.Arc.AlertTone.Success,
+            loadedCount > 0 ? "插件已安装并生效" : "插件包已解包",
+            summary);
+        RefreshPluginsViews();
+    }
+
+    /// <summary>无外网自检用：在 <c>DOUGONG_UI_MARKETPLACE=1</c> 下填充示例市场结果便于视觉验收。</summary>
+    private void SeedSelfTestMarketplace()
+    {
+        if (_pluginsView is null) return;
+        var sample = new MarketplaceSearchResult(
+            Query: "dougong",
+            FeedUrl: ResolvePluginFeedUrl(),
+            SourceLabel: "自检索引",
+            Entries:
+            [
+                new MarketplacePluginEntry(
+                    PackageId: "Sample.Dougong.RightPanel",
+                    Version: "1.2.0",
+                    Title: "示例右栏扩展",
+                    Description: "往右栏停靠面注册自定义预览与快捷操作",
+                    Authors: "Dougong Community",
+                    Tags: ["dougong", "ui-plugin", "right-dock"],
+                    Downloads: 12400,
+                    SourceName: "自检索引",
+                    SourceUrl: NuGetPluginInstaller.DefaultServiceIndexUrl,
+                    SlotHint: ReservedSlots.RightDockTabs),
+            ],
+            TotalHits: 1);
+        _pluginsView.ApplyMarketplaceResult(sample, NuGetPluginInstaller.ListInstalled(_activePluginDir));
     }
 
     /// <summary>卸载指定第三方 UI 插件并同步刷新视图。</summary>
@@ -950,7 +1283,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         _ when module.Id == "builtin.settings" => BuildSettingsPanel(),
 
         BuiltInModuleKind.Sidebar => SidebarView.Build(
-            _currentSessions, _connectionDetail, _selectedSessionId, OnSidebarSelect, _workspaceOwner),
+            _currentSessions, _connectionDetail, _selectedSessionId, OnSidebarSelect, _workspaceOwner, _contextMenus),
 
         BuiltInModuleKind.StatusCapsule => _capsule,
 
@@ -986,6 +1319,11 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         {
             dir = Shell.Settings.PluginDirectory;
             _pluginDirSource = "本地设置";
+        }
+        else if (Directory.Exists(AppSettings.DefaultPluginsPath))
+        {
+            dir = AppSettings.DefaultPluginsPath;
+            _pluginDirSource = "默认托管目录";
         }
         else
         {
@@ -1172,7 +1510,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 RefreshTrajectory();
                 break;
 
-            case WorkspaceChangedEvent changed when changed.SessionId is null || changed.SessionId == _selectedSessionId:
+            case WorkspaceChangedEvent changed:
+                if (changed.SessionId is { } owner)
+                {
+                    _sessionChanges[owner] = changed;
+                    if (owner != _selectedSessionId) break;
+                }
                 Console.Error.WriteLine(
                     changed.HasChanges
                         ? $"[ui] 本回合改动：{changed.Diff}"
@@ -1181,7 +1524,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _conversation.Deliverables.Apply(changed.HasChanges ? changed.Files : null);
                 break;
 
-            case DirectoryListedEvent listed:
+            case DirectoryListedEvent listed when listed.RequestId is not null && listed.RequestId == _fileNavigationRequest:
                 Console.Error.WriteLine(
                     $"[ui] 目录 '{listed.Path}'：{listed.Entries.Count} 项" +
                     (listed.Error is { Length: > 0 } ? $"（错误：{listed.Error}）" : ""));
@@ -1199,7 +1542,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _conversation.Composer.SetMentionGroups(ContextItemProjection.Groups);
                 break;
 
-            case FileReadEvent fileRead:
+            case FileReadEvent fileRead when fileRead.RequestId is not null && fileRead.RequestId == _fileNavigationRequest:
                 _rightDock.ApplyFilePreview(fileRead);
                 break;
 
@@ -1261,11 +1604,10 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                     _conversation.OnTurnStarted();
                 else if (!opened.Snapshot.IsRunning && _conversation.IsTurnRunning)
                     _conversation.OnTurnEnded();
-                // 切会话：先清空再重放快照里的条目
-                _conversation.Clear();
-                foreach (var turn in opened.Snapshot.Turns)
-                    foreach (var item in turn.Items)
-                        _conversation.Add(item, turn.Id);
+                // 切会话：按分页窗口载入快照（P8g M14），首屏展示最新一页，更早轮次支持「加载更早」与锚点补偿
+                _conversation.LoadSessionTurns(opened.Snapshot.Turns, preserveReadingPosition: _displayedSnapshotId == opened.Snapshot.Id);
+                _displayedSnapshotId = opened.Snapshot.Id;
+                _rightDock.ApplyPlan(opened.Snapshot.Turns.SelectMany(t => t.Items).OfType<PlanItem>().LastOrDefault());
                 _trajectory.LoadSnapshot(opened.Snapshot);
                 RefreshTrajectory();
 
@@ -1328,7 +1670,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 // （AssistantMarkdown.tsx:152-154）；失败走的是 turn-error
                 // 那一行，不重复标。这里只认 Cancelled。
                 if (done.Status == TurnStatus.Cancelled)
-                    _conversation.MarkLastAssistantStopped();
+                    _conversation.MarkLastAssistantStopped(done.TurnId);
 
                 _trajectory.OnTurnCompleted(done.TurnId, done.Status, DateTimeOffset.Now);
                 RefreshTrajectory();
@@ -1673,6 +2015,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             },
             new()
             {
+                Id = "browser",
+                Name = "browser",
+                Description = "打开右栏内置浏览器（可附带网址，例如 /browser http://localhost:3000）",
+            },
+            new()
+            {
                 Id = "settings",
                 Name = "settings",
                 Description = "打开设置",
@@ -1743,6 +2091,13 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _vm.ActivePanel = "plugins";
                 break;
 
+            case "browser":
+                if (!string.IsNullOrWhiteSpace(extraText))
+                    _rightDock.OpenUrlInBrowser(extraText.Trim());
+                else
+                    _rightDock.SelectTab(RightDock.Keys.Browser);
+                break;
+
             case "settings":
                 _vm.ActivePanel = "settings";
                 break;
@@ -1764,11 +2119,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// <summary>请求某个目录的内容（右栏文件树）。</summary>
     private async Task RequestDirectoryAsync(string path)
     {
+        var request = _fileNavigationRequest = Guid.NewGuid().ToString("N");
         try
         {
             await _engine.SendAsync(new ListDirectoryCommand
             {
-                RequestId = Guid.NewGuid().ToString("N"),
+                RequestId = request,
                 Path = path,
                 Workspace = _workspaceOwner.ActiveWorkspace,
             });
@@ -1776,6 +2132,11 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[ui] 列目录失败：{ex.Message}");
+            if (_fileNavigationRequest == request)
+                _rightDock.ApplyDirectory(new DirectoryListedEvent
+                {
+                    Sequence = 0, RequestId = request, Path = path, Entries = [], Error = ex.Message,
+                });
         }
     }
 
@@ -1783,11 +2144,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     private async Task RequestFilePreviewAsync(string path)
     {
         _rightDock.ShowFileLoading(path);
+        var request = _fileNavigationRequest = Guid.NewGuid().ToString("N");
         try
         {
             await _engine.SendAsync(new ReadFileCommand
             {
-                RequestId = Guid.NewGuid().ToString("N"),
+                RequestId = request,
                 Path = path,
                 Workspace = _workspaceOwner.ActiveWorkspace,
             });
@@ -1795,6 +2157,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[ui] 读取文件预览失败：{ex.Message}");
+            if (_fileNavigationRequest != request) return;
             _rightDock.ApplyFilePreview(new FileReadEvent
             {
                 Sequence = 0,
@@ -1912,6 +2275,15 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
     private void SelectSession(string? sessionId)
     {
+        if (_selectedSessionId != sessionId || sessionId is null)
+        {
+            _displayedSnapshotId = null;
+            _rightDock.CloseFilePreview();
+            _fileNavigationRequest = null;
+            _rightDock.ApplyPlan(null);
+            _rightDock.ApplyWorkspaceChanges(sessionId is not null ? _sessionChanges.GetValueOrDefault(sessionId) : null);
+            _ = RequestDirectoryAsync(string.Empty);
+        }
         _selectedCreateRequest = null;
         _selectedSessionId = sessionId;
         _engine.AttachedSessionId = sessionId;
@@ -1942,6 +2314,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     private void OnWorkspaceChanged(string workspace)
     {
         _rightDock.WorkingDirectory = workspace;
+        _conversation.Composer.SetContextItems([]);
         Shell?.SaveWorkspacePreferences(
             _workspaceOwner.ActiveWorkspace,
             _workspaceOwner.RecentWorkspaces,

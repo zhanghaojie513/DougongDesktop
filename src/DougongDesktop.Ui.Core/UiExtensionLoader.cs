@@ -55,7 +55,10 @@ public sealed class UiExtensionLoader : IDisposable
     /// <summary>
     /// 从一个目录加载全部 UI 插件。
     /// </summary>
-    /// <param name="directory">插件目录，扫 <c>*.dll</c>（不递归）。</param>
+    /// <param name="directory">
+    /// 插件目录：扫顶层 <c>*.dll</c>，并自动加载由 <see cref="NuGetPluginInstaller"/>
+    /// 解包的子目录（含 <c>.dougong-package.json</c> 清单的包目录）。
+    /// </param>
     /// <returns>每个 dll 一个结果，不因单个失败中断整批。</returns>
     public IReadOnlyList<ExtensionLoadResult> LoadFromDirectory(string directory)
     {
@@ -63,12 +66,25 @@ public sealed class UiExtensionLoader : IDisposable
             throw new DirectoryNotFoundException($"UI 插件目录不存在：{directory}");
 
         // 排序保证结果稳定：文件系统枚举顺序跨平台不一致
-        var assemblies = Directory
-            .EnumerateFiles(directory, "*.dll", SearchOption.TopDirectoryOnly)
-            .OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        var assemblies = new List<string>(
+            Directory.EnumerateFiles(directory, "*.dll", SearchOption.TopDirectoryOnly)
+                .OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase));
 
-        var results = new List<ExtensionLoadResult>(assemblies.Length);
+        // 扫描 NuGet 安装器解包的独立版本目录（每个包有独立清单，互不干扰依赖 DLL）
+        foreach (var manifest in NuGetPluginInstaller.PackageManifests(directory)
+                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+        {
+            var pkgDir = Path.GetDirectoryName(manifest);
+            if (string.IsNullOrEmpty(pkgDir)) continue;
+            if (string.Equals(Path.GetFullPath(pkgDir), Path.GetFullPath(directory), StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            assemblies.AddRange(
+                Directory.EnumerateFiles(pkgDir, "*.dll", SearchOption.TopDirectoryOnly)
+                    .OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase));
+        }
+
+        var results = new List<ExtensionLoadResult>(assemblies.Count);
 
         foreach (var path in assemblies)
             results.Add(LoadOne(path));
@@ -83,7 +99,7 @@ public sealed class UiExtensionLoader : IDisposable
     /// <b>先探类型再注册</b>：辅助 dll（不含 <see cref="IDesktopUiExtension"/> 实现）
     /// 要跳过而不是报错——一个插件包里通常有依赖 dll，那是正常情况。
     /// </remarks>
-    private ExtensionLoadResult LoadOne(string assemblyPath)
+    internal ExtensionLoadResult LoadOne(string assemblyPath)
     {
         var fileName = Path.GetFileName(assemblyPath);
 
@@ -118,7 +134,7 @@ public sealed class UiExtensionLoader : IDisposable
                 return ExtensionLoadResult.Ambiguous(fileName, [.. types.Select(t => t.FullName!)]);
             }
 
-            return Instantiate(types[0], context, fileName);
+            return Instantiate(types[0], context, fileName, assemblyPath);
         }
         catch (Exception ex)
         {
@@ -139,7 +155,7 @@ public sealed class UiExtensionLoader : IDisposable
         var context = new ExtensionLoadContext(typeof(IDesktopUiExtension).Assembly.Location);
         try
         {
-            return RegisterCore(extension, context, sourceFile, ownsContext: true);
+            return RegisterCore(extension, context, sourceFile, sourcePath: sourceFile, ownsContext: true);
         }
         catch
         {
@@ -148,7 +164,7 @@ public sealed class UiExtensionLoader : IDisposable
         }
     }
 
-    private ExtensionLoadResult Instantiate(Type type, ExtensionLoadContext context, string fileName)
+    private ExtensionLoadResult Instantiate(Type type, ExtensionLoadContext context, string fileName, string assemblyPath)
     {
         IDesktopUiExtension extension;
         try
@@ -161,11 +177,11 @@ public sealed class UiExtensionLoader : IDisposable
             return ExtensionLoadResult.Failed(fileName, $"构造失败：{ex.Message}");
         }
 
-        return RegisterCore(extension, context, fileName, ownsContext: false);
+        return RegisterCore(extension, context, fileName, sourcePath: assemblyPath, ownsContext: false);
     }
 
     private ExtensionLoadResult RegisterCore(
-        IDesktopUiExtension extension, ExtensionLoadContext context, string fileName, bool ownsContext)
+        IDesktopUiExtension extension, ExtensionLoadContext context, string fileName, string? sourcePath, bool ownsContext)
     {
         // 来源由加载器声明，不看插件怎么说
         const SlotOccupantOrigin origin = SlotOccupantOrigin.Installed;
@@ -229,7 +245,7 @@ public sealed class UiExtensionLoader : IDisposable
             ["priority"] = priority,
         });
 
-        var loaded = new LoadedExtension(extension, context, combinedHandle, fileName, origin);
+        var loaded = new LoadedExtension(extension, context, combinedHandle, fileName, origin, sourcePath);
         _loaded.Add(loaded);
         _log($"[ui-plugin] 已加载 {extension.Id}（{extension.DisplayName}）→ {extension.SlotKey}");
 
@@ -278,14 +294,18 @@ public sealed class UiExtensionLoader : IDisposable
     {
         var loaded = _loaded.FirstOrDefault(l => l.Extension.Id == extensionId);
         if (loaded is null) return false;
+        Unload(loaded);
+        return true;
+    }
 
+    internal void Unload(LoadedExtension loaded)
+    {
         // SlotOccupant.Template 持有插件的委托，不释放就阻止 ALC 回收
         loaded.Handle.Dispose();
         loaded.Context.Unload();
         _loaded.Remove(loaded);
 
-        _log($"[ui-plugin] 已卸载 {extensionId}");
-        return true;
+        _log($"[ui-plugin] 已卸载 {loaded.Extension.Id}");
     }
 
     public void Dispose()
@@ -310,14 +330,29 @@ public sealed class UiExtensionLoader : IDisposable
     private sealed class ExtensionLoadContext(string assemblyPath) : AssemblyLoadContext(isCollectible: true)
     {
         private readonly AssemblyDependencyResolver _resolver = new(assemblyPath);
+        private readonly string? _assemblyDir = Path.GetDirectoryName(assemblyPath);
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {
             // 宿主已加载的一律共用，否则跨 ALC 类型同一性丢失
             var shared = AppDomain.CurrentDomain.GetAssemblies()
                 .FirstOrDefault(a => a.GetName().Name == assemblyName.Name);
+            if (shared is not null)
+                return shared;
 
-            return shared;
+            // NuGet 包自带的私有依赖优先在包目录内解析进独立可回收 ALC
+            var resolved = _resolver.ResolveAssemblyToPath(assemblyName);
+            if (resolved is not null && File.Exists(resolved))
+                return LoadFromAssemblyPath(resolved);
+
+            if (!string.IsNullOrEmpty(_assemblyDir) && !string.IsNullOrEmpty(assemblyName.Name))
+            {
+                var sibling = Path.Combine(_assemblyDir, assemblyName.Name + ".dll");
+                if (File.Exists(sibling))
+                    return LoadFromAssemblyPath(sibling);
+            }
+
+            return null;
         }
 
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
@@ -444,7 +479,8 @@ public sealed record LoadedExtension(
     AssemblyLoadContext Context,
     IDisposable Handle,
     string AssemblyFile,
-    SlotOccupantOrigin Origin);
+    SlotOccupantOrigin Origin,
+    string? SourcePath = null);
 
 /// <summary>单个 dll 的加载结果。</summary>
 public sealed record ExtensionLoadResult(

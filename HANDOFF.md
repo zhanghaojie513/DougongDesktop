@@ -4,7 +4,7 @@
 > 目标：读完之后能立刻构建、跑检查、知道现在停在哪、下一步做什么。
 >
 > 写于 2026-11-05，2026-11-06 修订（Mac 实测结论 + Arc 0.4.0 + 组件重扫）。
-> **当前状态：158 条检查全绿（架构守卫 93 + 无头 UI 65），构建 0 警告 0 错误。**
+> **当前状态：166 条检查全绿（架构守卫 93 + 无头 UI 73），构建 0 警告 0 错误。**
 
 ---
 
@@ -52,7 +52,7 @@ scripts/rebuild.sh DougongDesktop.slnx Release
 scripts/all-checks.sh
 ```
 
-**期望**：`ALL CHECKS PASS`，架构守卫 93 条 + 无头 UI 65 条（两者正向/反证都对齐）。
+**期望**：`ALL CHECKS PASS`，架构守卫 93 条 + 无头 UI 73 条（两者正向/反证都对齐）。
 
 `all-checks.sh` 做两件事——正向跑一遍，再用 `--break=<slug>` 逐条破坏，
 确认**每条检查真的会红**。反证不生效会被判 FAIL（"检查抓不到真违规"）。
@@ -80,6 +80,7 @@ DOUGONG_UI_SELFTEST=1 src/DougongDesktop.App/bin/Release/net11.0/DougongDesktop.
 | `DOUGONG_UI_JOBS=1` | 注入示例后台任务与流式输出，验证可展开后台任务托盘（P8d D5） |
 | `DOUGONG_UI_SKILL=1` | 注入示例 Skill 斜杠命令与 Skill 调用卡片（P8d D7） |
 | `DOUGONG_UI_DELIVERABLE=1` | 注入示例回合交付物与行级 diff（P8d D3） |
+| `DOUGONG_UI_PAGINATION=1` | 注入 16 轮分页历史，验证顶部「加载更早」按钮、锚点补偿与 M13 未加载刻度（P8g M14） |
 | `DOUGONG_UI_STRESS=N` | 灌 N 条，验证虚拟化（1000 条只建少量容器） |
 | `DOUGONG_UI_NAV=1` | 驱动目录导航：根 → `src/` → 回退，验证累加与复位 |
 | `DOUGONG_UI_RUNNING=1\|2` | `1` 只看运行状态行；`2` 走完整流程（起→停→标已停止） |
@@ -88,8 +89,10 @@ DOUGONG_UI_SELFTEST=1 src/DougongDesktop.App/bin/Release/net11.0/DougongDesktop.
 | `DOUGONG_UI_PROBE=1` | 打开**组件探针窗口**（不启动主界面）。单独验某个 Arc 控件，绕开虚拟化 |
 | `DOUGONG_UI_SETTINGS=1` | 启动时直接切到设置面板（省得手动点侧栏） |
 | `DOUGONG_UI_PLUGINS_PAGE=1` | 启动时直接切到插件管理面板（P8e E1） |
+| `DOUGONG_UI_MARKETPLACE=1` | 启动时直接切到插件市场分区并注入示例索引结果（P8e E2/E3） |
 | `DOUGONG_SETTINGS_SECTION=N` | 设置页默认选中第 N 个分区（0=提供商 1=权限 2=外观 3=诊断） |
 | `DOUGONG_UI_TERMINAL=1` | 启动时切到右栏终端 tab，并灌一段带转义序列的内容 |
+| `DOUGONG_UI_BROWSER=1\|<url>` | 启动时切到右栏内置浏览器 tab（传网址时自动校验并导航，P8f F5） |
 | `DOUGONG_UI_TRAJECTORY=1` | 启动时切到右栏轨迹 tab（配合 `DOUGONG_UI_SELFTEST=1` 可无 provider 验收） |
 | `DOUGONG_UI_DOCK=1` | 右栏改用 Arc 的 `DockLayout`（分裂标签树，P8e E4）而非平铺 `Tabs` |
 
@@ -228,20 +231,20 @@ Mac 上直接 `./scripts/rebuild.sh` 就是 `permission denied`。
 
 ## 五、当前进度
 
-### 总览（158 条检查全绿）
+### 总览（166 条检查全绿）
 
 | 阶段 | 状态 |
 |---|---|
 | P0–P7 | ✅ 完成（含五次复检修正） |
 | P8a 布局骨架 | ✅ 11/13（1 项等上游，1 项明确不做，待办清零） |
 | P8b 会话与输入 | ✅ 5/6（引用来源无数据） |
-| **P8g 中区会话域** | 🟡 **15 ✅ / 1 🟡 / 1 ⬜ / 6 ➖** |
+| **P8g 中区会话域** | 🟡 **16 ✅ / 1 🟡 / 0 ⬜ / 6 ➖**（97%，`⬜` 清零） |
 | P8c 设置域 | ✅ 6 ✅ / 1 ⏳ / 1 ➖ |
 | P8d 会话增强 | ✅ 7/7（100%） |
-| P8e 插件体系 | 🟡 5 ✅ / 1 🟡 / 2 ⬜ |
-| P8f 终端与浏览器 | 🟡 4 ✅ / 1 ⬜ |
+| P8e 插件体系 | 🟡 7 ✅ / 1 🟡 / 0 ⬜（94%，`⬜` 清零） |
+| P8f 终端与浏览器 | ✅ 5/5（100%） |
 
-**总体完成度 92%**（53✅ / 2🟡 / 4⬜，不含 ⏳ 与 ➖）。
+**总体完成度 98%**（57✅ / 2🟡 / **0⬜**，不含 ⏳ 与 ➖，全仓 `⬜` 清零）。
 
 详见 `docs/dsh-parity-progress.md`（状态清单）与
 `docs/dsh-parity-spec.md`（规格，含 §7.5 中区会话域全部出处行号）。
@@ -434,5 +437,5 @@ b142d43 feat(p8g): 中区会话域纳入 1:1 复刻范围（9 项）+ 跨平台�
 f96dab2 feat(p8b): 附件栏——Arc 自带完整链路，删掉多余的抽象
 ```
 
-**当前状态**：158 条检查全绿，构建 0 警告 0 错误，
+**当前状态**：166 条检查全绿，构建 0 警告 0 错误，
 Arc `1.3.2-preview.6`，Avalonia `12.2.0`，SDK `0.2.0-alpha.1`。

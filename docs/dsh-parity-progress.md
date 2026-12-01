@@ -50,10 +50,10 @@
 | P8b 会话与输入 | 5 | 0 | 0 | 0 | 1 | 6 | **100%** |
 | P8c 设置域 | 6 | 0 | 0 | 1 | 1 | 8 | **100%** |
 | P8d 会话增强 | 7 | 0 | 0 | 0 | 0 | 7 | **100%** |
-| P8e 插件体系 | 5 | 1 | 2 | 0 | 0 | 8 | **69%** |
-| P8f 终端与浏览器 | 4 | 0 | 1 | 0 | 0 | 5 | **80%** |
-| **P8g 中区会话域** | **15** | **1** | **1** | **0** | **6** | **23** | **91%** |
-| **合计** | **53** | **2** | **4** | **2** | **9** | **70** | **92%** |
+| P8e 插件体系 | 7 | 1 | 0 | 0 | 0 | 8 | **94%** |
+| P8f 终端与浏览器 | 5 | 0 | 0 | 0 | 0 | 5 | **100%** |
+| **P8g 中区会话域** | **16** | **1** | **0** | **0** | **6** | **23** | **97%** |
+| **合计** | **57** | **2** | **0** | **2** | **9** | **70** | **98%** |
 
 > **P8g 是 2026-11-05 新纳入的**。此前只对齐了中栏**宽度几何**，
 > 内容侧的会话行为从未比对过——这是范围缺口，不是实现缺陷。
@@ -64,7 +64,7 @@
 
 完成度算法：`(✅ + 🟡×0.5) / (✅+🟡+⬜)`，不含 `⏳` 与 `➖`。
 
-当前：`(53 + 2×0.5) / (53+2+4) = 54 / 59 = 92%`
+当前：`(57 + 2×0.5) / (57+2+0) = 58 / 59 = 98%`
 
 > **不做的那些（➖ 共 9 项）不算进分母**——它们是 dsh 也没有的东西，
 > 拿它们充数就成了"用没做的功能凑完成度"。
@@ -180,8 +180,8 @@ dsh 那种"一个 `ui-*` 包就是一整块功能"的粒度我们没有——所
 | # | 状态 | 项 | 实现方式 | 我们 | 验证 |
 |---|---|---|---|---|---|
 | E1 | ✅ | 插件管理页 | `[自有]` | `Ui.Core/PluginManagerCatalog.cs` 汇总 4 组内置组合包（`BuiltInModules.All`）+ 已加载第三方插件 + 扫描诊断，支持全部/第三方/内置筛选；`Shell/PluginsView.cs` 基于 Arc `SettingsPage` / `SettingsSection` / `SettingsGroup` / `SettingsRow` / `SegmentedControl` / `Button` 落地三大分区（已安装与热卸载 / 内置组合包 / 目录配置与扫描诊断）；`AppSettings.PluginDirectory` 独立落盘；`MainWindow` 替换 `builtin.plugins` 占位、修复侧栏 `PluginsKey` 路由、补 `/plugins` 斜杠命令与 `DOUGONG_UI_PLUGINS_PAGE=1`；`AppShell` 使插件管理页与设置页同享主区独占宽度 | 无头检查 `plugin-manager-lists-bundles-and-unloads` + `plugins-view-shows-load-diagnostics-and-actions`（均含反证） |
-| E2 | ⬜ | 插件市场 | `[自有]` | 索引搜索 + 安装 | 待做 |
-| E3 | ⬜ | NuGet 安装器 | `[自有]` | **SDK 明确不做**：flat container 拉 `.nupkg` → 解包 → `LoadFromDirectoryAsync` | 待做 |
+| E2 | ✅ | 插件市场 | `[自有]` | 新增 `Ui.Core/PluginMarketplace.cs`（`PluginMarketplaceClient` 统一支持 NuGet v3 `SearchQueryService`、自定义 JSON 市场索引与本地 `.nupkg` 目录源，网络失败如实回传 `Error` 不伪造条目，并与本地已安装包合并投影 `NotInstalled / Installed / UpdateAvailable / Installing` 四态）；在 `Shell/PluginsView.cs` 新增「插件市场」分区（Arc `SearchField` / `Input` / `Alert` / `EmptyState` / `Badge` / `Button`），接通 `MainWindow` 异步检索、源切换持久化（`AppSettings.PluginFeedUrl` / `DOUGONG_PLUGIN_FEED`）与 `DOUGONG_UI_MARKETPLACE=1` 自检 | 无头检查 `plugin-marketplace-searches-nuget-json-and-local-feeds` + `plugins-view-marketplace-searches-validates-and-installs`（均含反证） |
+| E3 | ✅ | NuGet 安装器 | `[自有]` | **SDK 明确不做**：新增 `Ui.Core/NuGetPluginInstaller.cs` 实现 NuGet v3 服务索引发现（`PackageBaseAddress/3.0.0`）、SemVer 2.0 选版、Flat Container 小写化 `.nupkg` 拉取（64 MB/128 MB 体积上限）、Zip-Slip 路径防护、跨平台 TFM 匹配（`net11.0`→`netstandard2.0`）、原子暂存落盘（`{root}/{id}/{ver}/.dougong-package.json`）与旧版清理，并支持本地 `.nupkg` 离线安装；扩展 `UiExtensionLoader` 自动扫描 NuGet 子目录并在独立可回收 ALC 内解析包私有依赖，卸载时先释放 ALC/slot/右键菜单再删包目录（P8e `⬜` 清零） | 无头检查 `nuget-installer-unpacks-flat-container-and-guards-zipslip` + `nuget-installer-hot-loads-real-plugin-from-nupkg`（均含反证） |
 | E4 | 🟡 | dockkit 分裂标签树 | `[Arc]` | **用 `TKCode.Arc.Dock`**（1.0.0 才有）：`DockLayout` + 5 个 `DockPane`（4 tool + 1 document），支持拖拽分裂、浮动窗口、自动隐藏、布局序列化 | `DOUGONG_UI_DOCK=1` 启用；无头检查 `dock-mode-builds-split-tree` 断言根=`DockSplit`、5 pane 齐全。**默认未开**——Dock 改变了整条交互路径，要先做视觉验收再切默认 |
 | E5 | ✅ | 右栏停靠面 + tab 注册表 | `[自有]` | Arc `AiSidePanel` 是文档助理而非通用 tab 宿主（见规格 §6.14）；在 `Ui.Core/RightDockTabRegistry.cs` 实现 `RightDockTabRegistry`（按 `Order` 排序、同 key 低 `Priority` 覆写、卸载零残留）与每会话 `RightDockSurfaceStore`，声明 `ReservedSlots.RightDockTabs` 插件槽位并桥接到 `RightDock`（统一驱动 `Tabs` 与 `DockLayout` 两种形态），`MainWindow` 切会话时自动保存/恢复停靠 tab | 无头检查 `right-dock-tab-registry-supports-plugins-and-overrides` + `right-dock-surface-remembers-tab-per-session`（均含反证） |
 | E6 | ✅ | 右侧文件树 | `[自有]` | `fs/list` + `RightDock` 文件 tab；**可进入子目录，面包屑用 `Arc.Breadcrumb`（`MaxVisibleItems = 4` 自动折叠）** | 运行时「目录 ''：18 项」→ 进 `src/` 「5 项」；`fs-list-*` 3 条检查 + `dock-directory-nav-is-two-way` + `right-dock-breadcrumb-uses-arc-control` |
@@ -196,7 +196,7 @@ dsh 那种"一个 `ui-*` 包就是一整块功能"的粒度我们没有——所
 | F2 | ✅ | 终端控件 | `[Arc]` | **已接进右栏 dock tab**：终端 tab 从"未实现"改为可点开，内容为 `TerminalPanel`（`TerminalView` + 状态说明） | 运行时 `核心就绪=False` + 面板显示原因。无头检查 `terminal-panel-reports-unavailable` 断言"不许装成能用" |
 | F3 | ✅ | PTY 接入 | `[自有]` | `Services/PtySession.cs` 跨平台适配：macOS/Linux 走 POSIX `forkpty` + `ioctl(TIOCSWINSZ)`（含 macOS ARM64 变参栈占位、fork 前 `Marshal.PrelinkAll`、`FD_CLOEXEC`、启动首包缓冲、`SIGHUP`/`SIGKILL` + `waitpid` 回收），Windows 走原生 `ConPTY`（`CreatePseudoConsole` / `ResizePseudoConsole`） | 无头检查 `terminal-panel-runs-real-pty-shell`（真实启动 `/bin/sh -i`、回显 `DOUGONG_PTY_OK`、动态 `ResizeTo(100,35)` 并经 `stty size` 实测 `35 100`、`Dispose` 回收进程，含反证） |
 | F4 | ✅ | 终端面板（dock tab） | `[Arc]` | `TerminalPanel` 双向接线 `IPtySession` + `TerminalCore` + `TerminalView` + `InputEncoder`（UI 线程合并消费、`ITerminalEffects.WriteToPty` 查询应答、键盘/IME/复制粘贴/滚轮/焦点/自适应 `GridSizeFor`、顶部工具栏配 Arc `Button` 清屏/重启）；`RightDock` 传工作区路径、切 tab 保活、`MainWindow.Closed` 调用 `Dispose()` | 无头检查 `terminal-panel-encodes-key-input`（含反证）+ `dock-unimplemented-tabs-are-labeled`（断言已去除旧文案并接入 `IPtySession`/`IDisposable`） |
-| F5 | ⬜ | 内置浏览器 | `[自有]` | WebView2（Windows）/ WebKitGTK（Linux） | 待做 |
+| F5 | ✅ | 内置浏览器 | `[自有]` | 新增 `Ui.Core/BrowserNavigationState.cs`（`BrowserUrlValidator` 强制 `http://`/`https://`/`about:blank` 白名单拦截 `javascript:`/`file://`/`data:` 并智能补全 localhost 与域名 + `BrowserNavigationState` 历史栈/前进后退/重定向同步）；新增 `Services/NativeWebViewHost.cs`（基于 Avalonia `NativeControlHost` 与 `IBrowserEngineAdapter`：macOS 直桥系统原生 `WebKit.framework` `WKWebView`，Windows/Linux 动态探测 `WebView2Loader.dll`/`libwebkit2gtk` 运行时并提供安全外开入口）；新增 `Shell/BrowserPanel.cs`（Arc `Button`/`Input`/`Alert`/`EmptyState`/`Badge` + Lucide 导航图标 + 实时状态同步），接入 `RightDock`「浏览器」tab（7 built-in tabs，跨 tab 保活与 `Dispose` 回收）及 `MainWindow` `/browser` 命令与 `DOUGONG_UI_BROWSER` 自检（P8f 达 100%） | 无头检查 `browser-url-validator-and-history-guard-schemes`（含 macOS 原生 `WKWebView` 实探）+ `browser-panel-navigates-blocks-unsafe-and-mounts-in-dock`（均含反证） |
 
 ### P8g 中区会话域
 
@@ -234,8 +234,8 @@ dsh 那种"一个 `ui-*` 包就是一整块功能"的粒度我们没有——所
 | # | 状态 | 项 | 实现方式 | dsh 行为（出处） | 我们 |
 |---|---|---|---|---|---|
 | M13 | ✅ | 轮次导航条 | `[自有]` | 右侧 28px 竖排刻度：`TurnRail` 常量（28 宽 / 10 间距 / 6 内边距 / 20×2 刻度 / 24 淡出带 / ≤900 隐藏）+ `ConversationView` 渲染（浮在消息流右侧，不占列宽）。刻度靠 `scaleX` 表达状态：静止 0.6 / hover 0.9 / 当前 1 / 未加载 0.4（`TurnNavigator.module.css:100-130`）。点击滚到该轮（按条目位置算，不按轮次等比）；≤900 或 <2 轮时整条隐藏 | 检查 `turn-rail-geometry-matches-dsh`（8 个常量 + 4 个状态值 + 显示条件 + 总高/中心坐标，硬编码 dsh 值不引用自己常量）、`turn-rail-renders-one-mark-per-turn`（真实控件：构造期隐藏、宽 1000 显示 3 刻度、宽 880 隐藏）、`turn-rail-mark-jumps-to-its-turn`（点第 1/3 条后当前轮次分别变 t1/t3）。三条都做过「人为改坏 → 必须变红」 |
-| M14 | ⬜ | 加载更早 | `[自有]` | 顶部按钮 + 锚点补偿（`ChatView.tsx:239-245`） | 无（无分页） |
-| M15 | ✅ | 折叠四层模型 | `[自有]` | **三层已落地**：①外层整轮折叠（`TurnProcessRoot` + `ProcessFold`）；②内层过程组（`ProcessGrouping` 四动作 + 类别标题 + 计数排名）；③单条推理行（`ReasoningPreview` 预览语义 + 手动展开）。可见性由外向内生效，内层开不开都跳不过外层（`conversation-nodes/README.md:20-60,195`）。**未做**：单条**工具**体的手动展开（Arc 的 `ToolCall` 自带，未另接）与「加载更早」的锚点保持（M14） | 检查 `process-grouping-matches-dsh-examples`（6 个 README 示例 + 跨轮次）、`tool-categories-match-dsh-name-table`（31 条名字逐条比对）、`group-title-matches-dsh-composition`（0-4 类别合成 + 排名并列规则）、`two-layer-folding-matches-dsh-modes`（22 个模式×状态组合）、`reasoning-preview-matches-dsh-rules`（空白不建行 / 运行中取最新**已完成**段首行 / 去掉 `**`）、`reasoning-row-collapses-by-default`（真实控件：默认收起 + 点击展开 + 空白不建行）。**每条都做过「人为改坏 → 必须变红」验证** |
+| M14 | ✅ | 加载更早 | `[自有]` | 顶部按钮 + 锚点补偿（`ChatView.tsx:239-245`） | 新增 `Ui.Core/ConversationPagination.cs`（`ConversationHistoryWindow` 按页窗口默认首屏 8 轮/步长 8 轮 + `ScrollAnchorSnapshot` + `ComputeCompensatedOffset` 可见消息坐标定位与高度差补偿）；`ConversationView` 接入顶部 Arc Ghost「加载更早（还有 N 轮）」按钮、前插保序、解除自动贴底、滚动锚点补偿与 `TurnRail` 未加载刻度（`TurnMarkState.Unloaded`，`scaleX=0.4`/`opacity=0.6`，点击未加载刻度自动按需补拉并跳转）；`MainWindow` 切会话改走 `LoadSessionTurns` 并新增 `DOUGONG_UI_PAGINATION=1` 自检。无头检查 `conversation-pagination-slices-and-compensates-anchor` + `conversation-load-earlier-prepends-and-updates-rail`（均含反证；挂载无头窗口验证前插和刻度跳转后的消息坐标，全仓 `⬜` 清零） |
+| M15 | ✅ | 折叠四层模型 | `[自有]` | **三层已落地**：①外层整轮折叠（`TurnProcessRoot` + `ProcessFold`）；②内层过程组（`ProcessGrouping` 四动作 + 类别标题 + 计数排名）；③单条推理行（`ReasoningPreview` 预览语义 + 手动展开）。可见性由外向内生效，内层开不开都跳不过外层（`conversation-nodes/README.md:20-60,195`）。**未做**：单条**工具**体的手动展开（Arc 的 `ToolCall` 自带，未另接）。M14 已覆盖「加载更早」的锚点保持 | 检查 `process-grouping-matches-dsh-examples`（6 个 README 示例 + 跨轮次）、`tool-categories-match-dsh-name-table`（31 条名字逐条比对）、`group-title-matches-dsh-composition`（0-4 类别合成 + 排名并列规则）、`two-layer-folding-matches-dsh-modes`（22 个模式×状态组合）、`reasoning-preview-matches-dsh-rules`（空白不建行 / 运行中取最新**已完成**段首行 / 去掉 `**`）、`reasoning-row-collapses-by-default`（真实控件：默认收起 + 点击展开 + 空白不建行）。**每条都做过「人为改坏 → 必须变红」验证** |
 | M16 | ✅ | 工作详情模式 | `[自有]` | 四模式策略表 + 两个偏好已落地：`ChatPresentation`（照抄 dsh 的 POLICIES）、**桌面默认档 standard**（README：Desktop 用 standard、Web 用 detailed——原先取 detailed 是照搬了 Web 侧常量）、遗留值 normal/expanded→detailed、设置页分段选择器、持久化、能力已被 M15 消费 | 检查 `transcript-view-modes-match-dsh-table`、`desktop-default-mode-is-standard`（含未知值回落）、`transcript-legacy-modes-read-as-detailed`、`work-detail-picker-reflects-and-saves`、`settings-fields-load-independently`；全部有反证 |
 | M17 | ✅ | 列宽可拖拽 | `[自有]` | 右栏左边界 6px 拖拽区；宽度**不自己算**，仍交给 `Columns.Compute` 裁决；松手才持久化到 `ui.json`（`ConversationWidthControls.tsx:5-28`） | `drag-resize-cannot-bypass-column-limits`（拖到 900/2000 中栏都不低于下限）+ `saved-rightbar-width-is-revalidated`（坏值丢弃、正常值 576 保留） |
 

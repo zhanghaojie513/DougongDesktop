@@ -78,7 +78,11 @@ for check in tool-categories-match-dsh-name-table group-title-matches-dsh-compos
              background-jobs-ipc-and-streaming-store background-tasks-bar-expands-streams-and-stops \
              skill-ipc-and-slash-command-projection skill-invocation-card-renders-and-expands \
              context-menu-registry-orders-overrides-and-unloads context-menu-builder-attaches-to-dock-and-conversation \
-             deliverable-diff-roundtrips-and-projects-hunks deliverable-card-expands-diff-and-opens-preview; do
+             deliverable-diff-roundtrips-and-projects-hunks deliverable-card-expands-diff-and-opens-preview \
+             nuget-installer-unpacks-flat-container-and-guards-zipslip nuget-installer-hot-loads-real-plugin-from-nupkg \
+             plugin-marketplace-searches-nuget-json-and-local-feeds plugins-view-marketplace-searches-validates-and-installs \
+             browser-url-validator-and-history-guard-schemes browser-panel-navigates-blocks-unsafe-and-mounts-in-dock \
+             conversation-pagination-slices-and-compensates-anchor conversation-load-earlier-prepends-and-updates-rail; do
   printf '%-42s ' "$check"
   if "$DOTNET" run --project tests/DougongDesktop.Ui.Headless.Checks \
         -c Release --no-build -- --break="$check" > /dev/null 2>&1; then

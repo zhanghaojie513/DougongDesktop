@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.VisualTree;
 using DougongDesktop.Ipc;
 using DougongDesktop.Ui.Core;
 using TKCode.Arc;
@@ -57,7 +59,7 @@ public static class SidebarView
         string? connectionDetail,
         string? selectedKey,
         Action<string> onSelect,
-        WorkspacePickerOwner? workspaceOwner)
+        WorkspacePickerOwner? workspaceOwner, ContextMenuRegistry? contextMenus = null)
     {
         var sidebar = new Sidebar
         {
@@ -158,7 +160,7 @@ public static class SidebarView
 
         sidebar.Sections.Add(nav);
 
-        AppendSessionSections(sidebar, sessions, connectionDetail, workspaceOwner);
+        AppendSessionSections(sidebar, sessions, connectionDetail, workspaceOwner, contextMenus);
 
         // 用 Arc 1.3.2 的 ItemInvoked 事件：点击已选中项也会触发，
         // 不再需要手写 RelayCommand 包装 SelectCommand。
@@ -211,7 +213,7 @@ public static class SidebarView
         Sidebar sidebar,
         IReadOnlyList<SessionSummary>? sessions,
         string? connectionDetail,
-        WorkspacePickerOwner? workspaceOwner)
+        WorkspacePickerOwner? workspaceOwner, ContextMenuRegistry? contextMenus = null)
     {
         if (sessions is null)
         {
@@ -259,6 +261,7 @@ public static class SidebarView
 
                 flat.Items.Add(new SidebarItem
                 {
+                    TrailingIcon = SessionMenuAnchor(s, contextMenus),
                     Key = s.Id,
                     Label = $"{wsTag}{title}",
                     Badge = FormatRelative(s.UpdatedAt),
@@ -285,6 +288,7 @@ public static class SidebarView
             {
                 section.Items.Add(new SidebarItem
                 {
+                    TrailingIcon = SessionMenuAnchor(s, contextMenus),
                     Key = s.Id,
                     Label = string.IsNullOrWhiteSpace(s.Title) ? s.Id : s.Title,
                     Badge = FormatRelative(s.UpdatedAt),
@@ -294,6 +298,21 @@ public static class SidebarView
 
             sidebar.Sections.Add(section);
         }
+    }
+
+    private static Control? SessionMenuAnchor(SessionSummary session, ContextMenuRegistry? menus)
+    {
+        if (menus is null) return null;
+        // Arc 的 SidebarItem 是数据对象，行控件由模板创建。通过尾部插槽把菜单挂到整行。
+        var anchor = new Border { IsVisible = false };
+        anchor.AttachedToVisualTree += (_, _) =>
+        {
+            var row = anchor.FindAncestorOfType<TemplatedControl>();
+            if (row is not null)
+                ContextMenuBuilder.Attach(row, menus, () => new ContextMenuTarget(
+                    ContextMenuSurfaces.SidebarSession, session.Id, session.Title));
+        };
+        return anchor;
     }
 
     /// <summary>

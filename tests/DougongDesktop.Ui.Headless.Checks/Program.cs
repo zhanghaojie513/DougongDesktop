@@ -45,6 +45,8 @@ public static class Program
 
         AppBuilder.Configure<DougongDesktop.App.App>()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions())
+            .UseArc(arc => arc.UseArcControls().UseArcSpecial().UseArcBlocks().UseArcDock()
+                .UseArcMarkdown().UseArcHighlighting())
             .SetupWithoutStarting();
 
         var failures = 0;
@@ -113,6 +115,14 @@ public static class Program
         failures += Check("context-menu-builder-attaches-to-dock-and-conversation", ContextMenuBuilderAttachesToDockAndConversation);
         failures += Check("deliverable-diff-roundtrips-and-projects-hunks", DeliverableDiffRoundtripsAndProjectsHunks);
         failures += Check("deliverable-card-expands-diff-and-opens-preview", DeliverableCardExpandsDiffAndOpensPreview);
+        failures += Check("nuget-installer-unpacks-flat-container-and-guards-zipslip", NuGetInstallerUnpacksFlatContainerAndGuardsZipSlip);
+        failures += Check("nuget-installer-hot-loads-real-plugin-from-nupkg", NuGetInstallerHotLoadsRealPluginFromNupkg);
+        failures += Check("plugin-marketplace-searches-nuget-json-and-local-feeds", PluginMarketplaceSearchesNuGetJsonAndLocalFeeds);
+        failures += Check("plugins-view-marketplace-searches-validates-and-installs", PluginsViewMarketplaceSearchesValidatesAndInstalls);
+        failures += Check("browser-url-validator-and-history-guard-schemes", BrowserUrlValidatorAndHistoryGuardSchemes);
+        failures += Check("browser-panel-navigates-blocks-unsafe-and-mounts-in-dock", BrowserPanelNavigatesBlocksUnsafeAndMountsInDock);
+        failures += Check("conversation-pagination-slices-and-compensates-anchor", ConversationPaginationSlicesAndCompensatesAnchor);
+        failures += Check("conversation-load-earlier-prepends-and-updates-rail", ConversationLoadEarlierPrependsAndUpdatesRail);
 
         Console.WriteLine();
         Console.WriteLine(failures == 0
@@ -940,10 +950,10 @@ public static class Program
             if (dock.DockPanes is null)
                 return "DOUGONG_UI_DOCK=1 时没有走 Dock 模式（Content 仍是 Tabs）";
 
-            if (dock.DockPanes.Count != 6)
-                return $"Dock pane 只有 {dock.DockPanes.Count} 个（期望 6）";
+            if (dock.DockPanes.Count != 7)
+                return $"Dock pane 只有 {dock.DockPanes.Count} 个（期望 7）";
 
-            foreach (var key in new[] { "files", "changes", "plan", "trajectory", "context", "terminal" })
+            foreach (var key in new[] { "files", "changes", "plan", "trajectory", "context", "terminal", "browser" })
                 if (!dock.DockPanes.ContainsKey(key))
                     return $"缺少 pane「{key}」";
 
@@ -2283,6 +2293,30 @@ public static class Program
         // 交付物卡片控件：真实展开行级差异并转发预览打开事件，与'纯文本变更描述'冲突。
         "deliverable-card-expands-diff-and-opens-preview" => VerifyDeliverableCardCounterProof(),
 
+        // NuGet Flat Container 安装器：真实解析服务索引、SemVer、防 Zip-Slip 与升级覆盖，与'无 NuGet 安装器'冲突。
+        "nuget-installer-unpacks-flat-container-and-guards-zipslip" => VerifyNuGetInstallerCounterProof(),
+
+        // NuGet 真实程序集热加载：真实从 .nupkg 解包加载 IDesktopUiExtension 进 ALC 且卸载零残留，与'仅静态解包'冲突。
+        "nuget-installer-hot-loads-real-plugin-from-nupkg" => VerifyNuGetHotLoadCounterProof(),
+
+        // 插件市场多源检索：真实检索 NuGet v3 / JSON 索引 / 本地包目录并投影安装与可更新状态，与'无市场索引'冲突。
+        "plugin-marketplace-searches-nuget-json-and-local-feeds" => VerifyPluginMarketplaceCounterProof(),
+
+        // 插件市场 UI：真实渲染 4 分区、SearchField/Input/Alert/EmptyState/Badge/Button 与包名校验，与'无市场页面'冲突。
+        "plugins-view-marketplace-searches-validates-and-installs" => VerifyPluginsViewMarketplaceCounterProof(),
+
+        // 内置浏览器安全校验与历史栈：真实拦截 file:///javascript:、补全 localhost 与探测原生内核，与'无安全校验'冲突。
+        "browser-url-validator-and-history-guard-schemes" => VerifyBrowserValidatorCounterProof(),
+
+        // 内置浏览器面板与右栏接入：真实在 RightDock 注册 browser tab 并完成导航/拦截/外开/释放，与'无内置浏览器'冲突。
+        "browser-panel-navigates-blocks-unsafe-and-mounts-in-dock" => VerifyBrowserPanelCounterProof(),
+
+        // 消息分页与锚点补偿：真实切片窗口、按轮按需补拉与高度增量偏移补偿，与'全量无分页'冲突。
+        "conversation-pagination-slices-and-compensates-anchor" => VerifyConversationPaginationCounterProof(),
+
+        // 加载更早 UI 与导航条未加载刻度：真实渲染顶部按钮、前插保序与点击未加载刻度补拉跳转，与'无加载更早入口'冲突。
+        "conversation-load-earlier-prepends-and-updates-rail" => VerifyConversationLoadEarlierCounterProof(),
+
         _ => null,
     };
 
@@ -2497,6 +2531,35 @@ public static class Program
         panel.Dispose();
         if (panel.IsPtyRunning)
             return "Dispose 之后 IsPtyRunning 仍为 true（子进程未回收）";
+
+        var workspaceRoot = Directory.CreateTempSubdirectory("terminal-workspace-");
+        try
+        {
+            var first = workspaceRoot.CreateSubdirectory("a");
+            var second = workspaceRoot.CreateSubdirectory("b");
+            File.WriteAllText(Path.Combine(first.FullName, "marker.txt"), "WORKSPACE_ALPHA");
+            File.WriteAllText(Path.Combine(second.FullName, "marker.txt"), "WORKSPACE_BETA");
+            using var dock = new RightDock { WorkingDirectory = first.FullName };
+            dock.SelectTab(RightDock.Keys.Terminal);
+            var original = dock.Terminal!;
+            var command = OperatingSystem.IsWindows() ? "type marker.txt\r\n" : "cat marker.txt\n";
+            var bytes = System.Text.Encoding.UTF8.GetBytes(command);
+            original.SendInput(bytes);
+            if (!PumpUntil(() => original.PlainText.Contains("WORKSPACE_ALPHA"), TimeSpan.FromSeconds(5)))
+                return "首个工作区的 PTY 没有读到本目录文件";
+            dock.WorkingDirectory = second.FullName;
+            var next = dock.Terminal!;
+            next.SendInput(bytes);
+            if (!PumpUntil(() => next.PlainText.Contains("WORKSPACE_BETA"), TimeSpan.FromSeconds(5)))
+                return "切换工作区后 PTY 仍在旧目录";
+            dock.WorkingDirectory = first.FullName;
+            if (dock.Terminal != original || !original.IsPtyRunning)
+                return "切回原工作区应恢复仍在运行的 PTY";
+        }
+        finally
+        {
+            workspaceRoot.Delete(recursive: true);
+        }
 
         return null;
     }
@@ -3125,10 +3188,10 @@ public static class Program
         AppShell.DeclareSlots(slots);
         dock.BindPluginSlot(slots);
 
-        if (dock.TabRegistry.ResolveAll().Count != 6)
-            return $"内置 tab 注册数期望 6，实际 {dock.TabRegistry.ResolveAll().Count}";
+        if (dock.TabRegistry.ResolveAll().Count != 7)
+            return $"内置 tab 注册数期望 7，实际 {dock.TabRegistry.ResolveAll().Count}";
 
-        // 1) 插件经 rightdock.tabs 槽位动态注入第 7 个 tab
+        // 1) 插件经 rightdock.tabs 槽位动态注入第 8 个 tab
         var pluginTemplate = new Avalonia.Controls.Templates.FuncDataTemplate(
             _ => true,
             (_, _) => new TextBlock { Text = "插件指标面板内容" });
@@ -3137,8 +3200,8 @@ public static class Program
             ReservedSlots.RightDockTabs,
             new SlotOccupant("ext.metrics", Priority: 500, pluginTemplate, Key: "metrics"));
 
-        if (dock.TabRegistry.ResolveAll().Count != 7)
-            return $"注入插件 tab 后注册数期望 7，实际 {dock.TabRegistry.ResolveAll().Count}";
+        if (dock.TabRegistry.ResolveAll().Count != 8)
+            return $"注入插件 tab 后注册数期望 8，实际 {dock.TabRegistry.ResolveAll().Count}";
 
         dock.SelectTab("metrics");
         if (dock.ActiveTab != "metrics")
@@ -3201,10 +3264,11 @@ public static class Program
     private static string? VerifyRightDockTabRegistryCounterProof()
     {
         using var dock = new RightDock();
+        var before = dock.TabRegistry.ResolveAll().Count;
         using var h = dock.RegisterTab(new RightDockTabDescriptor(
             "custom", "自定义", () => new TextBlock { Text = "ok" }));
-        return dock.TabRegistry.ResolveAll().Count == 7
-            ? "RightDock 确已由 TabRegistry 动态扩展至 7 个 tab，与'写死固定 tab 数组'冲突——断言能发现差异"
+        return dock.TabRegistry.ResolveAll().Count == before + 1
+            ? $"RightDock 确已由 TabRegistry 动态扩展至 {before + 1} 个 tab，与'写死固定 tab 数组'冲突——断言能发现差异"
             : null;
     }
 
@@ -3325,8 +3389,8 @@ public static class Program
             return "PluginsView 的根不是 Arc SettingsPage";
 
         var sections = page.GetLogicalChildren().OfType<SettingsSection>().ToArray();
-        if (sections.Length != 3)
-            return $"PluginsView 期望 3 个 SettingsSection，实际 {sections.Length}";
+        if (sections.Length != 4)
+            return $"PluginsView 期望 4 个 SettingsSection（含插件市场），实际 {sections.Length}";
         if (sections.Any(s => s.Content is null))
             return "PluginsView 存在空内容的 SettingsSection";
 
@@ -3748,6 +3812,15 @@ public static class Program
             if (conversation.Composer.GoalStrip.IsVisible || conversation.BackgroundTasks.IsVisible)
                 return "新会话不应残留旧目标或被延迟任务响应重新填入";
         }
+
+        var dock = (RightDock)type.GetField("_rightDock", flags)!.GetValue(window)!;
+        Invoke("RequestFilePreviewAsync", "old.txt");
+        var request = (string?)type.GetField("_fileNavigationRequest", flags)!.GetValue(window);
+        dock.CloseFilePreview();
+        Invoke("OnEngineEvent", new FileReadEvent { RequestId = request, Sequence = 4, Path = "late.txt", TextContent = "旧内容" });
+        if (dock.Preview?.CurrentPath == "late.txt") return "关闭预览后迟到的文件响应重新打开了预览";
+        Invoke("OnEngineEvent", new DirectoryListedEvent { RequestId = request, Sequence = 5, Path = "stale", Entries = [] });
+        if (dock.CurrentDirectory == "stale") return "已失效的目录响应更新了当前路径";
 
         return null;
     }
@@ -4210,6 +4283,31 @@ public static class Program
         if (msgCount != 1)
             return $"消息表面期望 1 条菜单项，实际 {msgCount}";
 
+        var session = new SessionSummary("sidebar-test", "菜单测试", "/workspace", DateTimeOffset.Now, 1, false);
+        string? invoked = null;
+        using var registration = registry.Register(new ContextMenuContribution("session.inspect",
+            ContextMenuSurfaces.SidebarSession, "检查会话", t => invoked = t.TargetId));
+        var sidebar = SidebarView.Build([session], null, null, _ => { }, null, registry);
+        var host = new Window { Content = sidebar, Width = 280, Height = 620 };
+        try
+        {
+            host.Show();
+            host.UpdateLayout();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            var row = sidebar.GetVisualDescendants().OfType<Control>().SingleOrDefault(c => c.ContextMenu is not null);
+            if (row is null) return "侧栏会话行没有挂接菜单";
+            var sessionMenu = row.ContextMenu!;
+            row.RaiseEvent(new Avalonia.Input.ContextRequestedEventArgs { RoutedEvent = Control.ContextRequestedEvent });
+            var item = sessionMenu.Items.OfType<MenuItem>().Single();
+            item.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            sessionMenu.Close();
+            if (invoked != session.Id) return "侧栏菜单回调没有收到目标会话 ID";
+        }
+        finally
+        {
+            host.Close();
+        }
+
         return null;
     }
 
@@ -4377,6 +4475,995 @@ public static class Program
         return card.IsVisible && card.GetLogicalDescendants().OfType<CopyButton>().Any()
             ? "DeliverableCard 确已展开行级 diff 并挂接 CopyButton，与'仅纯文本变更描述'冲突——断言能发现差异"
             : null;
+    }
+
+    /// <summary>
+    /// NuGet v3 Flat Container 安装器：服务索引发现、SemVer 选版、TFM 选择、防 Zip-Slip 与升级覆盖（P8e E3）。
+    /// </summary>
+    private static string? NuGetInstallerUnpacksFlatContainerAndGuardsZipSlip()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "dougong-e3-flat-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var requestedUrls = new List<string>();
+            var nupkgV12 = BuildTestNupkgBytes(
+                "Sample.Dougong.Tool",
+                "1.2.0",
+                "示例工具插件",
+                [("lib/net8.0/SampleTool.dll", "dummy-net8-1.2"u8.ToArray())]);
+            var nupkgV110 = BuildTestNupkgBytes(
+                "Sample.Dougong.Tool",
+                "1.10.0",
+                "示例工具插件",
+                [
+                    ("lib/net8.0/SampleTool.dll", "dummy-net8-1.10"u8.ToArray()),
+                    ("lib/net11.0/SampleTool.dll", "dummy-net11-1.10"u8.ToArray()),
+                    ("lib/net8.0-ios/SampleTool.dll", "dummy-ios"u8.ToArray()),
+                ]);
+
+            using var handler = new MockFeedHttpHandler(req =>
+            {
+                var url = req.RequestUri!.ToString();
+                requestedUrls.Add(url);
+                return url switch
+                {
+                    "https://mock.feed/v3/index.json" => MockFeedHttpHandler.JsonResponse("""
+                        {
+                          "version": "3.0.0",
+                          "resources": [
+                            { "@id": "https://mock.feed/flat/", "@type": "PackageBaseAddress/3.0.0" },
+                            { "@id": "https://mock.feed/query", "@type": "SearchQueryService/3.5.0" }
+                          ]
+                        }
+                        """),
+                    "https://mock.feed/flat/sample.dougong.tool/index.json" => MockFeedHttpHandler.JsonResponse("""
+                        { "versions": ["1.2.0", "1.10.0-alpha.1", "1.10.0", "2.0.0-beta.1"] }
+                        """),
+                    "https://mock.feed/flat/sample.dougong.tool/1.2.0/sample.dougong.tool.1.2.0.nupkg" =>
+                        MockFeedHttpHandler.BytesResponse(nupkgV12),
+                    "https://mock.feed/flat/sample.dougong.tool/1.10.0/sample.dougong.tool.1.10.0.nupkg" =>
+                        MockFeedHttpHandler.BytesResponse(nupkgV110),
+                    _ => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound),
+                };
+            });
+
+            using var http = new System.Net.Http.HttpClient(handler);
+            using var installer = new NuGetPluginInstaller(http);
+
+            // 1. 先安装旧版 1.2.0
+            var rOld = installer.InstallAsync(
+                "Sample.Dougong.Tool", "1.2.0", tempRoot, "https://mock.feed/v3/index.json").GetAwaiter().GetResult();
+            if (!rOld.Succeeded || rOld.Package is null || rOld.Package.Version != "1.2.0")
+                return $"安装指定旧版 1.2.0 失败：{rOld.Error}";
+
+            // 2. 不传版本号：应走 SemVer 选中稳定版 1.10.0（胜过 1.2.0，且默认跳过 2.0.0-beta.1），并选中 net11.0 负载
+            var rLatest = installer.InstallAsync(
+                "Sample.Dougong.Tool", null, tempRoot, "https://mock.feed/v3/index.json").GetAwaiter().GetResult();
+            if (!rLatest.Succeeded || rLatest.Package is null)
+                return $"自动解析最新版安装失败：{rLatest.Error}";
+            if (rLatest.Package.Version != "1.10.0")
+                return $"SemVer 选版期望 1.10.0（跳过 beta 并大于 1.2.0），实际 {rLatest.Package.Version}";
+            if (!string.Equals(rLatest.Package.TargetFramework, "net11.0", StringComparison.OrdinalIgnoreCase))
+                return $"TFM 选择期望 net11.0，实际 {rLatest.Package.TargetFramework}";
+
+            // 确认 flat container URL 小写化
+            if (!requestedUrls.Contains("https://mock.feed/flat/sample.dougong.tool/1.10.0/sample.dougong.tool.1.10.0.nupkg"))
+                return "Flat Container 下载 URL 未按 NuGet v3 规范全部小写化";
+
+            // 升级后旧版目录必须被清理，不留双版本重复加载
+            var pkgParent = Path.Combine(tempRoot, "sample.dougong.tool");
+            var versionDirs = Directory.GetDirectories(pkgParent);
+            if (versionDirs.Length != 1)
+                return $"升级后期望仅保留 1 个版本目录，实际 {versionDirs.Length} 个";
+
+            var installedList = NuGetPluginInstaller.ListInstalled(tempRoot);
+            if (installedList.Count != 1 || installedList[0].Version != "1.10.0")
+                return $"ListInstalled 结果不符（Count={installedList.Count}）";
+
+            // 3. Zip-Slip 防护：恶意路径 ../../evil.dll 必须被拒绝且不得写入父目录
+            var evilBytes = BuildTestNupkgBytes(
+                "Evil.Pkg",
+                "1.0.0",
+                "恶意包",
+                [("lib/net11.0/../../evil.dll", "bad"u8.ToArray())]);
+            using var evilStream = new MemoryStream(evilBytes);
+            var evilResult = installer.InstallFromStream(evilStream, tempRoot);
+            if (evilResult.Succeeded)
+                return "含 Zip-Slip 路径的 .nupkg 不应安装成功";
+            if (File.Exists(Path.Combine(tempRoot, "evil.dll")))
+                return "Zip-Slip 文件越界写到了安装目录";
+
+            return null;
+        }
+        finally
+        {
+            TryDeleteTempDir(tempRoot);
+        }
+    }
+
+    /// <summary>
+    /// NuGet 安装器真实热加载：打包真实程序集进 .nupkg → 解包 → ALC 热加载（含右键菜单扩展）→ 卸载零残留（P8e E3 + E8）。
+    /// </summary>
+    private static string? NuGetInstallerHotLoadsRealPluginFromNupkg()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "dougong-e3-hotload-" + Guid.NewGuid().ToString("N")[..8]);
+        var nupkgPath = Path.Combine(Path.GetTempPath(), "dougong-e3-pkg-" + Guid.NewGuid().ToString("N")[..8] + ".nupkg");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            // 用当前测试程序集的字节打一个真 .nupkg（内含唯一无参 IDesktopUiExtension + IContextMenuContributor）
+            var asmBytes = File.ReadAllBytes(typeof(Program).Assembly.Location);
+            var nupkgBytes = BuildTestNupkgBytes(
+                "Sample.Dougong.MenuExt",
+                "1.0.0",
+                "菜单扩展包",
+                [("lib/net11.0/SampleMenuExt.dll", asmBytes)]);
+            File.WriteAllBytes(nupkgPath, nupkgBytes);
+
+            var slots = new SlotRegistry();
+            AppShell.DeclareSlots(slots);
+            var menus = new ContextMenuRegistry();
+            using var loader = new UiExtensionLoader(slots, contextMenus: menus);
+            using var dock = new RightDock();
+            dock.BindPluginSlot(slots);
+            using var installer = new NuGetPluginInstaller(activate: action => Dispatcher.UIThread.Invoke(action));
+            NuGetPackageInstallResult InstallOnWorker(byte[] bytes, string version)
+            {
+                var task = Task.Run(() =>
+                {
+                    using var stream = new MemoryStream(bytes);
+                    return installer.InstallFromStream(stream, tempRoot, "Sample.Dougong.MenuExt", version, loader: loader);
+                });
+                var timeout = System.Diagnostics.Stopwatch.StartNew();
+                while (!task.IsCompleted && timeout.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(1);
+                }
+                if (!task.IsCompleted) throw new TimeoutException("插件激活未返回");
+                return task.GetAwaiter().GetResult();
+            }
+
+            var result = InstallOnWorker(nupkgBytes, "1.0.0");
+            if (!result.Succeeded || result.Package is null)
+                return $"本地 .nupkg 安装失败：{result.Error}";
+
+            if (loader.Loaded.Count != 1 || loader.Loaded[0].Extension.Id != "ext.menu-plugin")
+                return $"热加载后期望 1 个插件 ext.menu-plugin，实际 {loader.Loaded.Count} 个";
+            if (loader.Loaded[0].Origin != SlotOccupantOrigin.Installed)
+                return $"通过 NuGet 加载的插件 Origin 必须强制为 Installed，实际 {loader.Loaded[0].Origin}";
+
+            // 验证启动重扫（LoadFromDirectory 扫 .dougong-package.json 子目录）也能自动找回
+            var slotsReload = new SlotRegistry();
+            AppShell.DeclareSlots(slotsReload);
+            using var loaderReload = new UiExtensionLoader(slotsReload);
+            var reloadResults = loaderReload.LoadFromDirectory(tempRoot);
+            if (!reloadResults.Any(r => r.Status == ExtensionLoadStatus.Loaded && r.ExtensionId == "ext.menu-plugin"))
+                return "重启后 UiExtensionLoader.LoadFromDirectory 未能从 NuGet 子目录重新加载插件";
+
+            // 验证右键菜单扩展也随热加载注册生效
+            var target = new ContextMenuTarget(ContextMenuSurfaces.FileTreeItem, "a.cs", "a.cs", IsDirectory: false);
+            var beforeMenuIds = menus.ResolveGroups(target).SelectMany(g => g).Select(i => i.Contribution.Id).ToArray();
+            if (!beforeMenuIds.Contains("ext.inspect"))
+                return "通过 NuGet 热加载的 IContextMenuContributor 未注册到 ContextMenuRegistry";
+
+            var mismatch = InstallOnWorker(nupkgBytes, "2.0.0");
+            if (mismatch.Succeeded || loader.Loaded.Count != 1)
+                return "错误版本不能替换已激活插件";
+            var wrongId = BuildTestNupkgBytes("Other", "2.0.0", "错误包", [("lib/net11.0/ext.dll", asmBytes)]);
+            if (InstallOnWorker(wrongId, "2.0.0").Succeeded || Directory.Exists(Path.Combine(tempRoot, "other")))
+                return "清单 ID 与选中包不符时不能落盘";
+            var broken = BuildTestNupkgBytes("Sample.Dougong.MenuExt", "2.0.0", "缺少入口",
+                [("lib/net11.0/empty.dll", new byte[] { 1, 2, 3 })]);
+            if (InstallOnWorker(broken, "2.0.0").Succeeded ||
+                NuGetPluginInstaller.ListInstalled(tempRoot).Single().Version != "1.0.0" ||
+                loader.Loaded.Single().Extension.Id != "ext.menu-plugin" ||
+                !menus.ResolveGroups(target).SelectMany(g => g).Any(i => i.Contribution.Id == "ext.inspect"))
+                return "新版激活失败后应恢复旧版清单、运行中插件和菜单";
+            var update = BuildTestNupkgBytes("Sample.Dougong.MenuExt", "2.0.0", "升级版",
+                [("lib/net11.0/SampleMenuExt.dll", asmBytes)]);
+            var occupied = Path.Combine(Path.GetDirectoryName(result.Package.InstallDirectory)!, "2.0.0");
+            File.WriteAllText(occupied, "reserved");
+            if (InstallOnWorker(update, "2.0.0").Succeeded || File.ReadAllText(occupied) != "reserved" ||
+                NuGetPluginInstaller.ListInstalled(tempRoot).Single().Version != "1.0.0" || loader.Loaded.Count != 1)
+                return "升级目标被占用时应保留原文件和已激活的旧版";
+            File.Delete(occupied);
+            if (!InstallOnWorker(update, "2.0.0").Succeeded || loader.Loaded.Count != 1 ||
+                NuGetPluginInstaller.ListInstalled(tempRoot).Single().Version != "2.0.0")
+                return "失败后重试升级应只保留新版";
+            // 卸载包：必须同时卸载 ALC、清理 slot 与右键菜单、并移除磁盘包目录
+            var removed = NuGetPluginInstaller.Uninstall(tempRoot, "Sample.Dougong.MenuExt", loader);
+            if (!removed)
+                return "NuGetPluginInstaller.Uninstall 返回 false";
+            if (loader.Loaded.Count != 0)
+                return $"卸载包后 loader.Loaded 应清零，实际剩余 {loader.Loaded.Count}";
+
+            var afterMenuIds = menus.ResolveGroups(target).SelectMany(g => g).Select(i => i.Contribution.Id).ToArray();
+            if (afterMenuIds.Contains("ext.inspect"))
+                return "卸载包后右键菜单扩展仍有残留";
+
+            if (NuGetPluginInstaller.ListInstalled(tempRoot).Count != 0)
+                return "卸载包后 ListInstalled 仍残留已安装包记录";
+
+            return null;
+        }
+        finally
+        {
+            try { if (File.Exists(nupkgPath)) File.Delete(nupkgPath); } catch { }
+            TryDeleteTempDir(tempRoot);
+        }
+    }
+
+    /// <summary>
+    /// 插件市场多源检索与状态投影：NuGet v3 搜索 + JSON 市场索引 + 本地 .nupkg 目录 + 失败诚实提示（P8e E2）。
+    /// </summary>
+    private static string? PluginMarketplaceSearchesNuGetJsonAndLocalFeeds()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "dougong-e2-market-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // 1. NuGet v3 SearchQueryService 检索 + 500 故障诚实报错
+            using var handler = new MockFeedHttpHandler(req =>
+            {
+                var url = req.RequestUri!.ToString();
+                if (url == "https://mock.market/v3/index.json")
+                {
+                    return MockFeedHttpHandler.JsonResponse("""
+                        {
+                          "version": "3.0.0",
+                          "resources": [
+                            { "@id": "https://mock.market/flat/", "@type": "PackageBaseAddress/3.0.0" },
+                            { "@id": "https://mock.market/query", "@type": "SearchQueryService/3.5.0" }
+                          ]
+                        }
+                        """);
+                }
+                if (url.StartsWith("https://mock.market/query", StringComparison.Ordinal))
+                {
+                    return MockFeedHttpHandler.JsonResponse("""
+                        {
+                          "totalHits": 2,
+                          "data": [
+                            {
+                              "id": "Dougong.Plugin.GitGraph",
+                              "version": "1.10.0",
+                              "title": "Git 提交图",
+                              "description": "在右栏展示分支与提交树",
+                              "authors": ["Community"],
+                              "tags": ["dougong", "git"],
+                              "totalDownloads": 18500
+                            },
+                            {
+                              "id": "Dougong.Plugin.ThemePack",
+                              "version": "1.0.0",
+                              "title": "配色主题包",
+                              "description": "扩展工作台主题",
+                              "authors": ["Studio"],
+                              "tags": ["dougong", "theme"],
+                              "totalDownloads": 320
+                            }
+                          ]
+                        }
+                        """);
+                }
+
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError);
+            });
+
+            using var http = new System.Net.Http.HttpClient(handler);
+            using var client = new PluginMarketplaceClient(http);
+
+            var nugetRes = client.SearchAsync("git", "https://mock.market/v3/index.json").GetAwaiter().GetResult();
+            if (nugetRes.Error is not null || nugetRes.Entries.Count != 2 || nugetRes.TotalHits != 2)
+                return $"NuGet v3 搜索异常：Count={nugetRes.Entries.Count}, Error={nugetRes.Error}";
+
+            // 故障源不得伪造插件，必须回传 Error
+            var failRes = client.SearchAsync("git", "https://broken.feed/v3/index.json").GetAwaiter().GetResult();
+            if (string.IsNullOrWhiteSpace(failRes.Error) || failRes.Entries.Count != 0)
+                return "不可达插件源应返回非空 Error 与 0 条结果";
+
+            // 2. 本地 JSON 市场索引检索与关键词过滤
+            var jsonPath = Path.Combine(tempDir, "market.json");
+            File.WriteAllText(jsonPath, """
+                {
+                  "schemaVersion": 1,
+                  "name": "团队精选市场",
+                  "plugins": [
+                    { "packageId": "Team.MetricsPanel", "version": "2.1.0", "title": "指标面板", "description": "实时查看延迟", "tags": ["metrics"] },
+                    { "packageId": "Team.SqlHelper", "version": "1.0.0", "title": "SQL 助手", "description": "查询数据库", "tags": ["sql"] }
+                  ]
+                }
+                """);
+            var jsonRes = client.SearchAsync("sql", jsonPath).GetAwaiter().GetResult();
+            if (jsonRes.Error is not null || jsonRes.Entries.Count != 1 || jsonRes.Entries[0].PackageId != "Team.SqlHelper")
+                return $"JSON 市场索引过滤异常：Count={jsonRes.Entries.Count}";
+
+            // 3. 本地 .nupkg 目录源扫描（同包多版本应去重选最高版本）
+            var localFeedDir = Path.Combine(tempDir, "local-feed");
+            Directory.CreateDirectory(localFeedDir);
+            File.WriteAllBytes(
+                Path.Combine(localFeedDir, "Local.Ext.1.2.0.nupkg"),
+                BuildTestNupkgBytes("Local.Ext", "1.2.0", "本地扩展", [("lib/net11.0/Local.dll", "a"u8.ToArray())]));
+            File.WriteAllBytes(
+                Path.Combine(localFeedDir, "Local.Ext.1.10.0.nupkg"),
+                BuildTestNupkgBytes("Local.Ext", "1.10.0", "本地扩展", [("lib/net11.0/Local.dll", "b"u8.ToArray())]));
+
+            var localRes = client.SearchAsync("本地", localFeedDir).GetAwaiter().GetResult();
+            if (localRes.Error is not null || localRes.Entries.Count != 1 || localRes.Entries[0].Version != "1.10.0")
+                return $"本地目录源检索异常：Count={localRes.Entries.Count}, Ver={localRes.Entries.FirstOrDefault()?.Version}";
+
+            // 4. 状态投影：已安装 / 可更新 / 未安装 / 安装中
+            var installed = new InstalledPluginPackage[]
+            {
+                new("Dougong.Plugin.GitGraph", "1.2.0", "/tmp/p1", "/tmp/p1", "nuget", DateTimeOffset.UtcNow),
+                new("Dougong.Plugin.ThemePack", "1.0.0", "/tmp/p2", "/tmp/p2", "nuget", DateTimeOffset.UtcNow),
+            };
+            var projected = PluginMarketplaceClient.ProjectWithInstalledState(nugetRes.Entries, installed);
+            if (projected[0].InstallState != MarketplaceInstallState.UpdateAvailable)
+                return $"1.2.0 → 1.10.0 应判为 UpdateAvailable，实际 {projected[0].InstallState}";
+            if (projected[1].InstallState != MarketplaceInstallState.Installed)
+                return $"1.0.0 == 1.0.0 应判为 Installed，实际 {projected[1].InstallState}";
+
+            var installingProj = PluginMarketplaceClient.ProjectWithInstalledState(
+                nugetRes.Entries,
+                installed,
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Dougong.Plugin.GitGraph" });
+            if (installingProj[0].InstallState != MarketplaceInstallState.Installing)
+                return "正在安装集合中的包应判为 Installing";
+
+            return null;
+        }
+        finally
+        {
+            TryDeleteTempDir(tempDir);
+        }
+    }
+
+    /// <summary>
+    /// PluginsView 插件市场与 NuGet 安装 UI：Arc 控件树、状态徽标、包名校验、事件派发与错误提示（P8e E2 + E3）。
+    /// </summary>
+    private static string? PluginsViewMarketplaceSearchesValidatesAndInstalls()
+    {
+        var view = new PluginsView();
+
+        var sections = view.Page.GetLogicalChildren().OfType<SettingsSection>().ToArray();
+        if (sections.Length != 4)
+            return $"PluginsView 期望 4 个分区，实际 {sections.Length}";
+        if (!sections.Any(s => string.Equals(s.Header?.ToString(), "插件市场", StringComparison.Ordinal)))
+            return "PluginsView 缺少「插件市场」分区";
+
+        // 初始无搜索结果时应渲染 Arc EmptyState
+        if (!view.GetLogicalDescendants().OfType<TKCode.Arc.EmptyState>().Any())
+            return "插件市场空态应渲染 Arc EmptyState";
+
+        // 喂入 3 条不同状态的市场结果（未安装 / 可更新 / 已安装）
+        var searchResult = new MarketplaceSearchResult(
+            Query: "dougong",
+            FeedUrl: NuGetPluginInstaller.DefaultServiceIndexUrl,
+            SourceLabel: "api.nuget.org",
+            Entries:
+            [
+                new("Pkg.New", "1.0.0", "新插件", "未安装条目", "Alice", ["dougong"], 420, "nuget", NuGetPluginInstaller.DefaultServiceIndexUrl),
+                new("Pkg.Update", "2.0.0", "待更新插件", "有新版", "Bob", ["dougong"], 15000, "nuget", NuGetPluginInstaller.DefaultServiceIndexUrl),
+                new("Pkg.Installed", "1.5.0", "已装插件", "已是最新", "Carol", ["dougong"], 99, "nuget", NuGetPluginInstaller.DefaultServiceIndexUrl),
+            ],
+            TotalHits: 3);
+        var installed = new InstalledPluginPackage[]
+        {
+            new("Pkg.Update", "1.0.0", "/p/u", "/p/u", "nuget", DateTimeOffset.UtcNow),
+            new("Pkg.Installed", "1.5.0", "/p/i", "/p/i", "nuget", DateTimeOffset.UtcNow),
+        };
+        view.ApplyMarketplaceResult(searchResult, installed);
+
+        var badges = view.GetLogicalDescendants().OfType<TKCode.Arc.Badge>().ToArray();
+        if (badges.Length < 3)
+            return $"市场列表期望至少 3 枚 Arc Badge 状态徽标，实际 {badges.Length}";
+        if (!badges.Any(b => b.Tone == BadgeTone.Info) || !badges.Any(b => b.Tone == BadgeTone.Success))
+            return "市场徽标未按状态区分 Info（可更新）与 Success（已安装）";
+
+        // 验证安装/更新/卸载包事件派发
+        MarketplacePluginEntry? installClicked = null;
+        string? uninstallClicked = null;
+        view.MarketplaceInstallRequested += e => installClicked = e;
+        view.UninstallPackageRequested += id => uninstallClicked = id;
+
+        var buttons = view.GetLogicalDescendants().OfType<TKCode.Arc.Button>().ToArray();
+        var installBtn = buttons.FirstOrDefault(b => b.Content?.ToString() == "安装");
+        var updateBtn = buttons.FirstOrDefault(b => b.Content?.ToString() == "更新");
+        var uninstallBtn = buttons.FirstOrDefault(b => b.Content?.ToString() == "卸载包");
+        if (installBtn is null || updateBtn is null || uninstallBtn is null)
+            return "市场条目缺少「安装 / 更新 / 卸载包」Arc Button";
+
+        installBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (installClicked?.PackageId != "Pkg.New")
+            return $"点击「安装」未触发 Pkg.New（实际 {installClicked?.PackageId ?? "(null)"}）";
+
+        updateBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (installClicked?.PackageId != "Pkg.Update")
+            return $"点击「更新」未触发 Pkg.Update（实际 {installClicked?.PackageId ?? "(null)"}）";
+
+        uninstallBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (uninstallClicked != "Pkg.Installed")
+            return $"点击「卸载包」未触发 Pkg.Installed（实际 {uninstallClicked ?? "(null)"}）";
+
+        // 验证 NuGet 直接安装：非法包 ID 必须被拦在界面校验层，合法包 ID 正常派发
+        (string Id, string? Ver)? directInstall = null;
+        view.NuGetPackageInstallRequested += (id, ver) => directInstall = (id, ver);
+        var directBtn = buttons.FirstOrDefault(b => b.Content?.ToString() == "安装 NuGet 包");
+        if (directBtn is null)
+            return "缺少「安装 NuGet 包」按钮";
+
+        view.PackageIdInput.Text = "../evil";
+        directBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (!view.PackageIdInput.IsInvalid || directInstall is not null)
+            return "非法 NuGet 包 ID「../evil」未触发 Input.IsInvalid 校验拦截";
+
+        view.PackageIdInput.Text = "Sample.Dougong.Plugin";
+        view.PackageVersionInput.Text = "1.2.3";
+        directBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (view.PackageIdInput.IsInvalid || directInstall != ("Sample.Dougong.Plugin", "1.2.3"))
+            return "合法 NuGet 包 ID + 版本点击「安装 NuGet 包」未触发事件";
+
+        // 验证网络错误时打开 Warning Alert
+        view.ApplyMarketplaceResult(new MarketplaceSearchResult(
+            "x", NuGetPluginInstaller.DefaultServiceIndexUrl, "api.nuget.org", [], 0, Error: "连接超时"));
+        if (!view.MarketplaceAlert.IsOpen || view.MarketplaceAlert.Tone != AlertTone.Warning)
+            return "市场检索出错时未展示 Warning 级别的 Arc Alert";
+
+        return null;
+    }
+
+    private static string? VerifyNuGetInstallerCounterProof()
+    {
+        var best = NuGetPluginInstaller.SelectBestVersion(["1.2.0", "1.10.0", "2.0.0-beta.1"]);
+        return best == "1.10.0"
+            ? "NuGetPluginInstaller 确已按 SemVer 选出稳定版 1.10.0，与'无 NuGet 安装器'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyNuGetHotLoadCounterProof()
+    {
+        var valid = NuGetPluginInstaller.IsValidPackageId("Sample.Dougong.Plugin")
+            && !NuGetPluginInstaller.IsValidPackageId("../evil");
+        return valid
+            ? "NuGetPluginInstaller 确已校验包 ID 与安全解包，与'未接入安全安装器'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyPluginMarketplaceCounterProof()
+    {
+        var projected = PluginMarketplaceClient.ProjectWithInstalledState(
+            [new("Pkg.A", "2.0.0", "A", "", "Author", [], 10, "src", "url")],
+            [new("Pkg.A", "1.0.0", "/a", "/a", "src", DateTimeOffset.UtcNow)]);
+        return projected.Count == 1 && projected[0].InstallState == MarketplaceInstallState.UpdateAvailable
+            ? "PluginMarketplaceClient 确已投影 UpdateAvailable，与'无市场索引投影'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyPluginsViewMarketplaceCounterProof()
+    {
+        var view = new PluginsView();
+        var hasMarket = view.Page.GetLogicalChildren()
+            .OfType<SettingsSection>()
+            .Any(s => string.Equals(s.Header?.ToString(), "插件市场", StringComparison.Ordinal));
+        return hasMarket
+            ? "PluginsView 确已承载「插件市场」分区与 Arc 检索/安装控件，与'无市场页面'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static byte[] BuildTestNupkgBytes(
+        string id,
+        string version,
+        string title,
+        (string Path, byte[] Content)[] files)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var nuspec = zip.CreateEntry($"{id}.nuspec");
+            using (var sw = new StreamWriter(nuspec.Open()))
+            {
+                sw.Write($"""
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+                      <metadata>
+                        <id>{id}</id>
+                        <version>{version}</version>
+                        <title>{title}</title>
+                        <authors>TestAuthor</authors>
+                        <description>测试 NuGet 插件包</description>
+                        <tags>dougong ui-plugin</tags>
+                      </metadata>
+                    </package>
+                    """);
+            }
+
+            foreach (var (path, content) in files)
+            {
+                var entry = zip.CreateEntry(path);
+                using var es = entry.Open();
+                es.Write(content, 0, content.Length);
+            }
+        }
+
+        return ms.ToArray();
+    }
+
+    private static void TryDeleteTempDir(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch
+        {
+            // 已卸载但尚未 GC 的 ALC 临时文件留给系统清理
+        }
+    }
+
+    private sealed class MockFeedHttpHandler(
+        Func<System.Net.Http.HttpRequestMessage, System.Net.Http.HttpResponseMessage> responder)
+        : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
+
+        public static System.Net.Http.HttpResponseMessage JsonResponse(string json) =>
+            new(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+            };
+
+        public static System.Net.Http.HttpResponseMessage BytesResponse(byte[] bytes) =>
+            new(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.ByteArrayContent(bytes),
+            };
+    }
+
+    /// <summary>
+    /// 内置浏览器 URL 白名单校验、导航历史栈与原生内核探测（P8f F5）。
+    /// </summary>
+    private static string? BrowserUrlValidatorAndHistoryGuardSchemes()
+    {
+        // 1. 合法地址与缺省协议智能补全
+        var local = BrowserUrlValidator.ValidateAndNormalize("localhost:3000");
+        if (!local.Accepted || local.NormalizedUri?.AbsoluteUri != "http://localhost:3000/")
+            return $"localhost:3000 应补全为 http://localhost:3000/，实际 {local.NormalizedUri?.AbsoluteUri ?? local.Error}";
+
+        var loopback = BrowserUrlValidator.ValidateAndNormalize("127.0.0.1:5173/app");
+        if (!loopback.Accepted || loopback.NormalizedUri?.AbsoluteUri != "http://127.0.0.1:5173/app")
+            return $"127.0.0.1:5173/app 规范化异常：{loopback.NormalizedUri?.AbsoluteUri ?? loopback.Error}";
+
+        var domain = BrowserUrlValidator.ValidateAndNormalize("docs.tkcode.si/components");
+        if (!domain.Accepted || domain.NormalizedUri?.AbsoluteUri != "https://docs.tkcode.si/components")
+            return $"公网域名应默认补全 https://，实际 {domain.NormalizedUri?.AbsoluteUri ?? domain.Error}";
+
+        var blank = BrowserUrlValidator.ValidateAndNormalize("about:blank");
+        if (!blank.Accepted || BrowserUrlValidator.CanOpenExternally(blank.NormalizedUri))
+            return "about:blank 应允许页内导航但不允许拉起外部系统浏览器";
+
+        // 2. 危险协议与非法输入必须严格拦截
+        foreach (var unsafeInput in new[]
+        {
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "notadomain",
+            "https://example.com/a b",
+        })
+        {
+            var res = BrowserUrlValidator.ValidateAndNormalize(unsafeInput);
+            if (res.Accepted)
+                return $"危险或无效地址「{unsafeInput}」必须被拦截，实际放行";
+        }
+
+        // 3. 历史栈前进/后退与截断
+        var state = new BrowserNavigationState();
+        state.Navigate("http://localhost:3000");
+        state.Navigate("https://docs.tkcode.si");
+        if (!state.CanGoBack || state.CanGoForward || state.HistoryCount != 2)
+            return $"导航两页后历史栈异常（Count={state.HistoryCount}, Back={state.CanGoBack}, Fwd={state.CanGoForward}）";
+
+        var backUri = state.GoBack();
+        if (backUri?.AbsoluteUri != "http://localhost:3000/" || !state.CanGoForward || state.CanGoBack)
+            return "GoBack 未正确回到第一页";
+
+        // 非法导航不得破坏既有历史
+        var bad = state.Navigate("file:///etc/hosts");
+        if (bad.Accepted || state.CurrentUri?.AbsoluteUri != "http://localhost:3000/" || state.LastError is null)
+            return "非法地址不应改写当前历史或丢失错误信息";
+
+        // 从历史中间导航到新页面必须截断前进栈
+        state.Navigate("http://localhost:5173");
+        if (state.CanGoForward || state.HistoryCount != 2)
+            return "分叉导航后未截断旧前进历史";
+
+        var pages = new BrowserNavigationState();
+        pages.Navigate("https://example.org/A#Top");
+        pages.Navigate("https://example.org/a#Top");
+        pages.Navigate("https://EXAMPLE.org/a#top");
+        if (pages.HistoryCount != 3 || pages.GoBack()?.AbsolutePath != "/a" || pages.GoBack()?.AbsolutePath != "/A")
+            return "路径和片段大小写不同的地址应分别保留在导航历史中";
+
+        // 4. 真实探测当前平台原生 WebView 内核（macOS 上必须能加载 WebKit.framework 并找到 WKWebView）
+        var probe = DougongDesktop.App.Services.NativeWebViewHost.ProbePlatformEngine();
+        if (string.IsNullOrWhiteSpace(probe.EngineName))
+            return "ProbePlatformEngine 返回空内核名";
+        if (OperatingSystem.IsMacOS() && (!probe.IsSupported || !probe.EngineName.Contains("WKWebView", StringComparison.Ordinal)))
+            return $"macOS 上应检测到可用原生 WKWebView，实际 Supported={probe.IsSupported} Engine={probe.EngineName} Detail={probe.Detail}";
+
+        return null;
+    }
+
+    /// <summary>
+    /// BrowserPanel 真实控件导航、安全拦截、原生同步与 RightDock 集成（P8f F5）。
+    /// </summary>
+    private static string? BrowserPanelNavigatesBlocksUnsafeAndMountsInDock()
+    {
+        var fakeAdapter = new FakeBrowserEngineAdapter();
+        using var panel = new BrowserPanel(fakeAdapter);
+
+        // 初始空态应渲染 Arc EmptyState 与预设快捷按钮
+        if (!panel.GetLogicalDescendants().OfType<TKCode.Arc.EmptyState>().Any())
+            return "BrowserPanel 初始状态应渲染 Arc EmptyState";
+
+        var presetBtn = panel.GetLogicalDescendants()
+            .OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => b.Content?.ToString() == "Localhost :3000");
+        if (presetBtn is null)
+            return "BrowserPanel 空白态缺少 Localhost :3000 快捷按钮";
+
+        presetBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (fakeAdapter.NavigatedUris.Count != 1
+            || fakeAdapter.NavigatedUris[0].AbsoluteUri != "http://localhost:3000/")
+        {
+            return "点击快捷入口未驱动底层适配器导航到 http://localhost:3000/";
+        }
+
+        // 尝试导航危险协议 javascript: → 拦截并弹 Warning Alert，底层适配器不收到调用
+        if (panel.Navigate("javascript:alert(1)"))
+            return "BrowserPanel 放行了 javascript: 协议";
+        if (!panel.AddressInput.IsInvalid || !panel.StatusAlert.IsOpen || panel.StatusAlert.Tone != AlertTone.Warning)
+            return "拦截危险协议后未设置 AddressInput.IsInvalid 或 Warning Alert";
+        if (fakeAdapter.NavigatedUris.Count != 1)
+            return "被拦截的协议不应转发到底层适配器";
+
+        // 导航到第二页 → 后退 → 同步原生快照 → 外开事件
+        if (!panel.Navigate("docs.tkcode.si"))
+            return "合法域名 docs.tkcode.si 导航失败";
+
+        fakeAdapter.NextSnapshot = new DougongDesktop.App.Services.BrowserEngineSnapshot(
+            Url: "https://docs.tkcode.si/",
+            Title: "TKCode.Arc Docs",
+            IsLoading: false,
+            CanGoBack: true,
+            CanGoForward: false);
+        panel.SyncFromNativeEngine();
+        if (panel.Navigation.Title != "TKCode.Arc Docs" || panel.Navigation.IsLoading)
+            return $"SyncFromNativeEngine 未同步标题与完成态（Title={panel.Navigation.Title}, Loading={panel.Navigation.IsLoading}）";
+
+        panel.GoBack();
+        if (fakeAdapter.BackCount != 1)
+            return "点击后退未调用底层适配器 GoBack()";
+
+        Uri? externalOpened = null;
+        panel.ExternalOpenRequested += uri => externalOpened = uri;
+        var extBtn = panel.GetLogicalDescendants()
+            .OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetName(b) == "在系统浏览器打开");
+        if (extBtn is null)
+            return "工具栏缺少带无障碍名称的「在系统浏览器打开」按钮";
+        extBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (externalOpened is null || externalOpened.Scheme != Uri.UriSchemeHttps)
+            return "点击外部打开未触发 ExternalOpenRequested";
+
+        // RightDock 集成：内置 browser tab 可切换、OpenUrlInBrowser 懒建 BrowserPanel 且 Dispose 回收
+        using var dock = new RightDock();
+        if (!dock.TabRegistry.Contains(RightDock.Keys.Browser))
+            return "RightDock 未注册内置 browser tab";
+        if (!dock.OpenUrlInBrowser("http://localhost:5173"))
+            return "RightDock.OpenUrlInBrowser 返回 false";
+        if (dock.ActiveTab != RightDock.Keys.Browser || dock.Browser is null)
+            return "OpenUrlInBrowser 后未切到 browser tab 或未构造 BrowserPanel";
+        if (dock.Browser.Navigation.CurrentUri?.AbsoluteUri != "http://localhost:5173/")
+            return $"RightDock.Browser 当前地址期望 http://localhost:5173/，实际 {dock.Browser.Navigation.DisplayUrl}";
+
+        return null;
+    }
+
+    private static string? VerifyBrowserValidatorCounterProof()
+    {
+        var blocked = !BrowserUrlValidator.ValidateAndNormalize("javascript:alert(1)").Accepted
+            && BrowserUrlValidator.ValidateAndNormalize("localhost:3000").Accepted;
+        return blocked
+            ? "BrowserUrlValidator 确已拦截 javascript: 并补全 localhost，与'无 URL 安全校验'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyBrowserPanelCounterProof()
+    {
+        using var dock = new RightDock();
+        var hasBrowser = dock.TabRegistry.Contains(RightDock.Keys.Browser);
+        return hasBrowser
+            ? "RightDock 确已注册并挂载内置浏览器 tab，与'无内置浏览器'冲突——断言能发现差异"
+            : null;
+    }
+
+    private sealed class FakeBrowserEngineAdapter : Border, DougongDesktop.App.Services.IBrowserEngineAdapter
+    {
+        public string EngineName => "FakeWebView (Test)";
+        public bool IsNativeAttached => true;
+        public string? UnavailableReason => null;
+        public event Action? AttachmentChanged { add { } remove { } }
+
+        public List<Uri> NavigatedUris { get; } = [];
+        public int BackCount { get; private set; }
+        public int ForwardCount { get; private set; }
+        public int ReloadCount { get; private set; }
+        public int StopCount { get; private set; }
+        public bool Disposed { get; private set; }
+        public DougongDesktop.App.Services.BrowserEngineSnapshot? NextSnapshot { get; set; }
+
+        public void Navigate(Uri uri) => NavigatedUris.Add(uri);
+        public void GoBack() => BackCount++;
+        public void GoForward() => ForwardCount++;
+        public void Reload() => ReloadCount++;
+        public void StopLoading() => StopCount++;
+        public DougongDesktop.App.Services.BrowserEngineSnapshot? ReadSnapshot() => NextSnapshot;
+        public void Dispose() => Disposed = true;
+    }
+
+    /// <summary>
+    /// 会话分页窗口与滚动锚点补偿纯逻辑检查（P8g M14）。
+    /// </summary>
+    private static string? ConversationPaginationSlicesAndCompensatesAnchor()
+    {
+        var turns = MakeSampleTurns(12);
+        var window = new ConversationHistoryWindow();
+
+        var initial = window.LoadSession(turns, initialPageTurns: 4);
+        if (initial.Count != 4 || initial[0].Id != "t09" || initial[^1].Id != "t12")
+            return $"首屏分页切片错误：期望 t09..t12，实际 {initial.Count} 轮";
+        if (!window.HasEarlier || window.UnloadedTurnCount != 8 || window.LoadedTurnCount != 4)
+            return $"分页计数异常（HasEarlier={window.HasEarlier}, Unloaded={window.UnloadedTurnCount}, Loaded={window.LoadedTurnCount}）";
+        if (window.IsTurnLoaded("t01") || !window.IsTurnLoaded("t09") || window.AllTurnIds.Count != 12)
+            return "IsTurnLoaded / AllTurnIds 未准确区分已加载与未加载轮次";
+
+        // 向前加载 4 轮：必须返回正序 t05..t08
+        var page2 = window.LoadEarlier(stepTurns: 4);
+        if (page2.Count != 4 || page2[0].Id != "t05" || page2[^1].Id != "t08" || window.UnloadedTurnCount != 4)
+            return $"首次加载更早应返回 t05..t08，实际 {page2.Count} 轮";
+
+        // 点击未加载轮次 t02：应一次性解锁 t02..t04，仅留 t01 未加载
+        var jumped = window.LoadThroughTurn("t02");
+        if (jumped.Count != 3 || jumped[0].Id != "t02" || jumped[^1].Id != "t04"
+            || !window.IsTurnLoaded("t02") || window.IsTurnLoaded("t01"))
+        {
+            return $"LoadThroughTurn(t02) 结果异常（Count={jumped.Count}, Unloaded={window.UnloadedTurnCount}）";
+        }
+
+        // 加载最后剩余 1 轮：HasEarlier 归 false
+        var last = window.LoadEarlier(stepTurns: 4);
+        if (last.Count != 1 || last[0].Id != "t01" || window.HasEarlier || window.UnloadedTurnCount != 0)
+            return "加载全部历史后 HasEarlier 应为 false 且 UnloadedTurnCount=0";
+
+        // 锚点补偿公式：前插导致高度从 1000 涨到 1650，原偏移 120 应精准补到 770
+        var comp = ConversationHistoryWindow.ComputeCompensatedOffset(
+            extentBefore: 1000, offsetBefore: 120, extentAfter: 1650, viewportHeight: 400);
+        if (Math.Abs(comp - 770) > 1e-6)
+            return $"锚点补偿期望 770，实际 {comp}";
+
+        // 夹取到 maxOffset（1650 - 400 = 1250）
+        var clamped = ConversationHistoryWindow.ComputeCompensatedOffset(
+            extentBefore: 1000, offsetBefore: 900, extentAfter: 1650, viewportHeight: 400);
+        if (Math.Abs(clamped - 1250) > 1e-6)
+            return $"锚点补偿未正确夹取到 maxOffset=1250，实际 {clamped}";
+
+        return null;
+    }
+
+    /// <summary>
+    /// ConversationView 顶部「加载更早」按钮、前插保序与 TurnRail 未加载刻度交互（P8g M14 + M13）。
+    /// </summary>
+    private static string? ConversationLoadEarlierPrependsAndUpdatesRail()
+    {
+        var view = new ConversationView();
+        var turns = MakeSampleTurns(10);
+
+        view.LoadSessionTurns(turns, initialPageTurns: 3);
+        if (view.Items.Count != 6)
+            return $"首屏 3 轮（每轮 2 条）期望 6 条，实际 {view.Items.Count}";
+        if (!view.LoadEarlierBarForProbe.IsVisible)
+            return "仍有 7 轮未加载时，顶部「加载更早」条应可见";
+        if (view.LoadEarlierButtonForProbe.Content?.ToString()?.Contains('7') != true)
+            return $"「加载更早」按钮文案未包含剩余 7 轮：{view.LoadEarlierButtonForProbe.Content}";
+
+        // 触发真实布局（宽 1000 ≥ 900），断言 TurnRail 显示全量 10 条刻度，且未加载刻度为 scaleX=0.4 / Opacity=0.6
+        view.Measure(new Avalonia.Size(1000, 600));
+        view.Arrange(new Avalonia.Rect(0, 0, 1000, 600));
+        if (view.TurnMarkCountForProbe != 10)
+            return $"TurnRail 期望显示全量 10 条刻度（含 7 条未加载），实际 {view.TurnMarkCountForProbe}";
+
+        var rail = view.TurnRailForProbe!;
+        var firstMark = rail.Children.OfType<Border>().First();
+        if (firstMark.RenderTransform is not Avalonia.Media.ScaleTransform st
+            || Math.Abs(st.ScaleX - 0.4) > 1e-6
+            || Math.Abs(firstMark.Opacity - 0.6) > 1e-6)
+        {
+            return $"未加载刻度应为 scaleX=0.4 / opacity=0.6，实际 opacity={firstMark.Opacity}";
+        }
+
+        // 点击「加载更早」按钮：前插更早轮次、解除贴底、并按时间正序排在原消息之前
+        view.LoadEarlierButtonForProbe.RaiseEvent(
+            new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (view.IsStickingToBottom)
+            return "加载更早历史后必须解除贴底跟随，否则会把用户拽回底部";
+        if (view.Items.Count != 20)
+            return $"默认步长 8 加载剩余 7 轮后应共 20 条，实际 {view.Items.Count}";
+        if (view.Items[0].Id != "u-t01" || view.Items[^1].Id != "a-t10")
+            return $"前插后时间序错乱：首={view.Items[0].Id} 尾={view.Items[^1].Id}";
+        if (view.LoadEarlierBarForProbe.IsVisible)
+            return "全部轮次加载完毕后，顶部「加载更早」条应自动隐藏";
+
+        // 再次载入仅加载最后 2 轮，直接点击轨道上第 2 条未加载刻度（t02）→ 自动按需加载并跳转
+        view.LoadSessionTurns(turns, initialPageTurns: 2);
+        view.Measure(new Avalonia.Size(1000, 600));
+        view.Arrange(new Avalonia.Rect(0, 0, 1000, 600));
+        if (view.HistoryWindow.IsTurnLoaded("t02"))
+            return "仅加载最后 2 轮时 t02 应处于未加载状态";
+
+        var markT02 = view.TurnRailForProbe!.Children.OfType<Border>().ElementAt(1);
+        var pointer = new Avalonia.Input.Pointer(1, Avalonia.Input.PointerType.Mouse, true);
+        var props = new Avalonia.Input.PointerPointProperties(
+            Avalonia.Input.RawInputModifiers.LeftMouseButton,
+            Avalonia.Input.PointerUpdateKind.LeftButtonPressed);
+        markT02.RaiseEvent(new Avalonia.Input.PointerPressedEventArgs(
+            markT02, pointer, markT02, new Avalonia.Point(10, 1), 0, props, Avalonia.Input.KeyModifiers.None));
+
+        if (!view.HistoryWindow.IsTurnLoaded("t02") || view.CurrentTurnForProbe != "t02")
+            return $"点击未加载刻度 t02 未自动补拉并跳转（Loaded={view.HistoryWindow.IsTurnLoaded("t02")}, Current={view.CurrentTurnForProbe}）";
+        if (!view.Items.Any(i => i.Id == "u-t02"))
+            return "点击未加载刻度 t02 后其消息未进入可视列表";
+
+        return VerifyPaginationInViewport();
+    }
+
+    private static string? VerifyPaginationInViewport()
+    {
+        var turns = MakeSampleTurns(18);
+        var view = new ConversationView();
+        var window = new Window { Width = 1100, Height = 550, Content = view };
+        try
+        {
+            window.Show();
+            view.LoadSessionTurns(turns, initialPageTurns: 8);
+            var scroll = view.ScrollForProbe;
+            var content = (StackPanel)scroll.Content!;
+            var list = content.Children.OfType<ItemsControl>().Single();
+
+            void Layout()
+            {
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+
+            double? RowY(string id)
+            {
+                foreach (var row in list.GetRealizedContainers())
+                {
+                    var index = list.IndexFromContainer(row);
+                    if (list.Items[index] is IndependentRoot root && root.Item.Id == id)
+                        return row.TranslatePoint(default, scroll)?.Y;
+                }
+                return null;
+            }
+
+            Layout();
+            scroll.Offset = new Vector(0, 75);
+            Layout();
+            var before = RowY("u-t12");
+            if (before is null || before < 0 || before >= scroll.Viewport.Height)
+                return $"真实视口中缺少待验证的历史消息（位置 {before}，视口 {scroll.Viewport.Height}）";
+
+            view.LoadEarlier(4);
+            Layout();
+            var after = RowY("u-t12");
+            if (after is null || Math.Abs(before.Value - after.Value) > 1)
+                return $"前插 4 轮后阅读位置漂移：{before} → {after}";
+
+            view.LoadEarlier(3);
+            view.LoadEarlier(3);
+            Layout();
+            after = RowY("u-t12");
+            if (view.LoadEarlierBarForProbe.IsVisible || after is null || Math.Abs(before.Value - after.Value) > 1)
+                return $"连续前插并隐藏末页按钮后阅读位置漂移：{before} → {after}";
+
+            view.LoadSessionTurns(turns, preserveReadingPosition: true);
+            Layout();
+            after = RowY("u-t12");
+            if (view.HistoryWindow.LoadedTurnCount != 18 || after is null || Math.Abs(before.Value - after.Value) > 1)
+                return $"重同步丢失已加载历史或阅读位置：{before} → {after}";
+            view.Add(new UserMessageItem { Id = "next", At = DateTimeOffset.Now, Text = "下一轮" }, "t19");
+            view.MarkLastAssistantStopped("t19");
+            if (view.IsStopped("a-t18")) return "取消无助手消息的回合时误标了上一轮";
+            turns[11] = turns[11] with { Status = TurnStatus.Cancelled };
+            view.LoadSessionTurns(turns);
+            if (!view.IsStopped("a-t12")) return "从快照恢复后丢失已取消轮次的标记";
+
+            view.LoadSessionTurns(turns, initialPageTurns: 8);
+            Layout();
+            var firstMark = view.TurnRailForProbe!.Children.OfType<Border>().First();
+            PressMark(firstMark);
+            Layout();
+            var target = RowY("u-t01");
+            if (target is null || target < -1 || target >= scroll.Viewport.Height)
+                return $"刻度补载后首轮未进入视口（位置 {target}，视口 {scroll.Viewport.Height}）";
+            turns[9] = turns[9] with { Items = [] };
+            view.LoadSessionTurns(turns, initialPageTurns: 8);
+            Layout();
+            scroll.Offset = new Vector(0, 75);
+            Layout();
+            before = RowY("u-t12");
+            if (view.LoadEarlier(1) != 0 || view.HistoryWindow.UnloadedTurnCount != 9)
+                return "空轮次应推进分页窗口";
+            view.Add(new UserMessageItem { Id = "live", At = DateTimeOffset.Now, Text = "实时追加" }, "t19");
+            Layout();
+            after = RowY("u-t12");
+            if (before is null || after is null || Math.Abs(before.Value - after.Value) > 1)
+                return $"加载空页后实时消息改变了阅读位置：{before} → {after}";
+            return null;
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static string? VerifyConversationPaginationCounterProof()
+    {
+        var w = new ConversationHistoryWindow();
+        var init = w.LoadSession(MakeSampleTurns(10), initialPageTurns: 4);
+        var comp = ConversationHistoryWindow.ComputeCompensatedOffset(500, 80, 900, 300);
+        return init.Count == 4 && w.UnloadedTurnCount == 6 && Math.Abs(comp - 480) < 1e-6
+            ? "ConversationHistoryWindow 确已分页切片并计算锚点补偿，与'全量无分页'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? VerifyConversationLoadEarlierCounterProof()
+    {
+        var view = new ConversationView();
+        view.LoadSessionTurns(MakeSampleTurns(10), initialPageTurns: 3);
+        return view.LoadEarlierBarForProbe.IsVisible && view.Items.Count == 6
+            ? "ConversationView 确已按页挂载并显示顶部「加载更早」条，与'无加载更早入口'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static TurnSnapshot[] MakeSampleTurns(int count)
+    {
+        var t0 = new DateTimeOffset(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
+        return Enumerable.Range(1, count)
+            .Select(i =>
+            {
+                var id = $"t{i:D2}";
+                return new TurnSnapshot(
+                    Id: id,
+                    StartedAt: t0.AddMinutes(i * 2 - 2),
+                    Status: TurnStatus.Completed,
+                    Items:
+                    [
+                        new UserMessageItem { Id = $"u-{id}", At = t0.AddMinutes(i * 2 - 2), Text = $"问 {id}" },
+                        new AssistantMessageItem { Id = $"a-{id}", At = t0.AddMinutes(i * 2 - 1), Text = $"答 {id}", IsStreaming = false },
+                    ]);
+            })
+            .ToArray();
     }
 
     /// <summary>建一个最小 AppShell，供反证用。</summary>
