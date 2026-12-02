@@ -67,6 +67,10 @@ public sealed class AppSettings
     [JsonPropertyName("rightbarWidth")]
     public double? RightbarWidth { get; init; }
 
+    /// <summary>侧边栏宽度（像素，范围 <c>Columns.SidebarMin..SidebarMax</c>）。null 表示使用默认 280px。</summary>
+    [JsonPropertyName("sidebarWidth")]
+    public double? SidebarWidth { get; init; }
+
     /// <summary>
     /// 工作详情模式（dsh 的 <c>transcriptView</c>）。
     /// </summary>
@@ -111,6 +115,34 @@ public sealed class AppSettings
     [JsonPropertyName("themeAppearance")]
     public string? ThemeAppearance { get; init; }
 
+    /// <summary>主窗口宽度（像素，最小 640）。</summary>
+    [JsonPropertyName("windowWidth")]
+    public double? WindowWidth { get; init; }
+
+    /// <summary>主窗口高度（像素，最小 480）。</summary>
+    [JsonPropertyName("windowHeight")]
+    public double? WindowHeight { get; init; }
+
+    /// <summary>主窗口左上角 X 坐标（像素）。</summary>
+    [JsonPropertyName("windowX")]
+    public int? WindowX { get; init; }
+
+    /// <summary>主窗口左上角 Y 坐标（像素）。</summary>
+    [JsonPropertyName("windowY")]
+    public int? WindowY { get; init; }
+
+    /// <summary>主窗口上次关闭时是否最大化。</summary>
+    [JsonPropertyName("windowMaximized")]
+    public bool? WindowMaximized { get; init; }
+
+    /// <summary>是否在后台时发送系统桌面通知（null 默认开启）。</summary>
+    [JsonPropertyName("notificationsEnabled")]
+    public bool? NotificationsEnabled { get; init; }
+
+    /// <summary>输入框模型菜单中的「启用智能体团队协作」开关（默认关闭）。</summary>
+    [JsonPropertyName("agentTeamEnabled")]
+    public bool? AgentTeamEnabled { get; init; }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -154,6 +186,10 @@ public sealed class AppSettings
             var widthOk = width is { } w
                           && !double.IsNaN(w) && !double.IsInfinity(w) && w > 0;
 
+            var sidebarW = loaded.SidebarWidth;
+            var sidebarWidthOk = sidebarW is { } sw
+                                 && !double.IsNaN(sw) && !double.IsInfinity(sw) && sw > 0;
+
             // **每个字段独立保留，不因别的字段坏就整份丢弃**。
             //
             // 这是同一个 bug 的第三次出现：先是 RightbarWidth 嵌在 PaneSizes
@@ -179,10 +215,18 @@ public sealed class AppSettings
                 _ => null,
             };
 
+            var winW = loaded.WindowWidth is { } ww && !double.IsNaN(ww) && !double.IsInfinity(ww) && ww >= 640 && ww <= 10000
+                ? ww : (double?)null;
+            var winH = loaded.WindowHeight is { } wh && !double.IsNaN(wh) && !double.IsInfinity(wh) && wh >= 480 && wh <= 10000
+                ? wh : (double?)null;
+            var winX = loaded.WindowX is { } wx && wx >= -4000 && wx <= 16000 ? wx : (int?)null;
+            var winY = loaded.WindowY is { } wy && wy >= -4000 && wy <= 16000 ? wy : (int?)null;
+
             return new AppSettings
             {
                 PaneSizes = paneSizesOk ? loaded.PaneSizes : null,
                 RightbarWidth = widthOk ? width : null,
+                SidebarWidth = sidebarWidthOk ? sidebarW : null,
                 // 偏好三件套原样带回（坏值由 ChatPresentation 解析时兜底）
                 TranscriptView = loaded.TranscriptView,
                 CollapseTiming = loaded.CollapseTiming,
@@ -193,6 +237,13 @@ public sealed class AppSettings
                 PluginDirectory = pluginDir.Length > 0 ? pluginDir : null,
                 PluginFeedUrl = feedUrl,
                 ThemeAppearance = themeAppearance,
+                WindowWidth = winW,
+                WindowHeight = winH,
+                WindowX = winX,
+                WindowY = winY,
+                WindowMaximized = loaded.WindowMaximized,
+                NotificationsEnabled = loaded.NotificationsEnabled,
+                AgentTeamEnabled = loaded.AgentTeamEnabled,
             };
         }
         catch

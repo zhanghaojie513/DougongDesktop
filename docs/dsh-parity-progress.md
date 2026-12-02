@@ -46,25 +46,24 @@
 
 | 阶段 | ✅ | 🟡 | ⬜ | ⏳ | ➖ | 小计 | 完成度 |
 |---|---|---|---|---|---|---|---|
-| P8a 布局骨架 | 11 | 0 | 0 | 1 | 1 | 13 | **100%** |
+| P8a 布局骨架 | 12 | 0 | 0 | 0 | 1 | 13 | **100%** |
 | P8b 会话与输入 | 5 | 0 | 0 | 0 | 1 | 6 | **100%** |
 | P8c 设置域 | 6 | 0 | 0 | 1 | 1 | 8 | **100%** |
 | P8d 会话增强 | 7 | 0 | 0 | 0 | 0 | 7 | **100%** |
 | P8e 插件体系 | 7 | 1 | 0 | 0 | 0 | 8 | **94%** |
 | P8f 终端与浏览器 | 5 | 0 | 0 | 0 | 0 | 5 | **100%** |
 | **P8g 中区会话域** | **16** | **1** | **0** | **0** | **6** | **23** | **97%** |
-| **合计** | **57** | **2** | **0** | **2** | **9** | **70** | **98%** |
+| **合计** | **58** | **2** | **0** | **1** | **9** | **70** | **98%** |
 
 > **P8g 是 2026-11-05 新纳入的**。此前只对齐了中栏**宽度几何**，
 > 内容侧的会话行为从未比对过——这是范围缺口，不是实现缺陷。
 > 规格见 `docs/dsh-parity-spec.md` §7.5。
 
-**P8a 已完成**：11 项做到、1 项明确不做（A9 保留 Arc 实现）、
-1 项等上游（A10 Arc 侧栏 64px）。它的待办为零。
+**P8a 已完成**：12 项做到（A10 核对 dsh 桌面端 `AppFrame.tsx` 实为 `0px` 整栏隐藏 + 交通灯旁前导按钮，不再需要 56px 轨道）、1 项明确不做（A9 保留 Arc 实现）。它的待办为零。
 
 完成度算法：`(✅ + 🟡×0.5) / (✅+🟡+⬜)`，不含 `⏳` 与 `➖`。
 
-当前：`(57 + 2×0.5) / (57+2+0) = 58 / 59 = 98%`
+当前：`(58 + 2×0.5) / (58+2+0) = 59 / 60 = 98%`
 
 > **不做的那些（➖ 共 9 项）不算进分母**——它们是 dsh 也没有的东西，
 > 拿它们充数就成了"用没做的功能凑完成度"。
@@ -126,11 +125,11 @@ dsh 那种"一个 `ui-*` 包就是一整块功能"的粒度我们没有——所
 | A3 | ✅ | 右栏 45% 首开 | `[自有]` | `Columns.RightbarDefault(viewport)` | `cols-rightbar-default-45pct`；dump 576/1280 |
 | A4 | ✅ | 响应式 1024 自动收起 | `[自有]` | `AppShell.ApplyColumns()` 的 `narrow` | `cols-responsive-breakpoints`：1023→56、1025→280 |
 | A5 | ✅ | 响应式 768 抽屉 | `[自有]` | 同上 `drawer` 分支，列宽传 0 | 同上：767→0 不占列宽 |
-| A6 | ✅ | 底部行横跨三列、空不占位 | `[自有]` | `AppShell.Build()` 的 `stack` 第二行 | dump `Bottom(list) 1280x40` |
-| A7 | ✅ | 状态条移到侧栏底部 | `[自有]` | `_sidebarHost` 两行 Grid | dump `EngineStatusBar 260x14` |
+| A6 | ✅ | 底部行横跨三列、空不占位 | `[自有]` | `AppShell.Build()` 的 `stack` 第二行；已移除默认 `builtin.status` 胶囊，严格对齐 dsh 桌面端默认空不占位 | dump `Bottom(list)` 默认空不占位 |
+| A7 | ✅ | 移除左下角 Web 端状态条 | `[自有]` | 对标 dsh 桌面端：侧栏底部以「设置」收尾，不再常驻 Web 端“已连接”条；引擎诊断保留在设置页 | 无头与架构全检通过 |
 | A8 | ✅ | 毛玻璃 | `[Arc]` | `TransparencyLevelHint = [AcrylicBlur, Blur, None]` | 实测 `ActualTransparencyLevel = AcrylicBlur`。**侧栏仍不透明——符合 dsh 的 Windows 行为** |
 | A9 | ➖ | 侧边栏行高与圆角严格对齐 | `[Arc]` | **明确不强行修改**（2026-10-31 用户决定）。品牌行 52px 已设（`Columns.SidebarBrandRowHeight`）；会话行、控件行高度与圆角交给 Arc 的 Section 模板 | 保留 Arc 的观感。dsh 的 36/28/8/12 与 Arc 的默认值接近，覆盖模板的收益不抵"与上游版本脱钩"的风险 |
-| A10 | ⏳ | 侧边栏收起 56px 轨道 | `[—]` | **Arc 写死 64px**，属性表无收起态宽度 | 接受 8px 差异 |
+| A10 | ✅ | 侧边栏桌面端收起（0px + 交通灯旁前导按钮） | `[自有]` | 对齐 dsh 桌面端 `AppFrame.tsx`（`darwin \|\| windowsTitlebar ? 0 : SIDEBAR_COLLAPSED`）：收起时整栏隐藏，macOS 在交通灯右侧挂载 `shell.leading`（展开侧栏 + 新会话）并让出主区顶栏安全区 | 无头检查 `sidebar-uses-new-arc-apis` 验证 0px 隐藏、前导按钮坐标与恢复展开 |
 | A11 | ✅ | 119 个 `--dsw-*` token 映射 | `[数据]` | `scripts/sync-dsh-tokens.py` 生成 `Theme/DshTokens.g.cs` | `dsh-tokens-complete`、`dsh-tokens-themes-differ`；dump 底色 = White |
 | A12 | ✅ | `color-mix` 求值 | `[自有]` | `Ui.Core/ColorMath.cs`：`MixSrgb` / `MixHsl`（色相走最短弧） | `color-mix-matches-css` |
 | A13 | ✅ | 滚动条外观 | `[Arc]` | 中区与右栏滚动容器全部改用 `Arc.ScrollArea`（`OverlayScrollbarMode = Always` 贴合 dsh 常驻 5px 细条；中区 `FadeLength = 0` 避免与底部 36px 渐变遮罩叠加） | 无头检查 `conversation-uses-arc-scroll-area`（含反证） |

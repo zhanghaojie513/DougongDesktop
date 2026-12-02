@@ -64,7 +64,8 @@ public static class SidebarView
     {
         var sidebar = new Sidebar
         {
-            IsFilterVisible = true,
+            // 对齐 dsh 桌面端：侧栏顶部不常驻独立筛选框，避免挤占「新会话」与导航区节奏（检索走 ⌘K 命令面板）
+            IsFilterVisible = false,
             FilterPlaceholder = "筛选会话",
             NoMatchesText = "没有匹配的会话",
             // 折叠入口只在标题栏/topStrip 那一个：dsh 的侧栏里没有自带折叠按钮，
@@ -109,10 +110,11 @@ public static class SidebarView
         DshTheme.Bind(netBadge, Border.BackgroundProperty, () => DshTheme.LabelPrimary);
         DshTheme.Bind(netLabel, TextBlock.ForegroundProperty, () => DshTheme.SidebarFill);
 
+        var expandedBrandHeight = OperatingSystem.IsMacOS() ? 36 : Columns.SidebarBrandRowHeight;
         var brandRow = new Border
         {
-            Height = Columns.SidebarBrandRowHeight,
-            Padding = new Thickness(Columns.SidebarInlinePadding + 4, 0),
+            Height = expandedBrandHeight,
+            Padding = new Thickness(8, 0),
             Child = new StackPanel
             {
                 Orientation = Avalonia.Layout.Orientation.Horizontal,
@@ -129,36 +131,63 @@ public static class SidebarView
             FontWeight = Avalonia.Media.FontWeight.Medium,
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
         };
-        var newSessionCard = BuildNewSessionCard(onSelect, newSessionLabel);
+        var newSessionShortcut = new TextBlock
+        {
+            Text = OperatingSystem.IsMacOS() ? "⌘N" : "Ctrl+N",
+            FontSize = 11,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        };
+        DshTheme.Bind(newSessionShortcut, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+        var (newSessionCard, newSessionContent) = BuildNewSessionCard(onSelect, newSessionLabel, newSessionShortcut);
 
-        // Header = 品牌行 + 新会话卡片（+ 工作区选择器与分组/扁平切换条）
+        // Header = 品牌行 + 新会话卡片（严格对齐 dsh 桌面端：新会话下方不挂工作区下拉条，
+        // 工作区切换在空白会话 Hero 中，工作区列表在下方会话分区中展示）。
         var headerStack = new StackPanel
         {
             Children = { brandRow, newSessionCard },
         };
-        Control? workspaceToolbar = null;
-        if (workspaceOwner is not null)
-        {
-            workspaceToolbar = BuildWorkspaceToolbar(workspaceOwner);
-            headerStack.Children.Add(workspaceToolbar);
-        }
 
-        // 收起态自适应：隐藏字标、按钮文字与工作区条，只留居中图标，避免在 56/64px 轨道内裁切
+        // 收起态自适应（保留给独立使用 Sidebar.IsCollapsed 的场景）
+        const double railColumnWidth = 40;
         void SyncCollapsedHeader()
         {
             var collapsed = sidebar.IsCollapsed;
             brandTitle.IsVisible = !collapsed;
             netBadge.IsVisible = !collapsed;
             newSessionLabel.IsVisible = !collapsed;
-            if (workspaceToolbar is not null)
-                workspaceToolbar.IsVisible = !collapsed;
+            newSessionShortcut.IsVisible = !collapsed;
+
+            brandRow.Width = collapsed ? railColumnWidth : double.NaN;
+            brandRow.Height = collapsed ? 36 : expandedBrandHeight;
+            brandRow.HorizontalAlignment = collapsed
+                ? Avalonia.Layout.HorizontalAlignment.Left
+                : Avalonia.Layout.HorizontalAlignment.Stretch;
+            brandRow.Margin = collapsed ? new Thickness(0, 0, 0, 4) : default;
             brandRow.Padding = collapsed
                 ? new Thickness(0)
-                : new Thickness(Columns.SidebarInlinePadding + 4, 0);
+                : new Thickness(8, 0);
             if (brandRow.Child is StackPanel bp)
+            {
+                bp.Spacing = collapsed ? 0 : 6;
                 bp.HorizontalAlignment = collapsed
                     ? Avalonia.Layout.HorizontalAlignment.Center
                     : Avalonia.Layout.HorizontalAlignment.Left;
+            }
+
+            newSessionContent.ColumnSpacing = collapsed ? 0 : 8;
+            newSessionCard.HorizontalAlignment = collapsed
+                ? Avalonia.Layout.HorizontalAlignment.Left
+                : Avalonia.Layout.HorizontalAlignment.Stretch;
+            newSessionCard.HorizontalContentAlignment = collapsed
+                ? Avalonia.Layout.HorizontalAlignment.Center
+                : Avalonia.Layout.HorizontalAlignment.Stretch;
+            newSessionCard.Width = collapsed ? railColumnWidth : double.NaN;
+            newSessionCard.Height = Columns.SidebarNewSessionHeight;
+            newSessionCard.Padding = collapsed ? new Thickness(0) : new Thickness(10, 0);
+            newSessionCard.Margin = collapsed
+                ? new Thickness(0, 0, 0, 6)
+                : new Thickness(0, 4, 0, 8);
+            newSessionCard.CornerRadius = new CornerRadius(collapsed ? Columns.RadiusSm : Columns.RadiusMd);
         }
         sidebar.PropertyChanged += (_, e) =>
         {
@@ -169,9 +198,17 @@ public static class SidebarView
 
         sidebar.Header = headerStack;
 
-        // 底部：设置入口（补齐 Settings 图标，收起成图标轨道后依然可见）
-        sidebar.Footer = MakeItem(SettingsKey, "设置",
-            TKCode.Arc.Icons.Lucide.LucideIconKind.Settings);
+        // 底部：设置入口。
+        // 注意：Arc.Sidebar.Footer 是通用内容槽，不走 Sections/ItemInvoked；
+        // 放 SidebarItem 数据对象会变成点不动的死项，必须放可点击的 Button 并直接回调 onSelect(SettingsKey)。
+        var settingsButton = BuildSettingsFooterButton(
+            isSelected: string.Equals(selectedKey, SettingsKey, StringComparison.Ordinal),
+            onClick: () =>
+            {
+                sidebar.SelectedKey = null;
+                onSelect(SettingsKey);
+            });
+        sidebar.Footer = settingsButton;
 
         // 导航项：dsh 有「插件 / 自动化任务 / 更多」三项，在会话列表之前。
         // 它们不是会话，是全局入口，所以单列一个分区。
@@ -197,51 +234,15 @@ public static class SidebarView
         // 不再需要手写 RelayCommand 包装 SelectCommand。
         sidebar.ItemInvoked += (_, e) =>
         {
-            if (e.Item?.Key is { Length: > 0 } key) onSelect(key);
+            if (e.Item?.Key is { Length: > 0 } key)
+            {
+                if (!e.Item.IsAction)
+                    settingsButton.Variant = ButtonVariant.Ghost;
+                onSelect(key);
+            }
         };
 
         return sidebar;
-    }
-
-    private static Control BuildWorkspaceToolbar(WorkspacePickerOwner owner)
-    {
-        var picker = WorkspacePickerFactory.Create(owner, WorkspacePickerSurface.NewSession);
-
-        var modeBtn = new TKCode.Arc.Button
-        {
-            Variant = ButtonVariant.Ghost,
-            Size = ControlSize.Small,
-            Content = owner.ListMode == SessionListMode.Grouped ? "分组" : "扁平",
-            FontSize = 12,
-            Padding = new Thickness(6, 3),
-        };
-        AutomationProperties.SetName(modeBtn, owner.ListMode == SessionListMode.Grouped
-            ? "会话排列：分组，点击切换扁平"
-            : "会话排列：扁平，点击切换分组");
-        ToolTip.SetTip(modeBtn, owner.ListMode == SessionListMode.Grouped
-            ? "当前按工作区分组，点击切换为扁平列表"
-            : "当前扁平展示全部会话，点击切换为按工作区分组");
-
-        modeBtn.Click += (_, _) =>
-        {
-            var next = owner.ListMode == SessionListMode.Grouped
-                ? SessionListMode.Flat
-                : SessionListMode.Grouped;
-            owner.SetListMode(next);
-        };
-
-        var grid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            ColumnSpacing = 4,
-            Margin = new Thickness(Columns.SidebarPaintInset + 1, 0,
-                Columns.SidebarPaintInset + 1, 6),
-        };
-        Grid.SetColumn(picker, 0);
-        Grid.SetColumn(modeBtn, 1);
-        grid.Children.Add(picker);
-        grid.Children.Add(modeBtn);
-        return grid;
     }
 
     private static void AppendSessionSections(
@@ -352,41 +353,97 @@ public static class SidebarView
         return anchor;
     }
 
-    private static Control BuildNewSessionCard(Action<string> onSelect, TextBlock label)
+    private static (TKCode.Arc.Button Button, Grid Content) BuildNewSessionCard(
+        Action<string> onSelect, TextBlock label, TextBlock shortcut)
     {
-        var content = new StackPanel
+        // 对齐 dsh 桌面端规格：占满侧栏宽，左侧图标 + 文字，右侧快捷键提示
+        var icon = new TKCode.Arc.Icons.Lucide.LucideIcon
         {
-            Orientation = Avalonia.Layout.Orientation.Horizontal,
-            Spacing = 6,
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.CirclePlus,
+            Size = 15,
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-            Children =
-            {
-                new TKCode.Arc.Icons.Lucide.LucideIcon
-                {
-                    Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.CirclePlus,
-                    Size = 15,
-                },
-                label,
-            },
         };
+        var content = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 8,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        };
+        Grid.SetColumn(icon, 0);
+        Grid.SetColumn(label, 1);
+        Grid.SetColumn(shortcut, 2);
+        content.Children.Add(icon);
+        content.Children.Add(label);
+        content.Children.Add(shortcut);
 
         var button = new TKCode.Arc.Button
         {
             Content = content,
             Variant = ButtonVariant.Secondary,
             Height = Columns.SidebarNewSessionHeight,
-            Padding = new Thickness(12, 6),
-            Margin = new Thickness(Columns.SidebarPaintInset + 1, 0,
-                Columns.SidebarPaintInset + 1, 10),
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(10, 0),
+            Margin = new Thickness(0, 4, 0, 8),
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+            VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
             CornerRadius = new CornerRadius(Columns.RadiusMd),
         };
         AutomationProperties.SetName(button, "新会话");
         ToolTip.SetTip(button, OperatingSystem.IsMacOS() ? "新会话（⌘N）" : "新会话（Ctrl+N）");
 
         button.Click += (_, _) => onSelect(NewSessionKey);
+        return (button, content);
+    }
+
+    /// <summary>侧栏底部的「设置」按钮（Arc.Sidebar.Footer 承载真实按钮而非 SidebarItem）。</summary>
+    private static TKCode.Arc.Button BuildSettingsFooterButton(bool isSelected, Action onClick)
+    {
+        var content = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            Children =
+            {
+                new TKCode.Arc.Icons.Lucide.LucideIcon
+                {
+                    Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Settings,
+                    Size = 16,
+                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                },
+                new TextBlock
+                {
+                    Text = "设置",
+                    FontSize = 14,
+                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                },
+            },
+        };
+
+        var button = new TKCode.Arc.Button
+        {
+            Content = content,
+            Variant = isSelected ? ButtonVariant.Secondary : ButtonVariant.Ghost,
+            Height = Columns.SidebarSessionRowHeight,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(10, 0),
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Left,
+            VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
+        };
+        AutomationProperties.SetName(button, "设置");
+        ToolTip.SetTip(button, OperatingSystem.IsMacOS() ? "设置（⌘,）" : "设置（Ctrl+,）");
+
+        button.Click += (_, _) =>
+        {
+            button.Variant = ButtonVariant.Secondary;
+            onClick();
+        };
+
         return button;
     }
 

@@ -31,7 +31,7 @@ public sealed class IpcServer : IAsyncDisposable
 
     private IpcConnection? _client;
 
-    private readonly EngineOptions _options;
+    private EngineOptions _options;
 
     /// <summary>
     /// 权限预设。**全进程只此一份**。
@@ -50,13 +50,16 @@ public sealed class IpcServer : IAsyncDisposable
     /// 建两份会让 <c>subagent/list</c> 永远返回空，而额度照样在烧——
     /// SDK 侧把这列为"唯一失败模式"。
     /// </remarks>
-    private readonly SubagentRegistry _subagents = new(maxDepth: 3, maxConcurrent: 4);
+    private readonly SubagentRegistry _subagents;
 
     public IpcServer(SessionComposer composer, EngineOptions options, string workspace)
     {
         _composer = composer;
         _options = options;
         _workspace = workspace;
+        _subagents = SubagentProjection.CreateRegistry(
+            maxDepth: options.SubagentMaxDepth,
+            maxConcurrent: options.SubagentMaxConcurrency);
 
         // 从环境变量读初始档位；读不到用交互式（最安全的那档）。
         _presets = PermissionProjection.CreatePresets(ResolveInitialPolicy());
@@ -98,9 +101,32 @@ public sealed class IpcServer : IAsyncDisposable
 
         Console.Error.WriteLine($"[host] 监听 127.0.0.1:{endpoint.Port}，工作区={_workspace}");
 
+        // 恢复上次持久化保存的权限预设（若未显式设置 DOUGONG_APPROVAL_POLICY 环境变量）
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOUGONG_APPROVAL_POLICY")))
+        {
+            var savedPreset = ProviderConfigStore.Load()?.PermissionPresetKey;
+            if (!string.IsNullOrWhiteSpace(savedPreset))
+            {
+                try
+                {
+                    await PermissionProjection.SwitchAsync(_presets, savedPreset, cancellationToken)
+                        .ConfigureAwait(false);
+                    Console.Error.WriteLine($"[host] 已恢复权限预设：{_presets.CurrentKey}");
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[host] 恢复权限预设 {savedPreset} 失败：{ex.Message}");
+                }
+            }
+        }
+
         try
         {
             await PushStatusAsync(EngineState.Ready, null).ConfigureAwait(false);
+
+            // 启动后台定时任务调度循环（每 30 秒检查到期任务并自动执行）
+            using var schedulerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _ = RunScheduledTaskLoopAsync(schedulerCts.Token);
 
             while (!cancellationToken.IsCancellationRequested)
             {
@@ -150,12 +176,28 @@ public sealed class IpcServer : IAsyncDisposable
                     tcp.Dispose();
                     _connectionGate.Release();
 
-                    // 客户端走了：所有等待中的审批立即按"拒绝"结案，
-                    // 不让它们挂到超时才失败。
-                    foreach (var pending in _pendingApprovals)
+                    // 客户端走了：所有等待中的审批与提问立即结案，
+                    // 不让它们挂到超时才失败或泄漏挂起任务。
+                    foreach (var key in _pendingApprovals.Keys.ToArray())
                     {
-                        pending.Value.TrySetResult(
-                            new ApprovalResponse(pending.Key, ApprovalDecision.Deny, "客户端已断开。"));
+                        if (_pendingApprovals.TryRemove(key, out var pendingApproval))
+                        {
+                            pendingApproval.TrySetResult(
+                                new ApprovalResponse(key, ApprovalDecision.Deny, "客户端已断开。"));
+                        }
+                    }
+
+                    foreach (var key in _pendingQuestions.Keys.ToArray())
+                    {
+                        if (_pendingQuestions.TryRemove(key, out var pendingQuestion))
+                        {
+                            pendingQuestion.TrySetResult(
+                                new UserQuestionResponse(
+                                    key,
+                                    [],
+                                    Cancelled: true,
+                                    CancelReason: "客户端已断开。"));
+                        }
                     }
                 }
             }
@@ -207,13 +249,21 @@ public sealed class IpcServer : IAsyncDisposable
         {
             switch (command)
             {
-                case ListSessionsCommand:
+                case ListSessionsCommand listCmd:
+                    var activeSummaries = _sessions.ToDictionary(
+                        kv => kv.Key,
+                        kv => kv.Value.Summary(),
+                        StringComparer.Ordinal);
+                    var allSessions = await SessionIndexStore.ListAllAsync(
+                        _options.SessionDirectory,
+                        _workspace,
+                        activeSummaries,
+                        cancellationToken).ConfigureAwait(false);
                     await connection.SendAsync(new SessionListedEvent
                     {
                         Sequence = NextStatusSequence(),
-                        Sessions = [.. _sessions.Values
-                            .Select(s => s.Summary())
-                            .OrderByDescending(s => s.UpdatedAt)],
+                        RequestId = listCmd.RequestId,
+                        Sessions = allSessions,
                     }, cancellationToken).ConfigureAwait(false);
                     break;
 
@@ -223,6 +273,18 @@ public sealed class IpcServer : IAsyncDisposable
 
                 case OpenSessionCommand open:
                     await OpenSessionAsync(open, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case RenameSessionCommand rename:
+                    await RenameSessionAsync(rename, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case DeleteSessionCommand del:
+                    await DeleteSessionAsync(del, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case BranchSessionCommand branch:
+                    await BranchSessionAsync(branch, connection, cancellationToken).ConfigureAwait(false);
                     break;
 
                 case SubmitFeedbackCommand feedback:
@@ -236,6 +298,61 @@ public sealed class IpcServer : IAsyncDisposable
                 case ListModelsCommand:
                     await connection.SendAsync(BuildModelsEvent(), cancellationToken)
                         .ConfigureAwait(false);
+                    break;
+
+                case GetProviderConfigCommand getProvider:
+                    await connection.SendAsync(
+                        BuildProviderConfigEvent(getProvider.RequestId, saved: false, error: null),
+                        cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case UpdateProviderConfigCommand updateProvider:
+                    await HandleUpdateProviderConfigAsync(updateProvider, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case DeleteProviderProfileCommand deleteProvider:
+                    await HandleDeleteProviderProfileAsync(deleteProvider, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case FetchProviderModelsCommand fetchModels:
+                    await HandleFetchProviderModelsAsync(fetchModels, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case ListAgentPresetsCommand listPresets:
+                    {
+                        var (presets, activeId) = AgentPresetStore.Load();
+                        await connection.SendAsync(new AgentPresetsListedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = listPresets.RequestId,
+                            Presets = presets,
+                            ActivePresetId = activeId,
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case SaveAgentPresetCommand savePreset:
+                    await HandleSaveAgentPresetAsync(savePreset, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case DeleteAgentPresetCommand deletePreset:
+                    {
+                        var (presets, activeId) = AgentPresetStore.DeleteCustom(deletePreset.Id);
+                        await connection.SendAsync(new AgentPresetsListedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = deletePreset.RequestId,
+                            Presets = presets,
+                            ActivePresetId = activeId,
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case ActivateAgentPresetCommand activatePreset:
+                    await HandleActivateAgentPresetAsync(activatePreset, connection, cancellationToken).ConfigureAwait(false);
                     break;
 
                 case ListDirectoryCommand list:
@@ -355,7 +472,8 @@ public sealed class IpcServer : IAsyncDisposable
                     break;
 
                 case UpdateGoalCommand goalCmd:
-                    if (_sessions.TryGetValue(goalCmd.SessionId, out var goalSession))
+                    if (await EnsureSessionLoadedAsync(goalCmd.SessionId, connection, cancellationToken)
+                            .ConfigureAwait(false) is { } goalSession)
                     {
                         var (goalSnap, err) = goalSession.ApplyGoalCommand(goalCmd);
                         await connection.SendAsync(new GoalUpdatedEvent
@@ -381,7 +499,8 @@ public sealed class IpcServer : IAsyncDisposable
                     break;
 
                 case ListJobsCommand listJobs:
-                    if (_sessions.TryGetValue(listJobs.SessionId, out var listJobsSession))
+                    if (await EnsureSessionLoadedAsync(listJobs.SessionId, connection, cancellationToken)
+                            .ConfigureAwait(false) is { } listJobsSession)
                     {
                         await connection.SendAsync(new JobsListedEvent
                         {
@@ -405,7 +524,8 @@ public sealed class IpcServer : IAsyncDisposable
                     break;
 
                 case ReadJobOutputCommand readJob:
-                    if (_sessions.TryGetValue(readJob.SessionId, out var readJobSession))
+                    if (await EnsureSessionLoadedAsync(readJob.SessionId, connection, cancellationToken)
+                            .ConfigureAwait(false) is { } readJobSession)
                     {
                         var (jobInfo, delta) = readJobSession.ReadJobOutput(readJob.JobId, readJob.Cursor);
                         await connection.SendAsync(new JobOutputEvent
@@ -420,7 +540,8 @@ public sealed class IpcServer : IAsyncDisposable
                     break;
 
                 case StopJobCommand stopJob:
-                    if (_sessions.TryGetValue(stopJob.SessionId, out var stopJobSession))
+                    if (await EnsureSessionLoadedAsync(stopJob.SessionId, connection, cancellationToken)
+                            .ConfigureAwait(false) is { } stopJobSession)
                     {
                         stopJobSession.StopJob(stopJob.JobId);
                         await connection.SendAsync(new JobsListedEvent
@@ -459,9 +580,64 @@ public sealed class IpcServer : IAsyncDisposable
                     }
                     break;
 
+                case ListMemoriesCommand listMem:
+                    await HandleListMemoriesAsync(listMem, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case SaveMemoryCommand saveMem:
+                    await HandleSaveMemoryAsync(saveMem, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case DeleteMemoryCommand delMem:
+                    await HandleDeleteMemoryAsync(delMem, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case ListMcpServersCommand listMcp:
+                    await connection.SendAsync(new McpServersListedEvent
+                    {
+                        Sequence = NextStatusSequence(),
+                        RequestId = listMcp.RequestId,
+                        Servers = McpServerConfigStore.Load(),
+                    }, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case SaveMcpServerCommand saveMcp:
+                    await HandleSaveMcpServerAsync(saveMcp, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case DeleteMcpServerCommand delMcp:
+                    await HandleDeleteMcpServerAsync(delMcp, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case ListScheduledTasksCommand listTasks:
+                    await connection.SendAsync(new ScheduledTasksListedEvent
+                    {
+                        Sequence = NextStatusSequence(),
+                        RequestId = listTasks.RequestId,
+                        Tasks = ScheduledTaskStore.Load(),
+                    }, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case SaveScheduledTaskCommand saveTask:
+                    await HandleSaveScheduledTaskAsync(saveTask, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case DeleteScheduledTaskCommand delTask:
+                    await HandleDeleteScheduledTaskAsync(delTask, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case RunScheduledTaskCommand runTask:
+                    await HandleRunScheduledTaskAsync(runTask, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
                 default:
                     await SendErrorAsync(
-                        connection, $"未实现的命令：{command.GetType().Name}", cancellationToken)
+                        connection,
+                        $"未实现的命令：{command.GetType().Name}",
+                        cancellationToken,
+                        requestId: command.RequestId,
+                        reason: CommandFailureReason.Unsupported,
+                        failedMethod: command.GetType().Name)
                         .ConfigureAwait(false);
                     break;
             }
@@ -469,7 +645,12 @@ public sealed class IpcServer : IAsyncDisposable
         catch (Exception ex)
         {
             await SendErrorAsync(
-                connection, $"{command.GetType().Name} 失败：{ex.Message}", cancellationToken)
+                connection,
+                $"{command.GetType().Name} 失败：{ex.Message}",
+                cancellationToken,
+                requestId: command.RequestId,
+                reason: CommandFailureReason.Failed,
+                failedMethod: command.GetType().Name)
                 .ConfigureAwait(false);
         }
     }
@@ -493,11 +674,30 @@ public sealed class IpcServer : IAsyncDisposable
     {
         var models = new List<ModelInfo>();
         var providers = new List<string>();
+        var persistedProfiles = ProviderConfigStore.Load()?.Profiles;
 
         foreach (var (providerId, preset) in ProviderCatalog.AllPresets
                      .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
         {
             providers.Add(providerId);
+
+            // 若用户为该内置提供商自定义了模型目录，则优先采用自定义目录（对齐 dsh）
+            if (persistedProfiles is not null
+                && persistedProfiles.TryGetValue(providerId, out var savedBuiltIn)
+                && savedBuiltIn?.CustomModels is { Count: > 0 } customForBuiltIn)
+            {
+                foreach (var cm in customForBuiltIn)
+                {
+                    if (string.IsNullOrWhiteSpace(cm.Id)) continue;
+                    models.Add(new ModelInfo(
+                        providerId,
+                        cm.Id.Trim(),
+                        cm.ContextWindow,
+                        cm.MaxOutputTokens,
+                        cm.SupportsReasoning));
+                }
+                continue;
+            }
 
             foreach (var m in preset.Models)
             {
@@ -506,7 +706,65 @@ public sealed class IpcServer : IAsyncDisposable
                     m.Id,
                     m.ContextWindow,
                     m.MaxOutputTokens,
-                    m.SupportsReasoning));
+                    m.SupportsReasoning,
+                    DisplayName: m.DisplayName,
+                    SupportsImageInput: m.SupportsImageInput,
+                    ReasoningEfforts: m.ReasoningEfforts));
+            }
+        }
+
+        // 补入所有已保存的自定义/第三方档案模型（优先 CustomModels，兜底 DefaultModel），避免切换后自定义模型消失
+        if (persistedProfiles is { Count: > 0 })
+        {
+            foreach (var (rawId, prof) in persistedProfiles)
+            {
+                if (string.IsNullOrWhiteSpace(rawId) || prof is null)
+                    continue;
+                var pid = rawId.Trim().ToLowerInvariant();
+                if (ProviderCatalog.AllPresets.ContainsKey(pid) && prof.CustomModels is { Count: > 0 })
+                    continue;
+
+                if (prof.CustomModels is { Count: > 0 } customModels)
+                {
+                    if (!providers.Contains(pid, StringComparer.OrdinalIgnoreCase))
+                        providers.Insert(0, pid);
+
+                    foreach (var cm in customModels)
+                    {
+                        if (string.IsNullOrWhiteSpace(cm.Id)) continue;
+                        var mid = cm.Id.Trim();
+                        if (models.Any(m => string.Equals(m.ProviderId, pid, StringComparison.OrdinalIgnoreCase)
+                                            && string.Equals(m.Id, mid, StringComparison.Ordinal)))
+                            continue;
+
+                        models.Insert(0, new ModelInfo(
+                            pid,
+                            mid,
+                            cm.ContextWindow,
+                            cm.MaxOutputTokens,
+                            cm.SupportsReasoning));
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(prof.DefaultModel))
+                {
+                    if (!providers.Contains(pid, StringComparer.OrdinalIgnoreCase))
+                        providers.Insert(0, pid);
+
+                    foreach (var modelId in prof.DefaultModel.Split([',', '，', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        if (models.Any(m => string.Equals(m.ProviderId, pid, StringComparison.OrdinalIgnoreCase)
+                                            && string.Equals(m.Id, modelId, StringComparison.Ordinal)))
+                            continue;
+
+                        var known = ProviderCatalog.FindModelCapabilities(pid, modelId);
+                        models.Insert(0, new ModelInfo(
+                            pid,
+                            modelId,
+                            known?.ContextWindow ?? 0,
+                            known?.MaxOutputTokens ?? 0,
+                            known?.SupportsReasoning ?? false));
+                    }
+                }
             }
         }
 
@@ -519,6 +777,398 @@ public sealed class IpcServer : IAsyncDisposable
             Providers = providers,
             CurrentModelId = _options.Model,
         };
+    }
+
+    private ProviderConfigEvent BuildProviderConfigEvent(string? requestId, bool saved, string? error)
+    {
+        var persisted = ProviderConfigStore.Load();
+        var maskedProfiles = ProviderConfigStore.BuildMaskedProfiles(persisted, _options);
+        var builtIn = EngineOptions.BuildBuiltInProviders();
+        return new ProviderConfigEvent
+        {
+            Sequence = NextStatusSequence(),
+            RequestId = requestId,
+            Config = _options.ToSnapshot(_composer.IsConfigured, maskedProfiles, builtIn),
+            Saved = saved,
+            Error = error,
+        };
+    }
+
+    private async Task HandleUpdateProviderConfigAsync(
+        UpdateProviderConfigCommand cmd,
+        IpcConnection connection,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var current = _options;
+            var savedBefore = ProviderConfigStore.Load();
+
+            // 维护多提供商配置档案（按 providerId 索引，互不串用 API Key / BaseUrl）
+            var profiles = new Dictionary<string, ProviderConfigStore.PersistedProviderProfile>(
+                StringComparer.OrdinalIgnoreCase);
+            if (savedBefore?.Profiles is { Count: > 0 } existingProfiles)
+            {
+                foreach (var (k, v) in existingProfiles)
+                {
+                    if (!string.IsNullOrWhiteSpace(k) && v is not null)
+                        profiles[k.Trim().ToLowerInvariant()] = v;
+                }
+            }
+
+            var currentProviderId = EngineOptions.ResolveProviderId(current.BaseUrl, current.ProviderId);
+            var currentBaseDisplay = string.Equals(current.BaseUrl, "https://invalid.invalid", StringComparison.OrdinalIgnoreCase)
+                ? string.Empty
+                : current.BaseUrl;
+
+            // 先把旧版单配置迁移进档案表，避免升级后丢掉原本已保存的提供商
+            if (!profiles.ContainsKey(currentProviderId) && !string.IsNullOrWhiteSpace(currentBaseDisplay))
+            {
+                profiles[currentProviderId] = new ProviderConfigStore.PersistedProviderProfile
+                {
+                    BaseUrl = currentBaseDisplay,
+                    Protocol = EngineOptions.FormatProtocol(current.Protocol),
+                    DefaultModel = string.Equals(current.Model, "(未配置)", StringComparison.Ordinal) ? null : current.Model,
+                    ApiKey = string.Equals(current.ApiKeySource, "local", StringComparison.Ordinal)
+                        ? savedBefore?.ApiKey
+                        : null,
+                    MessagesPath = current.MessagesPath,
+                };
+            }
+
+            // 判定本次切换的目标提供商：显式 ProviderId → 显式 BaseUrl 匹配 → 仅传 Model 时反查模型归属提供商 → 当前提供商
+            var explicitEndpoint = cmd.BaseUrl is not null;
+            string targetProviderId;
+            if (!string.IsNullOrWhiteSpace(cmd.ProviderId))
+            {
+                targetProviderId = cmd.ProviderId.Trim().ToLowerInvariant();
+            }
+            else if (explicitEndpoint)
+            {
+                targetProviderId = EngineOptions.ResolveProviderId(cmd.BaseUrl);
+            }
+            else if (!string.IsNullOrWhiteSpace(cmd.Model))
+            {
+                var owner = EngineOptions.FindProviderForModel(cmd.Model.Trim());
+                targetProviderId = owner ?? currentProviderId;
+            }
+            else
+            {
+                targetProviderId = currentProviderId;
+            }
+
+            var switchingProvider = !string.Equals(targetProviderId, currentProviderId, StringComparison.OrdinalIgnoreCase);
+            profiles.TryGetValue(targetProviderId, out var targetProfile);
+            ProviderCatalog.AllPresets.TryGetValue(targetProviderId, out var catalogPreset);
+
+            string nextBase;
+            ChatProtocol nextProtocol;
+            string? nextKey;
+            string nextKeySource;
+            string? persistedProfileKey;
+            string? nextMessagesPath;
+
+            if (switchingProvider && !explicitEndpoint)
+            {
+                // 快捷跨提供商切模型（如在 Composer 或模型列表直接点另一家模型）：
+                // 优先读取目标提供商已保存档案，否则用内置预设 BaseUrl/Protocol，且绝不串用另一家提供商的密钥。
+                nextBase = !string.IsNullOrWhiteSpace(targetProfile?.BaseUrl)
+                    ? targetProfile.BaseUrl.Trim()
+                    : (catalogPreset?.BaseUrl ?? string.Empty);
+
+                nextProtocol = !string.IsNullOrWhiteSpace(cmd.Protocol)
+                    ? EngineOptions.ParseProtocol(cmd.Protocol)
+                    : !string.IsNullOrWhiteSpace(targetProfile?.Protocol)
+                        ? EngineOptions.ParseProtocol(targetProfile.Protocol)
+                        : (catalogPreset?.Protocol ?? ChatProtocol.OpenAiChatCompletions);
+
+                nextMessagesPath = cmd.MessagesPath ?? targetProfile?.MessagesPath;
+
+                if (cmd.ApiKey is { Length: > 0 } suppliedSwitchKey)
+                {
+                    nextKey = suppliedSwitchKey.Trim();
+                    persistedProfileKey = nextKey;
+                    nextKeySource = "local";
+                }
+                else if (!string.IsNullOrWhiteSpace(targetProfile?.ApiKey))
+                {
+                    nextKey = targetProfile.ApiKey;
+                    persistedProfileKey = nextKey;
+                    nextKeySource = "local";
+                }
+                else
+                {
+                    // 检查环境变量是否恰好指向同一家提供商
+                    var envOpts = EngineOptions.FromEnvironment();
+                    var envProvider = envOpts is not null
+                        ? EngineOptions.ResolveProviderId(envOpts.BaseUrl)
+                        : null;
+                    if (envOpts is not null
+                        && !string.IsNullOrWhiteSpace(envOpts.ApiKey)
+                        && string.Equals(envProvider, targetProviderId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        nextKey = envOpts.ApiKey;
+                        persistedProfileKey = null;
+                        nextKeySource = "env";
+                    }
+                    else
+                    {
+                        await connection.SendAsync(
+                            BuildProviderConfigEvent(
+                                cmd.RequestId,
+                                saved: false,
+                                error: $"尚未为提供商「{targetProviderId}」配置 API Key，请先在「设置 → 模型」中选择该提供商并保存密钥。"),
+                            cancellationToken).ConfigureAwait(false);
+                        return;
+                    }
+                }
+            }
+            else
+            {
+                nextBase = cmd.BaseUrl is not null
+                    ? cmd.BaseUrl.Trim()
+                    : (!string.IsNullOrWhiteSpace(targetProfile?.BaseUrl)
+                        ? targetProfile.BaseUrl.Trim()
+                        : currentBaseDisplay);
+
+                nextProtocol = cmd.Protocol is not null
+                    ? EngineOptions.ParseProtocol(cmd.Protocol)
+                    : (!string.IsNullOrWhiteSpace(targetProfile?.Protocol) && switchingProvider
+                        ? EngineOptions.ParseProtocol(targetProfile.Protocol)
+                        : current.Protocol);
+
+                nextMessagesPath = cmd.MessagesPath is not null
+                    ? (string.IsNullOrWhiteSpace(cmd.MessagesPath) ? null : cmd.MessagesPath.Trim())
+                    : (switchingProvider ? targetProfile?.MessagesPath : current.MessagesPath);
+
+                if (cmd.ClearApiKey)
+                {
+                    persistedProfileKey = null;
+                    var envOpts = EngineOptions.FromEnvironment();
+                    var envMatches = envOpts is not null
+                        && string.Equals(
+                            EngineOptions.ResolveProviderId(envOpts.BaseUrl),
+                            targetProviderId,
+                            StringComparison.OrdinalIgnoreCase);
+                    var envKey = envMatches ? envOpts!.ApiKey : Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_KEY");
+                    nextKey = string.IsNullOrWhiteSpace(envKey) ? null : envKey;
+                    nextKeySource = string.IsNullOrWhiteSpace(nextKey) ? "none" : "env";
+                }
+                else if (cmd.ApiKey is { Length: > 0 } suppliedKey)
+                {
+                    nextKey = suppliedKey.Trim();
+                    persistedProfileKey = nextKey;
+                    nextKeySource = "local";
+                }
+                else if (switchingProvider)
+                {
+                    // 在设置页切换到另一个提供商并点保存（未重新填 Key）：优先取该提供商自己的已保存 Key
+                    if (!string.IsNullOrWhiteSpace(targetProfile?.ApiKey))
+                    {
+                        nextKey = targetProfile.ApiKey;
+                        persistedProfileKey = nextKey;
+                        nextKeySource = "local";
+                    }
+                    else
+                    {
+                        // 也支持对应内置提供商专属环境变量（如 OPENAI_API_KEY / DEEPSEEK_API_KEY / AWS_BEARER_TOKEN_BEDROCK）
+                        var providerEnvKey = !string.IsNullOrWhiteSpace(catalogPreset?.ApiKeyName)
+                            ? Environment.GetEnvironmentVariable(catalogPreset.ApiKeyName)
+                            : null;
+                        if (!string.IsNullOrWhiteSpace(providerEnvKey))
+                        {
+                            nextKey = providerEnvKey;
+                            persistedProfileKey = null;
+                            nextKeySource = "env";
+                        }
+                        else
+                        {
+                            var envOpts = EngineOptions.FromEnvironment();
+                            var envMatches = envOpts is not null
+                                && string.Equals(
+                                    EngineOptions.ResolveProviderId(envOpts.BaseUrl),
+                                    targetProviderId,
+                                    StringComparison.OrdinalIgnoreCase);
+                            nextKey = envMatches ? envOpts!.ApiKey : null;
+                            persistedProfileKey = null;
+                            nextKeySource = string.IsNullOrWhiteSpace(nextKey) ? "none" : "env";
+                        }
+                    }
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(current.ApiKey))
+                    {
+                        nextKey = current.ApiKey;
+                        persistedProfileKey = targetProfile?.ApiKey ?? savedBefore?.ApiKey;
+                        nextKeySource = current.ApiKeySource;
+                    }
+                    else
+                    {
+                        var providerEnvKey = !string.IsNullOrWhiteSpace(catalogPreset?.ApiKeyName)
+                            ? Environment.GetEnvironmentVariable(catalogPreset.ApiKeyName)
+                            : null;
+                        if (!string.IsNullOrWhiteSpace(providerEnvKey))
+                        {
+                            nextKey = providerEnvKey;
+                            persistedProfileKey = null;
+                            nextKeySource = "env";
+                        }
+                        else
+                        {
+                            nextKey = current.ApiKey;
+                            persistedProfileKey = targetProfile?.ApiKey ?? savedBefore?.ApiKey;
+                            nextKeySource = current.ApiKeySource;
+                        }
+                    }
+                }
+            }
+
+            // 若用户在自定义设置里配置了模型目录，但未显式传 Model，则取第一条自定义模型作为默认模型与容量基准
+            var sanitizedCustomModels = cmd.CustomModels?
+                .Where(m => !string.IsNullOrWhiteSpace(m.Id))
+                .Select(m => m with
+                {
+                    Id = m.Id.Trim(),
+                    DisplayName = string.IsNullOrWhiteSpace(m.DisplayName) ? m.Id.Trim() : m.DisplayName.Trim(),
+                    ContextWindow = m.ContextWindow > 0 ? m.ContextWindow : 128_000,
+                    MaxOutputTokens = m.MaxOutputTokens > 0 ? m.MaxOutputTokens : 8_192,
+                })
+                .ToList();
+            var nextCustomModels = cmd.ResetCustomModels
+                ? null
+                : (sanitizedCustomModels is { Count: > 0 } ? sanitizedCustomModels : targetProfile?.CustomModels);
+            var nextRetryPolicy = !string.IsNullOrWhiteSpace(cmd.RetryPolicy)
+                ? cmd.RetryPolicy.Trim()
+                : targetProfile?.RetryPolicy;
+
+            var rawModelInput = cmd.Model is not null && !string.IsNullOrWhiteSpace(cmd.Model)
+                ? cmd.Model.Trim()
+                : (nextCustomModels is { Count: > 0 }
+                    ? nextCustomModels[0].Id
+                    : (!string.IsNullOrWhiteSpace(targetProfile?.DefaultModel) && switchingProvider
+                        ? targetProfile.DefaultModel.Trim()
+                        : (string.Equals(current.Model, "(未配置)", StringComparison.Ordinal)
+                            ? string.Empty
+                            : current.Model)));
+            var nextModel = rawModelInput.Split([',', '，', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .FirstOrDefault() ?? string.Empty;
+
+            var matchedCustom = nextCustomModels?.FirstOrDefault(
+                m => string.Equals(m.Id, nextModel, StringComparison.OrdinalIgnoreCase));
+
+            var nextDepth = Math.Clamp(cmd.SubagentMaxDepth ?? current.SubagentMaxDepth, 1, 5);
+            var nextConc = Math.Clamp(cmd.SubagentMaxConcurrency ?? current.SubagentMaxConcurrency, 1, 8);
+
+            var hasEndpoint = !string.IsNullOrWhiteSpace(nextBase) && !string.IsNullOrWhiteSpace(nextModel);
+            var window = !hasEndpoint
+                ? 0
+                : (cmd.ContextWindowTokens is > 0
+                    ? cmd.ContextWindowTokens.Value
+                    : (matchedCustom is { ContextWindow: > 0 }
+                        ? matchedCustom.ContextWindow
+                        : EngineOptions.ReadContextWindow(nextModel)));
+            var maxOut = !hasEndpoint
+                ? EngineOptions.RequestOutputReserveTokens
+                : (cmd.MaxOutputTokens is > 0
+                    ? Math.Min(cmd.MaxOutputTokens.Value, Math.Max(1, window / 4))
+                    : (matchedCustom is { MaxOutputTokens: > 0 }
+                        ? Math.Min(matchedCustom.MaxOutputTokens, Math.Max(1, window))
+                        : EngineOptions.ReadRequestReserve(window)));
+
+            var resolvedProviderId = cmd.IsCustom && !string.IsNullOrWhiteSpace(cmd.ProviderId)
+                ? cmd.ProviderId.Trim().ToLowerInvariant()
+                : EngineOptions.ResolveProviderId(nextBase, targetProviderId);
+
+            var nextOptions = current with
+            {
+                ProviderId = resolvedProviderId,
+                BaseUrl = string.IsNullOrWhiteSpace(nextBase) ? "https://invalid.invalid" : nextBase,
+                Model = string.IsNullOrWhiteSpace(nextModel) ? "(未配置)" : nextModel,
+                Protocol = nextProtocol,
+                ApiKey = nextKey,
+                ApiKeySource = nextKeySource,
+                MessagesPath = nextMessagesPath,
+                ContextWindowTokens = window,
+                MaxOutputTokens = maxOut,
+                SubagentMaxDepth = nextDepth,
+                SubagentMaxConcurrency = nextConc,
+            };
+
+            _composer.Reconfigure(nextOptions);
+            _options = nextOptions;
+
+            if (!string.IsNullOrWhiteSpace(nextBase))
+            {
+                var displayName = !string.IsNullOrWhiteSpace(cmd.DisplayName)
+                    ? cmd.DisplayName.Trim()
+                    : (!string.IsNullOrWhiteSpace(targetProfile?.DisplayName)
+                        ? targetProfile.DisplayName
+                        : resolvedProviderId);
+                var isCustom = cmd.IsCustom
+                    || (targetProfile?.IsCustom ?? false)
+                    || !ProviderCatalog.AllPresets.ContainsKey(resolvedProviderId);
+                profiles[resolvedProviderId] = new ProviderConfigStore.PersistedProviderProfile
+                {
+                    DisplayName = displayName,
+                    IsCustom = isCustom,
+                    BaseUrl = nextBase,
+                    Protocol = EngineOptions.FormatProtocol(nextProtocol),
+                    DefaultModel = string.IsNullOrWhiteSpace(rawModelInput) ? null : rawModelInput,
+                    ApiKey = persistedProfileKey,
+                    MessagesPath = nextMessagesPath,
+                    RetryPolicy = nextRetryPolicy,
+                    CustomModels = nextCustomModels,
+                };
+            }
+
+            ProviderConfigStore.Save(new ProviderConfigStore.PersistedProviderConfig
+            {
+                ActiveProviderId = resolvedProviderId,
+                BaseUrl = string.IsNullOrWhiteSpace(nextBase) ? null : nextBase,
+                Model = string.IsNullOrWhiteSpace(nextModel) ? null : nextModel,
+                Protocol = EngineOptions.FormatProtocol(nextProtocol),
+                ApiKey = persistedProfileKey,
+                MessagesPath = nextMessagesPath,
+                ContextWindowTokens = cmd.ContextWindowTokens is > 0 ? cmd.ContextWindowTokens : savedBefore?.ContextWindowTokens,
+                MaxOutputTokens = cmd.MaxOutputTokens is > 0 ? cmd.MaxOutputTokens : savedBefore?.MaxOutputTokens,
+                SubagentMaxDepth = nextDepth,
+                SubagentMaxConcurrency = nextConc,
+                PermissionPresetKey = savedBefore?.PermissionPresetKey,
+                Profiles = profiles,
+            });
+
+            // 释放空闲内存运行时，下次打开或发消息时自动从磁盘 JSONL 重建并绑定新模型/新提供商，
+            // 彻底消除“热切换后会话不存在”的问题。
+            foreach (var (sid, runtime) in _sessions.ToArray())
+            {
+                if (!runtime.IsRunning && _sessions.TryRemove(sid, out var removed))
+                    await removed.DisposeAsync().ConfigureAwait(false);
+            }
+
+            Console.Error.WriteLine(
+                $"[host] 提供商配置已更新：provider={resolvedProviderId}, protocol={EngineOptions.FormatProtocol(nextProtocol)}, " +
+                $"model={nextOptions.Model}, configured={_composer.IsConfigured}, " +
+                $"subagent={nextDepth}/{nextConc}");
+
+            await connection.SendAsync(
+                BuildProviderConfigEvent(cmd.RequestId, saved: true, error: null),
+                cancellationToken).ConfigureAwait(false);
+            await connection.SendAsync(BuildModelsEvent(), cancellationToken).ConfigureAwait(false);
+            await connection.SendAsync(new EngineStatusEvent
+            {
+                Sequence = NextStatusSequence(),
+                State = _composer.IsConfigured ? EngineState.Ready : EngineState.Starting,
+                ModelName = nextOptions.Model,
+                Detail = _composer.IsConfigured ? "模型配置已生效" : "模型尚未配置完整",
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(
+                BuildProviderConfigEvent(cmd.RequestId, saved: false, error: ex.Message),
+                cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -538,6 +1188,337 @@ public sealed class IpcServer : IAsyncDisposable
     /// 约定 0 表示未知，UI 应照此显示，不要编一个数。
     /// </para>
     /// </remarks>
+    private async Task HandleDeleteProviderProfileAsync(
+        DeleteProviderProfileCommand cmd,
+        IpcConnection connection,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var saved = ProviderConfigStore.Load();
+            var profiles = new Dictionary<string, ProviderConfigStore.PersistedProviderProfile>(
+                StringComparer.OrdinalIgnoreCase);
+            if (saved?.Profiles is { Count: > 0 } existing)
+            {
+                foreach (var (k, v) in existing)
+                {
+                    if (!string.Equals(k, cmd.ProviderId, StringComparison.OrdinalIgnoreCase) && v is not null)
+                        profiles[k] = v;
+                }
+            }
+
+            var wasActive = string.Equals(
+                EngineOptions.ResolveProviderId(_options.BaseUrl, _options.ProviderId),
+                cmd.ProviderId,
+                StringComparison.OrdinalIgnoreCase);
+
+            var nextActiveId = saved?.ActiveProviderId;
+            var nextBase = saved?.BaseUrl;
+            var nextModel = saved?.Model;
+            var nextProtocol = saved?.Protocol;
+            var nextKey = saved?.ApiKey;
+            var nextMessagesPath = saved?.MessagesPath;
+
+            if (wasActive)
+            {
+                var fallback = profiles.FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(fallback.Key) && fallback.Value is { } fb)
+                {
+                    nextActiveId = fallback.Key;
+                    nextBase = fb.BaseUrl;
+                    nextModel = fb.DefaultModel;
+                    nextProtocol = fb.Protocol;
+                    nextKey = fb.ApiKey;
+                    nextMessagesPath = fb.MessagesPath;
+                }
+                else
+                {
+                    nextActiveId = null;
+                    nextBase = null;
+                    nextModel = null;
+                    nextKey = null;
+                    nextMessagesPath = null;
+                }
+
+                var rebuilt = _options with
+                {
+                    ProviderId = nextActiveId,
+                    BaseUrl = string.IsNullOrWhiteSpace(nextBase) ? "https://invalid.invalid" : nextBase,
+                    Model = string.IsNullOrWhiteSpace(nextModel) ? "(未配置)" : nextModel,
+                    Protocol = EngineOptions.ParseProtocol(nextProtocol),
+                    ApiKey = nextKey,
+                    ApiKeySource = string.IsNullOrWhiteSpace(nextKey) ? "none" : "local",
+                    MessagesPath = nextMessagesPath,
+                };
+                _composer.Reconfigure(rebuilt);
+                _options = rebuilt;
+            }
+
+            ProviderConfigStore.Save(new ProviderConfigStore.PersistedProviderConfig
+            {
+                ActiveProviderId = nextActiveId,
+                BaseUrl = nextBase,
+                Model = nextModel,
+                Protocol = nextProtocol,
+                ApiKey = nextKey,
+                MessagesPath = nextMessagesPath,
+                ContextWindowTokens = saved?.ContextWindowTokens,
+                MaxOutputTokens = saved?.MaxOutputTokens,
+                SubagentMaxDepth = saved?.SubagentMaxDepth ?? _options.SubagentMaxDepth,
+                SubagentMaxConcurrency = saved?.SubagentMaxConcurrency ?? _options.SubagentMaxConcurrency,
+                PermissionPresetKey = saved?.PermissionPresetKey,
+                Profiles = profiles,
+            });
+
+            await connection.SendAsync(
+                BuildProviderConfigEvent(cmd.RequestId, saved: true, error: null),
+                cancellationToken).ConfigureAwait(false);
+            await connection.SendAsync(BuildModelsEvent(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(
+                BuildProviderConfigEvent(cmd.RequestId, saved: false, error: ex.Message),
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleFetchProviderModelsAsync(
+        FetchProviderModelsCommand cmd,
+        IpcConnection connection,
+        CancellationToken cancellationToken)
+    {
+        var pid = cmd.ProviderId?.Trim().ToLowerInvariant();
+        try
+        {
+            var saved = ProviderConfigStore.Load();
+            ProviderConfigStore.PersistedProviderProfile? savedProfile = null;
+            if (!string.IsNullOrWhiteSpace(pid) && saved?.Profiles is not null)
+                saved.Profiles.TryGetValue(pid, out savedProfile);
+
+            ProviderPresetData? preset = null;
+            if (!string.IsNullOrWhiteSpace(pid) && ProviderCatalog.AllPresets.TryGetValue(pid, out var foundPreset))
+                preset = foundPreset;
+
+            var baseUrl = !string.IsNullOrWhiteSpace(cmd.BaseUrl)
+                ? cmd.BaseUrl.Trim()
+                : (!string.IsNullOrWhiteSpace(savedProfile?.BaseUrl)
+                    ? savedProfile.BaseUrl.Trim()
+                    : (preset?.BaseUrl ?? string.Empty));
+
+            if (string.IsNullOrWhiteSpace(baseUrl) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
+            {
+                await connection.SendAsync(new ProviderModelsFetchedEvent
+                {
+                    Sequence = NextStatusSequence(),
+                    RequestId = cmd.RequestId,
+                    ProviderId = pid,
+                    Models = [],
+                    Error = "请先填写有效的 API 地址（Base URL）。",
+                }, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var protocol = !string.IsNullOrWhiteSpace(cmd.Protocol)
+                ? cmd.Protocol.Trim().ToLowerInvariant()
+                : (!string.IsNullOrWhiteSpace(savedProfile?.Protocol)
+                    ? savedProfile.Protocol.Trim().ToLowerInvariant()
+                    : (preset is not null ? EngineOptions.FormatProtocol(preset.Protocol) : "openai"));
+
+            var apiKey = !string.IsNullOrWhiteSpace(cmd.ApiKey)
+                ? cmd.ApiKey.Trim()
+                : (!string.IsNullOrWhiteSpace(savedProfile?.ApiKey)
+                    ? savedProfile.ApiKey
+                    : (!string.IsNullOrWhiteSpace(preset?.ApiKeyName)
+                        ? Environment.GetEnvironmentVariable(preset.ApiKeyName)
+                        : Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_KEY")));
+
+            var endpoint = baseUrl.TrimEnd('/');
+            if (!endpoint.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+                endpoint += "/models";
+
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, endpoint);
+            if (!string.IsNullOrWhiteSpace(apiKey))
+            {
+                if (protocol == "anthropic")
+                {
+                    req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+                    req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                }
+                else
+                {
+                    req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+                }
+            }
+
+            using var resp = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            var body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                await connection.SendAsync(new ProviderModelsFetchedEvent
+                {
+                    Sequence = NextStatusSequence(),
+                    RequestId = cmd.RequestId,
+                    ProviderId = pid,
+                    Models = [],
+                    Error = $"获取失败（HTTP {(int)resp.StatusCode}）：请检查 API 地址与密钥是否正确。",
+                }, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var parsed = ParseFetchedModelsJson(body, pid);
+            await connection.SendAsync(new ProviderModelsFetchedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                ProviderId = pid,
+                Models = parsed,
+                Error = parsed.Count == 0 ? "接口未返回任何可用模型。" : null,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new ProviderModelsFetchedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                ProviderId = pid,
+                Models = [],
+                Error = $"获取可用模型失败：{ex.Message}",
+            }, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static List<ProviderModelEntry> ParseFetchedModelsJson(string json, string? providerId)
+    {
+        var result = new List<ProviderModelEntry>();
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        System.Text.Json.JsonElement array;
+        if (root.ValueKind == System.Text.Json.JsonValueKind.Array)
+            array = root;
+        else if (root.ValueKind == System.Text.Json.JsonValueKind.Object
+                 && root.TryGetProperty("data", out var dataEl)
+                 && dataEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+            array = dataEl;
+        else if (root.ValueKind == System.Text.Json.JsonValueKind.Object
+                 && root.TryGetProperty("models", out var modelsEl)
+                 && modelsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+            array = modelsEl;
+        else
+            return result;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+            var id = item.TryGetProperty("id", out var idEl) && idEl.ValueKind == System.Text.Json.JsonValueKind.String
+                ? idEl.GetString()?.Trim()
+                : (item.TryGetProperty("name", out var nameIdEl) && nameIdEl.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? nameIdEl.GetString()?.Trim()
+                    : null);
+            if (string.IsNullOrWhiteSpace(id) || !seen.Add(id)) continue;
+
+            var displayName = item.TryGetProperty("display_name", out var dnEl) && dnEl.ValueKind == System.Text.Json.JsonValueKind.String
+                ? dnEl.GetString()?.Trim()
+                : (item.TryGetProperty("name", out var nEl) && nEl.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? nEl.GetString()?.Trim()
+                    : id);
+
+            var known = !string.IsNullOrWhiteSpace(providerId)
+                ? ProviderCatalog.FindModelCapabilities(providerId, id)
+                : null;
+
+            var ctx = ReadPositiveInt(item, "context_length", "context_window", "max_context_length")
+                      ?? (known?.ContextWindow is > 0 ? known.ContextWindow : 128_000);
+            var maxOut = ReadPositiveInt(item, "max_output_tokens", "max_tokens", "max_completion_tokens")
+                         ?? (known?.MaxOutputTokens is > 0 ? known.MaxOutputTokens : 8_192);
+            var reasoning = known?.SupportsReasoning
+                            ?? id.Contains("reason", StringComparison.OrdinalIgnoreCase)
+                            || id.Contains("r1", StringComparison.OrdinalIgnoreCase)
+                            || id.Contains("thinking", StringComparison.OrdinalIgnoreCase);
+
+            result.Add(new ProviderModelEntry(
+                Id: id,
+                DisplayName: string.IsNullOrWhiteSpace(displayName) ? id : displayName,
+                ContextWindow: ctx,
+                MaxOutputTokens: maxOut,
+                SupportsTextInput: true,
+                SupportsImageInput: false,
+                SupportsReasoning: reasoning));
+        }
+
+        return result;
+    }
+
+    private static int? ReadPositiveInt(System.Text.Json.JsonElement obj, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (obj.TryGetProperty(name, out var el) && el.ValueKind == System.Text.Json.JsonValueKind.Number && el.TryGetInt32(out var v) && v > 0)
+                return v;
+        }
+        return null;
+    }
+
+    private async Task HandleSaveAgentPresetAsync(
+        SaveAgentPresetCommand cmd,
+        IpcConnection connection,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(cmd.Preset.Name))
+                throw new ArgumentException("预设名称不能为空。");
+
+            var (presets, activeId) = AgentPresetStore.SaveCustom(cmd.Preset);
+            await connection.SendAsync(new AgentPresetsListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Presets = presets,
+                ActivePresetId = activeId,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            var (presets, activeId) = AgentPresetStore.Load();
+            await connection.SendAsync(new AgentPresetsListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Presets = presets,
+                ActivePresetId = activeId,
+                Error = ex.Message,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleActivateAgentPresetAsync(
+        ActivateAgentPresetCommand cmd,
+        IpcConnection connection,
+        CancellationToken cancellationToken)
+    {
+        var (presets, activeId) = AgentPresetStore.Activate(cmd.Id);
+
+        // 释放空闲内存会话，让下次发言自动按新激活的 Agent 预设系统提示词重建
+        foreach (var (sid, runtime) in _sessions.ToArray())
+        {
+            if (!runtime.IsRunning && _sessions.TryRemove(sid, out var removed))
+                await removed.DisposeAsync().ConfigureAwait(false);
+        }
+
+        await connection.SendAsync(new AgentPresetsListedEvent
+        {
+            Sequence = NextStatusSequence(),
+            RequestId = cmd.RequestId,
+            Presets = presets,
+            ActivePresetId = activeId,
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
     private void AddCurrentProviderIfMissing(List<ModelInfo> models, List<string> providers)
     {
         if (string.IsNullOrWhiteSpace(_options.Model)) return;
@@ -937,13 +1918,173 @@ public sealed class IpcServer : IAsyncDisposable
         }, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// 若会话不在内存但磁盘存在对应的 <c>{sessionId}.jsonl</c>，从磁盘重放恢复并装配运行时。
+    /// 解决进程重启或模型热切换释放空闲会话后重开/续聊报“会话不存在”的问题。
+    /// </summary>
+    private async Task<SessionRuntime?> EnsureSessionLoadedAsync(
+        string sessionId, IpcConnection connection, CancellationToken cancellationToken)
+    {
+        if (_sessions.TryGetValue(sessionId, out var existing))
+            return existing;
+
+        if (!SessionIndexStore.Exists(_options.SessionDirectory, sessionId))
+            return null;
+
+        var meta = SessionIndexStore.ReadMetadata(_options.SessionDirectory, sessionId);
+        var workspace = !string.IsNullOrWhiteSpace(meta?.Workspace) && Directory.Exists(meta.Workspace)
+            ? meta.Workspace
+            : _workspace;
+        var title = !string.IsNullOrWhiteSpace(meta?.Title) ? meta.Title : "历史会话";
+
+        SessionRuntime? loaded = null;
+        var runtime = await _composer.CreateAsync(
+            sessionId,
+            title,
+            workspace,
+            CreateApprover(connection, () => loaded?.Cancel()),
+            evt => connection.SendAsync(evt, cancellationToken),
+            NextStatusSequence,
+            _options.ContextWindowTokens,
+            _options.MaxOutputTokens,
+            _subagents,
+            cancellationToken,
+            askUserQuestion: BuildQuestionAsker(connection)).ConfigureAwait(false);
+
+        loaded = runtime;
+        return _sessions.GetOrAdd(sessionId, runtime);
+    }
+
+    private async Task PushSessionListAsync(
+        IpcConnection connection, string? requestId, CancellationToken cancellationToken)
+    {
+        var activeSummaries = _sessions.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Value.Summary(),
+            StringComparer.Ordinal);
+        var allSessions = await SessionIndexStore.ListAllAsync(
+            _options.SessionDirectory,
+            _workspace,
+            activeSummaries,
+            cancellationToken).ConfigureAwait(false);
+        await connection.SendAsync(new SessionListedEvent
+        {
+            Sequence = NextStatusSequence(),
+            RequestId = requestId,
+            Sessions = allSessions,
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RenameSessionAsync(
+        RenameSessionCommand command, IpcConnection connection, CancellationToken cancellationToken)
+    {
+        var title = command.Title?.Trim();
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            await SendErrorAsync(
+                connection,
+                "会话标题不能为空。",
+                cancellationToken,
+                requestId: command.RequestId,
+                reason: CommandFailureReason.Invalid,
+                failedMethod: "session/rename").ConfigureAwait(false);
+            return;
+        }
+
+        if (_sessions.TryGetValue(command.SessionId, out var active))
+        {
+            active.Rename(title);
+        }
+        else if (SessionIndexStore.Exists(_options.SessionDirectory, command.SessionId))
+        {
+            SessionIndexStore.Rename(_options.SessionDirectory, command.SessionId, title, _workspace);
+        }
+        else
+        {
+            await SendErrorAsync(
+                connection,
+                $"会话不存在：{command.SessionId}",
+                cancellationToken,
+                requestId: command.RequestId,
+                reason: CommandFailureReason.Invalid,
+                failedMethod: "session/rename").ConfigureAwait(false);
+            return;
+        }
+
+        await PushSessionListAsync(connection, command.RequestId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task DeleteSessionAsync(
+        DeleteSessionCommand command, IpcConnection connection, CancellationToken cancellationToken)
+    {
+        if (_sessions.TryGetValue(command.SessionId, out var running) && running.IsRunning)
+        {
+            running.Cancel();
+        }
+
+        if (_sessions.TryRemove(command.SessionId, out var removed))
+        {
+            await removed.DisposeAsync().ConfigureAwait(false);
+        }
+
+        SessionIndexStore.Delete(_options.SessionDirectory, command.SessionId);
+        await PushSessionListAsync(connection, command.RequestId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task BranchSessionAsync(
+        BranchSessionCommand command, IpcConnection connection, CancellationToken cancellationToken)
+    {
+        if (!_sessions.ContainsKey(command.SessionId)
+            && !SessionIndexStore.Exists(_options.SessionDirectory, command.SessionId))
+        {
+            await SendErrorAsync(
+                connection,
+                $"源会话不存在：{command.SessionId}",
+                cancellationToken,
+                requestId: command.RequestId,
+                reason: CommandFailureReason.Invalid,
+                failedMethod: "session/branch").ConfigureAwait(false);
+            return;
+        }
+
+        var newId = $"sess-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        var meta = await SessionIndexStore.BranchAsync(
+            _options.SessionDirectory,
+            command.SessionId,
+            newId,
+            command.Title,
+            _workspace,
+            cancellationToken).ConfigureAwait(false);
+
+        await PushSessionListAsync(connection, null, cancellationToken).ConfigureAwait(false);
+
+        var loaded = await EnsureSessionLoadedAsync(meta.Id, connection, cancellationToken)
+            .ConfigureAwait(false);
+        if (loaded is not null)
+        {
+            await connection.SendAsync(new SessionOpenedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = command.RequestId,
+                Snapshot = loaded.Snapshot(),
+            }, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private async Task OpenSessionAsync(
         OpenSessionCommand command, IpcConnection connection, CancellationToken cancellationToken)
     {
-        if (!_sessions.TryGetValue(command.SessionId, out var runtime))
+        var runtime = await EnsureSessionLoadedAsync(command.SessionId, connection, cancellationToken)
+            .ConfigureAwait(false);
+        if (runtime is null)
         {
             await SendErrorAsync(
-                connection, $"会话不存在：{command.SessionId}", cancellationToken).ConfigureAwait(false);
+                connection,
+                $"会话不存在：{command.SessionId}",
+                cancellationToken,
+                requestId: command.RequestId,
+                reason: CommandFailureReason.Invalid,
+                failedMethod: "session/open").ConfigureAwait(false);
             return;
         }
 
@@ -972,17 +2113,29 @@ public sealed class IpcServer : IAsyncDisposable
     private async Task StartTurnAsync(
         StartTurnCommand command, IpcConnection connection, CancellationToken cancellationToken)
     {
-        if (!_sessions.TryGetValue(command.SessionId, out var runtime))
+        var runtime = await EnsureSessionLoadedAsync(command.SessionId, connection, cancellationToken)
+            .ConfigureAwait(false);
+        if (runtime is null)
         {
             await SendErrorAsync(
-                connection, $"会话不存在：{command.SessionId}", cancellationToken).ConfigureAwait(false);
+                connection,
+                $"会话不存在：{command.SessionId}",
+                cancellationToken,
+                requestId: command.RequestId,
+                reason: CommandFailureReason.Invalid,
+                failedMethod: "turn/start").ConfigureAwait(false);
             return;
         }
 
         if (runtime.IsRunning)
         {
             await SendErrorAsync(
-                connection, "该会话已有回合在运行。请先取消或等待完成。", cancellationToken)
+                connection,
+                "该会话已有回合在运行。请先取消或等待完成。",
+                cancellationToken,
+                requestId: command.RequestId,
+                reason: CommandFailureReason.Conflict,
+                failedMethod: "turn/start")
                 .ConfigureAwait(false);
             return;
         }
@@ -1002,7 +2155,9 @@ public sealed class IpcServer : IAsyncDisposable
                 await runtime.RunTurnAsync(
                     command.Input,
                     evt => connection.SendAsync(evt, CancellationToken.None),
-                    cancellationToken, command.UserSkill).ConfigureAwait(false);
+                    cancellationToken,
+                    command.UserSkill,
+                    command.Attachments).ConfigureAwait(false);
             }
             finally
             {
@@ -1080,13 +2235,15 @@ public sealed class IpcServer : IAsyncDisposable
         {
             try
             {
+                // 解析真实的所属 SessionId（不能把 ParentTurnId 冒充 SessionId）
+                var resolvedSessionId = ResolveSessionIdForSubagent(handle);
                 await connection.SendAsync(new SubagentUpdatedEvent
                 {
                     Sequence = NextStatusSequence(),
                     // **推送类事件的 RequestId 必须是 null**（SDK 契约）：
                     // 填一个"最近一次请求"的 id 会让客户端配对到错误的命令。
                     RequestId = null,
-                    SessionId = handle.ParentTurnId ?? string.Empty,
+                    SessionId = resolvedSessionId,
                     Agent = SubagentProjection.ToProtocol(handle),
                 }, CancellationToken.None).ConfigureAwait(false);
             }
@@ -1096,6 +2253,25 @@ public sealed class IpcServer : IAsyncDisposable
                     $"[host] 推送子 agent 状态失败（{handle.Id}）：{ex.Message}");
             }
         });
+    }
+
+    private string ResolveSessionIdForSubagent(SubagentHandle handle)
+    {
+        if (!string.IsNullOrWhiteSpace(handle.ParentTurnId))
+        {
+            foreach (var (sid, sr) in _sessions)
+            {
+                if (sr.Turns.Any(t => string.Equals(t.Id, handle.ParentTurnId, StringComparison.Ordinal)))
+                    return sid;
+            }
+        }
+
+        foreach (var (sid, sr) in _sessions)
+        {
+            if (sr.IsRunning) return sid;
+        }
+
+        return _sessions.Keys.FirstOrDefault() ?? string.Empty;
     }
 
     /// <summary>取一个子 agent 的结果。</summary>
@@ -1194,6 +2370,17 @@ public sealed class IpcServer : IAsyncDisposable
             // 静默无操作会让用户以为切成功了而策略没变——安全方向上是更坏的结果。
             var policy = await PermissionProjection.SwitchAsync(_presets, cmd.Key, ct).ConfigureAwait(false);
             Console.Error.WriteLine($"[host] 权限档位 → {_presets.CurrentKey}（{policy}）");
+
+            // 持久化当前权限预设，重启引擎后自动恢复
+            try
+            {
+                var existing = ProviderConfigStore.Load() ?? new ProviderConfigStore.PersistedProviderConfig();
+                ProviderConfigStore.Save(existing with { PermissionPresetKey = _presets.CurrentKey });
+            }
+            catch (Exception persistEx)
+            {
+                Console.Error.WriteLine($"[host] 持久化权限预设失败：{persistEx.Message}");
+            }
         }
         catch (Exception ex)
         {
@@ -1298,22 +2485,392 @@ public sealed class IpcServer : IAsyncDisposable
         var client = _client;
         if (client is null) return Task.CompletedTask;
 
+        var activeModel = string.Equals(_options.Model, "(未配置)", StringComparison.Ordinal)
+            ? null
+            : _options.Model;
+
         return client.SendAsync(new EngineStatusEvent
         {
             Sequence = NextStatusSequence(),
             State = state,
-            ModelName = Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_MODEL"),
+            ModelName = activeModel,
             Detail = detail,
         }, CancellationToken.None);
     }
 
-    private Task SendErrorAsync(IpcConnection connection, string message, CancellationToken ct) =>
-        connection.SendAsync(new EngineStatusEvent
+    private Task SendErrorAsync(
+        IpcConnection connection,
+        string message,
+        CancellationToken ct,
+        string? requestId = null,
+        CommandFailureReason reason = CommandFailureReason.Failed,
+        string? failedMethod = null) =>
+        connection.SendAsync(new CommandFailedEvent
         {
             Sequence = NextStatusSequence(),
-            State = EngineState.Ready,
-            Detail = message,
+            RequestId = requestId,
+            Reason = reason,
+            Message = message,
+            Method = failedMethod,
         }, ct);
+
+    private readonly object _taskStoreGate = new();
+    private readonly ConcurrentDictionary<string, byte> _runningScheduledTasks = new(StringComparer.Ordinal);
+
+    private async Task HandleListMemoriesAsync(
+        ListMemoriesCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            var ws = !string.IsNullOrWhiteSpace(cmd.Workspace) ? cmd.Workspace : _workspace;
+            var items = await _composer.ListMemoriesAsync(ws, ct).ConfigureAwait(false);
+            await connection.SendAsync(new MemoriesListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Items = items,
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new MemoriesListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Items = [],
+                Error = ex.Message,
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleSaveMemoryAsync(
+        SaveMemoryCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            var ws = !string.IsNullOrWhiteSpace(cmd.Workspace) ? cmd.Workspace : _workspace;
+            var items = await _composer.SaveMemoryAsync(cmd.Key, cmd.Value, cmd.Scope, ws, ct).ConfigureAwait(false);
+            await connection.SendAsync(new MemoriesListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Items = items,
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new MemoriesListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Items = [],
+                Error = ex.Message,
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleDeleteMemoryAsync(
+        DeleteMemoryCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            var ws = !string.IsNullOrWhiteSpace(cmd.Workspace) ? cmd.Workspace : _workspace;
+            var items = await _composer.DeleteMemoryAsync(cmd.ArtifactId, ws, ct).ConfigureAwait(false);
+            await connection.SendAsync(new MemoriesListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Items = items,
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new MemoriesListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Items = [],
+                Error = ex.Message,
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleSaveMcpServerAsync(
+        SaveMcpServerCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(cmd.Server.Name) || string.IsNullOrWhiteSpace(cmd.Server.CommandOrUrl))
+                throw new ArgumentException("MCP 服务名称与命令/地址不能为空。");
+
+            var list = McpServerConfigStore.Load().ToList();
+            var id = string.IsNullOrWhiteSpace(cmd.Server.Id)
+                ? $"mcp-{Guid.NewGuid():N}"[..12]
+                : cmd.Server.Id.Trim();
+            var normalized = cmd.Server with
+            {
+                Id = id,
+                Name = cmd.Server.Name.Trim(),
+                Transport = string.IsNullOrWhiteSpace(cmd.Server.Transport) ? "stdio" : cmd.Server.Transport.Trim().ToLowerInvariant(),
+                CommandOrUrl = cmd.Server.CommandOrUrl.Trim(),
+            };
+            var idx = list.FindIndex(s => string.Equals(s.Id, id, StringComparison.Ordinal));
+            if (idx >= 0) list[idx] = normalized;
+            else list.Add(normalized);
+
+            McpServerConfigStore.Save(list);
+            await connection.SendAsync(new McpServersListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Servers = list,
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new McpServersListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Servers = McpServerConfigStore.Load(),
+                Error = ex.Message,
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleDeleteMcpServerAsync(
+        DeleteMcpServerCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        var list = McpServerConfigStore.Load()
+            .Where(s => !string.Equals(s.Id, cmd.Id, StringComparison.Ordinal))
+            .ToList();
+        McpServerConfigStore.Save(list);
+        await connection.SendAsync(new McpServersListedEvent
+        {
+            Sequence = NextStatusSequence(),
+            RequestId = cmd.RequestId,
+            Servers = list,
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleSaveScheduledTaskAsync(
+        SaveScheduledTaskCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(cmd.Task.Name) || string.IsNullOrWhiteSpace(cmd.Task.Prompt))
+                throw new ArgumentException("任务名称与执行提示词不能为空。");
+
+            List<ScheduledTaskInfo> updated;
+            lock (_taskStoreGate)
+            {
+                updated = [.. ScheduledTaskStore.Load()];
+                var id = string.IsNullOrWhiteSpace(cmd.Task.Id)
+                    ? $"task-{Guid.NewGuid():N}"[..13]
+                    : cmd.Task.Id.Trim();
+                var normalized = cmd.Task with
+                {
+                    Id = id,
+                    Name = cmd.Task.Name.Trim(),
+                    Prompt = cmd.Task.Prompt.Trim(),
+                    Workspace = string.IsNullOrWhiteSpace(cmd.Task.Workspace) ? _workspace : cmd.Task.Workspace.Trim(),
+                    IntervalMinutes = Math.Clamp(cmd.Task.IntervalMinutes, 1, 10080),
+                };
+                var idx = updated.FindIndex(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+                if (idx >= 0) updated[idx] = normalized;
+                else updated.Add(normalized);
+                ScheduledTaskStore.Save(updated);
+            }
+
+            await connection.SendAsync(new ScheduledTasksListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Tasks = updated,
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new ScheduledTasksListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Tasks = ScheduledTaskStore.Load(),
+                Error = ex.Message,
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleDeleteScheduledTaskAsync(
+        DeleteScheduledTaskCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        List<ScheduledTaskInfo> updated;
+        lock (_taskStoreGate)
+        {
+            updated = [.. ScheduledTaskStore.Load()
+                .Where(t => !string.Equals(t.Id, cmd.Id, StringComparison.Ordinal))];
+            ScheduledTaskStore.Save(updated);
+        }
+
+        await connection.SendAsync(new ScheduledTasksListedEvent
+        {
+            Sequence = NextStatusSequence(),
+            RequestId = cmd.RequestId,
+            Tasks = updated,
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleRunScheduledTaskAsync(
+        RunScheduledTaskCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        var task = ScheduledTaskStore.Load()
+            .FirstOrDefault(t => string.Equals(t.Id, cmd.Id, StringComparison.Ordinal));
+        if (task is null)
+        {
+            await SendErrorAsync(
+                connection,
+                $"定时任务不存在：{cmd.Id}",
+                ct,
+                requestId: cmd.RequestId,
+                reason: CommandFailureReason.Invalid,
+                failedMethod: "task/run").ConfigureAwait(false);
+            return;
+        }
+
+        _ = Task.Run(() => ExecuteScheduledTaskAsync(task, CancellationToken.None));
+        await connection.SendAsync(new ScheduledTasksListedEvent
+        {
+            Sequence = NextStatusSequence(),
+            RequestId = cmd.RequestId,
+            Tasks = ScheduledTaskStore.Load(),
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task RunScheduledTaskLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                if (!_composer.IsConfigured) continue;
+                var now = DateTimeOffset.Now;
+                var dueTasks = ScheduledTaskStore.Load()
+                    .Where(t => t.Enabled
+                        && (t.LastRunAt is null
+                            || now - t.LastRunAt.Value >= TimeSpan.FromMinutes(Math.Max(1, t.IntervalMinutes))))
+                    .ToArray();
+
+                foreach (var task in dueTasks)
+                    _ = Task.Run(() => ExecuteScheduledTaskAsync(task, ct), ct);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 宿主退出时正常结束调度循环
+        }
+    }
+
+    private async Task ExecuteScheduledTaskAsync(ScheduledTaskInfo task, CancellationToken ct)
+    {
+        if (!_runningScheduledTasks.TryAdd(task.Id, 0)) return;
+        try
+        {
+            if (!_composer.IsConfigured)
+            {
+                UpdateTaskRunRecord(task.Id, DateTimeOffset.Now, null, "跳过：模型未配置");
+                return;
+            }
+
+            var sessionId = $"sess-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+            var workspace = !string.IsNullOrWhiteSpace(task.Workspace) && Directory.Exists(task.Workspace)
+                ? task.Workspace
+                : _workspace;
+            var title = $"[定时] {task.Name}";
+
+            UpdateTaskRunRecord(task.Id, DateTimeOffset.Now, sessionId, "运行中");
+            await BroadcastScheduledTasksAsync().ConfigureAwait(false);
+
+            SessionRuntime? created = null;
+            var approver = _client is { } activeConn
+                ? CreateApprover(activeConn, () => created?.Cancel())
+                : new PermissionPolicyApprover(new PresetApprover(new DenyAllApprover(), _presets));
+
+            var runtime = await _composer.CreateAsync(
+                sessionId,
+                title,
+                workspace,
+                approver,
+                evt => _client is { } c ? c.SendAsync(evt, CancellationToken.None) : Task.CompletedTask,
+                NextStatusSequence,
+                _options.ContextWindowTokens,
+                _options.MaxOutputTokens,
+                _subagents,
+                ct).ConfigureAwait(false);
+
+            created = runtime;
+            _sessions[sessionId] = runtime;
+
+            if (_client is { } connBefore)
+                await PushSessionListAsync(connBefore, null, CancellationToken.None).ConfigureAwait(false);
+
+            await runtime.RunTurnAsync(
+                task.Prompt,
+                evt => _client is { } c ? c.SendAsync(evt, CancellationToken.None) : Task.CompletedTask,
+                ct).ConfigureAwait(false);
+
+            UpdateTaskRunRecord(task.Id, DateTimeOffset.Now, sessionId, "已完成");
+            await BroadcastScheduledTasksAsync().ConfigureAwait(false);
+            if (_client is { } connAfter)
+                await PushSessionListAsync(connAfter, null, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[host] 定时任务 {task.Name} 执行失败：{ex.Message}");
+            UpdateTaskRunRecord(task.Id, DateTimeOffset.Now, task.LastRunSessionId, $"失败：{ex.Message}");
+            await BroadcastScheduledTasksAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _runningScheduledTasks.TryRemove(task.Id, out _);
+        }
+    }
+
+    private void UpdateTaskRunRecord(string taskId, DateTimeOffset runAt, string? sessionId, string status)
+    {
+        lock (_taskStoreGate)
+        {
+            var list = ScheduledTaskStore.Load().ToList();
+            var idx = list.FindIndex(t => string.Equals(t.Id, taskId, StringComparison.Ordinal));
+            if (idx < 0) return;
+            list[idx] = list[idx] with
+            {
+                LastRunAt = runAt,
+                LastRunSessionId = sessionId ?? list[idx].LastRunSessionId,
+                LastStatus = status,
+            };
+            ScheduledTaskStore.Save(list);
+        }
+    }
+
+    private Task BroadcastScheduledTasksAsync()
+    {
+        var conn = _client;
+        if (conn is null) return Task.CompletedTask;
+        return conn.SendAsync(new ScheduledTasksListedEvent
+        {
+            Sequence = NextStatusSequence(),
+            Tasks = ScheduledTaskStore.Load(),
+        }, CancellationToken.None);
+    }
+
+    /// <summary>无客户端连接时定时任务遇到需审批操作自动按拒绝处理，绝不静默越权。</summary>
+    private sealed class DenyAllApprover : IToolApprover
+    {
+        public ValueTask<ToolApprovalDecision> RequestApprovalAsync(
+            ToolApprovalRequest request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(ToolApprovalDecision.Deny("定时任务后台运行无在线审批客户端，已拒绝高风险操作。"));
+    }
 
     private long NextStatusSequence() => Interlocked.Increment(ref _statusSequence);
 

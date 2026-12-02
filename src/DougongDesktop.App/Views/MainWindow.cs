@@ -33,7 +33,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// 新建会话时正文要先挂起：会话 Id 由服务端生成并随
     /// <c>SessionOpenedEvent</c> 回来，在那之前发不出回合。
     /// </remarks>
-    private readonly Dictionary<string, (string Text, string? Skill)> _pendingFirstMessages = new();
+    private readonly Dictionary<string, (string Text, string? Skill, IReadOnlyList<string>? Attachments)> _pendingFirstMessages = new();
     private string? _selectedCreateRequest;
 
     /// <summary>
@@ -63,8 +63,14 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     private string? _displayedSnapshotId;
     private string? _fileNavigationRequest;
     private readonly Dictionary<string, WorkspaceChangedEvent> _sessionChanges = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, UsageReportedEvent> _sessionUsage = new(StringComparer.Ordinal);
+    private IReadOnlyList<MemoryEntryInfo> _lastMemories = [];
+    private IReadOnlyList<McpServerConfig> _lastMcpServers = [];
+    private IReadOnlyList<ScheduledTaskInfo> _lastScheduledTasks = [];
+    private IReadOnlyList<AgentPresetInfo> _lastAgentPresets = [];
+    private AutomationTasksView? _tasksView;
+    private const string TextPromptModalSlug = "builtin.prompt.modal";
     private IReadOnlyList<SessionSummary>? _currentSessions;
-    private readonly StatusCapsule _capsule = new();
     private readonly ConversationView _conversation = new();
 
     /// <summary>右栏 dock（P7）。</summary>
@@ -78,6 +84,13 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
     /// <summary>设置面板（P8c），惰性构建——不进设置页就不该付构造成本。</summary>
     private SettingsView? _settingsView;
+
+    /// <summary>设置居中模态弹窗（对齐 dsh 桌面端弹窗形态，挂在 shell.overlay）。</summary>
+    private SettingsModalOverlay? _settingsModal;
+    private const string SettingsModalSlug = "builtin.settings-modal";
+
+    /// <summary>最近一次引擎返回的提供商与子智能体配置快照。</summary>
+    private ProviderConfigSnapshot? _lastProviderConfig;
 
     /// <summary>插件管理面板（P8e E1），惰性构建。</summary>
     private PluginsView? _pluginsView;
@@ -208,6 +221,38 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         var shell = new AppShell(_slots, _vm);
         Content = shell;
         Shell = shell;
+        shell.NewSessionRequested += () => OnSidebarSelect(SidebarView.NewSessionKey);
+        shell.TitlebarActionRequested += OnTitlebarActionRequested;
+        shell.SidebarHiddenChanged += hidden =>
+            _conversation.SetLeadingChromeInset(OperatingSystem.IsMacOS() && hidden ? 148 : 0);
+        shell.RightbarVisibilityChanged += open => _conversation.SetRightbarOpen(open);
+        shell.RightbarMaximizedChanged += max => _rightDock.SetMaximized(max);
+        _rightDock.MaximizeToggleRequested += () => shell.ToggleRightbarMaximized();
+
+        // 对齐 dsh 桌面端：默认空白启动时右栏收起且内容停在「🧭 开始」启动器；
+        // 仅在专项右栏自检模式下自动展开。
+        var autoExpandRightbar = Environment.GetEnvironmentVariable("DOUGONG_UI_DOCK") is "1"
+            || Environment.GetEnvironmentVariable("DOUGONG_UI_TERMINAL") is "1"
+            || Environment.GetEnvironmentVariable("DOUGONG_UI_BROWSER") is "1"
+            || Environment.GetEnvironmentVariable("DOUGONG_UI_DELIVERABLE") is "1";
+        if (!autoExpandRightbar)
+        {
+            _rightDock.ShowStartLauncher(clearOpenTabs: true);
+            shell.SetRightbarVisible(false);
+        }
+
+        // 恢复上次关闭时的窗口几何尺寸、位置与最大化状态
+        RestoreWindowGeometry(shell.Settings);
+        Closing += (_, _) => SaveCurrentWindowGeometry();
+
+        // macOS 原生顶部菜单栏（文件 / 编辑 / 视图）
+        if (OperatingSystem.IsMacOS())
+            InstallMacNativeMenu();
+
+        // 全局拖拽本地文件到窗口 → 自动作为附件加入输入区
+        Avalonia.Input.DragDrop.SetAllowDrop(this, true);
+        Avalonia.Input.DragDrop.AddDragOverHandler(this, OnWindowDragOver);
+        Avalonia.Input.DragDrop.AddDropHandler(this, OnWindowDrop);
 
         // 启动时立刻恢复持久化主题外观与工作详情策略（不等用户打开设置页才生效）
         if (!string.IsNullOrWhiteSpace(shell.Settings.ThemeAppearance))
@@ -246,30 +291,74 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
         // 输入区 → 引擎。三段式：确保有会话 → 发回合 → 把本地消息先显示出来
         _conversation.QuestionResponded += response => _ = RespondUserQuestionAsync(response);
-        _conversation.MessageSubmitted += text => _ = SubmitAsync(text);
+        _conversation.MessageSubmittedWithAttachments += (text, attachments) =>
+            _ = SubmitAsync(text, userSkill: null, attachments: attachments);
 
         // 斜杠命令：/ 开头能选的是"全局动作" + 已发现的 Skill（P8d D7）
         _conversation.Composer.SetCommands(BuildSlashCommands());
         _conversation.Composer.CommandWithTextInvoked += RunSlashCommandWithText;
         _conversation.Composer.GoalActionRequested += action => _ = SendGoalActionAsync(action);
+        _conversation.Composer.GoalEditRequested += goal => OpenGoalPromptModal(goal);
         _conversation.BackgroundTasks.RefreshRequested += () => _ = RequestJobsListAsync();
         _conversation.BackgroundTasks.OutputPollRequested += (jobId, cursor) => _ = RequestJobOutputAsync(jobId, cursor);
         _conversation.BackgroundTasks.StopRequested += jobId => _ = StopJobAsync(jobId);
-        _conversation.Deliverables.OpenFileRequested += path => _ = RequestFilePreviewAsync(path);
+        _conversation.Deliverables.OpenFileRequested += path =>
+        {
+            shell.SetRightbarVisible(true);
+            _ = RequestFilePreviewAsync(path);
+        };
 
-        // 用户在 composer 里换了模型：只记日志。
-        // 真正切换需要重开会话（模型是会话级参数），那是 P8d 的事——
-        // 现在假装切换成功比不响应更糟。
-        _conversation.Composer.ModelChanged += modelId =>
-            Console.Error.WriteLine($"[ui] 选择模型 {modelId}（切换需重开会话，P8d 接入）");
+        // 用户在 composer 里换了模型：携带 ProviderId 发 provider/update 持久化并热切换（支持跨提供商）。
+        _conversation.Composer.ModelChangedWithProvider += (modelId, providerId) =>
+            _ = SendModelSwitchAsync(modelId, providerId);
+        _conversation.Composer.SetAgentTeamMode(shell.Settings.AgentTeamEnabled ?? false);
+        _conversation.Composer.AgentTeamModeChanged += enabled => shell.SaveAgentTeamEnabled(enabled);
+        _conversation.Composer.ConfigureModelsRequested += () => OpenSettingsModal(sectionIndex: 1);
+        _conversation.Composer.PermissionPresetRequested += key => _ = SendPermissionSwitchAsync(key);
+        _conversation.AgentPresetSelected += id => _ = SendActivateAgentPresetAsync(id);
         _conversation.StopRequested += () => _ = StopTurnAsync();
 
-        // 右栏：点目录进入、点文件经 fs/read 在右栏内预览（P8e E7）
+        // 中间会话顶栏右上角工具按钮（全部真实可交互，对齐 dsh 桌面端）
+        _conversation.OpenFilesRequested += () =>
+        {
+            shell.SetRightbarVisible(true);
+            _rightDock.SelectTab(RightDock.Keys.Files);
+            _ = RequestDirectoryAsync(string.Empty);
+        };
+        _conversation.RefreshSessionRequested += () =>
+        {
+            if (_selectedSessionId is { Length: > 0 } sid)
+                _ = OpenSessionAsync(sid);
+            _ = RequestDirectoryAsync(string.Empty);
+        };
+        _conversation.OpenSettingsRequested += () => OpenSettingsModal();
+        _conversation.OpenCommandPaletteRequested += () =>
+        {
+            if (_commandPalette is not null)
+                _commandPalette.IsOpen = true;
+        };
+        _conversation.PresentationModeRequested += mode =>
+            SaveWorkDetail(
+                mode,
+                shell.Settings.CollapseTiming ?? "completion",
+                shell.Settings.FoldedReplies ?? "all");
+
+        // 右栏：点目录进入、点文件经 fs/read 在右栏内预览（P8e E7）、刷新/访达/终端/@ 引用
         _rightDock.WorkingDirectory = _workspaceOwner.ActiveWorkspace ?? Environment.CurrentDirectory;
         _rightDock.DirectoryRequested += path => _ = RequestDirectoryAsync(path);
         _rightDock.DirectoryUpRequested += path => _ = RequestDirectoryAsync(path);
+        _rightDock.RefreshDirectoryRequested += path => _ = RequestDirectoryAsync(path);
+        _rightDock.RevealDirectoryInOsRequested += RevealWorkspaceDirectoryInOs;
+        _rightDock.OpenTerminalInDirectoryRequested += OpenWorkspaceTerminalInDirectory;
+        _rightDock.MentionFileRequested += path =>
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            _conversation.Composer.SetText($"@{path} ");
+            _conversation.Composer.FocusInput();
+        };
         _rightDock.FilePreviewClosed += () => _fileNavigationRequest = null;
         _rightDock.FileSelected += path => _ = RequestFilePreviewAsync(path);
+        _rightDock.FileOpenExternallyRequested += OpenWorkspaceFileExternally;
 
         // 窗口关闭时回收引擎 IPC、右栏持有的 PTY 子进程、原生 WebView、位图与插件市场网络句柄
         Closed += (_, _) =>
@@ -288,9 +377,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
         LoadUiPlugins();
 
-        // 设置页 / 插件管理页 / 插件市场自检：直接切到对应面板，省得手动点侧栏。
+        // 设置页 / 插件管理页 / 插件市场自检：设置统一走居中模态窗，避免重复挂载同一 _settingsView 实例。
         if (Environment.GetEnvironmentVariable("DOUGONG_UI_SETTINGS") is "1")
-            _vm.ActivePanel = "settings";
+            OpenSettingsModal();
         else if (Environment.GetEnvironmentVariable("DOUGONG_UI_MARKETPLACE") is "1")
         {
             _vm.ActivePanel = "plugins";
@@ -697,7 +786,169 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _handles[module.Id] = handle;
         }
 
+        // 注册自动化任务独占面板（不改动 BuiltInModules.All 计数，保持内置包清单稳定）
+        _handles["builtin.tasks"] = _slots.Register(ReservedSlots.Main, new SlotOccupant(
+            "builtin.tasks", BuiltIn, MakeTemplate(BuildAutomationTasksPanel), "tasks")
+        {
+            Origin = Origin,
+        });
+
         RegisterCommandPalette();
+    }
+
+    private Control BuildAutomationTasksPanel()
+    {
+        if (_tasksView is null)
+        {
+            _tasksView = new AutomationTasksView();
+            _tasksView.SaveTaskRequested += task => _ = SendSaveScheduledTaskAsync(task);
+            _tasksView.DeleteTaskRequested += id => _ = SendDeleteScheduledTaskAsync(id);
+            _tasksView.RunTaskRequested += id => _ = SendRunScheduledTaskAsync(id);
+            _tasksView.OpenSessionRequested += sid =>
+            {
+                _vm.ActivePanel = ReservedSlots.Conversation;
+                SelectSession(sid);
+                _ = OpenSessionAsync(sid);
+            };
+            _tasksView.OpenBackgroundJobsRequested += () =>
+            {
+                _vm.ActivePanel = ReservedSlots.Conversation;
+                _conversation.BackgroundTasks.SetTrayExpanded(true);
+                _ = RequestJobsListAsync();
+            };
+            _tasksView.BackToConversationRequested += () =>
+            {
+                _vm.ActivePanel = ReservedSlots.Conversation;
+                RefreshSidebar();
+            };
+        }
+
+        _tasksView.SetWorkspace(_workspaceOwner.ActiveWorkspace);
+        _tasksView.SetTasks(_lastScheduledTasks);
+        return _tasksView;
+    }
+
+    private void RestoreWindowGeometry(AppSettings settings)
+    {
+        if (settings.WindowWidth is { } w && w >= 640)
+            Width = w;
+        if (settings.WindowHeight is { } h && h >= 480)
+            Height = h;
+        if (settings.WindowX is { } x && settings.WindowY is { } y)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Position = new Avalonia.PixelPoint(x, y);
+        }
+        if (settings.WindowMaximized == true)
+            WindowState = WindowState.Maximized;
+    }
+
+    private void SaveCurrentWindowGeometry()
+    {
+        if (Shell is null) return;
+        var maximized = WindowState == WindowState.Maximized;
+        // 最大化时保留已有正常尺寸，避免下次取消最大化时铺满全屏
+        var w = maximized ? (Shell.Settings.WindowWidth ?? Width) : Width;
+        var h = maximized ? (Shell.Settings.WindowHeight ?? Height) : Height;
+        int? x = maximized ? Shell.Settings.WindowX : Position.X;
+        int? y = maximized ? Shell.Settings.WindowY : Position.Y;
+        Shell.SaveWindowBounds(w, h, x, y, maximized);
+    }
+
+    private void InstallMacNativeMenu()
+    {
+        var menu = new NativeMenu();
+
+        var fileMenu = new NativeMenu();
+        var newSessionItem = new NativeMenuItem("新会话")
+        {
+            Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.N, Avalonia.Input.KeyModifiers.Meta),
+        };
+        newSessionItem.Click += (_, _) => OnSidebarSelect(SidebarView.NewSessionKey);
+        var openWsItem = new NativeMenuItem("打开工作区…")
+        {
+            Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.O, Avalonia.Input.KeyModifiers.Meta),
+        };
+        openWsItem.Click += (_, _) => _ = PickWorkspaceDirectoryAsync();
+        fileMenu.Items.Add(newSessionItem);
+        fileMenu.Items.Add(openWsItem);
+        menu.Items.Add(new NativeMenuItem("文件") { Menu = fileMenu });
+
+        var editMenu = new NativeMenu();
+        var clearItem = new NativeMenuItem("清空当前消息流");
+        clearItem.Click += (_, _) => RunSlashCommandWithText("clear", null);
+        var goalItem = new NativeMenuItem("设置会话目标…");
+        goalItem.Click += (_, _) => OpenGoalPromptModal(_conversation.Composer.GoalStrip.CurrentGoal);
+        editMenu.Items.Add(clearItem);
+        editMenu.Items.Add(goalItem);
+        menu.Items.Add(new NativeMenuItem("编辑") { Menu = editMenu });
+
+        var viewMenu = new NativeMenu();
+        var toggleSidebarItem = new NativeMenuItem("切换侧边栏")
+        {
+            Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.B, Avalonia.Input.KeyModifiers.Meta),
+        };
+        toggleSidebarItem.Click += (_, _) => Shell?.ToggleSidebar();
+        var toggleRightItem = new NativeMenuItem("切换右栏");
+        toggleRightItem.Click += (_, _) => Shell?.ToggleRightbar();
+        var paletteItem = new NativeMenuItem("命令面板")
+        {
+            Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.K, Avalonia.Input.KeyModifiers.Meta),
+        };
+        paletteItem.Click += (_, _) => { if (_commandPalette is not null) _commandPalette.IsOpen = true; };
+        var settingsItem = new NativeMenuItem("设置…")
+        {
+            Gesture = new Avalonia.Input.KeyGesture(Avalonia.Input.Key.OemComma, Avalonia.Input.KeyModifiers.Meta),
+        };
+        settingsItem.Click += (_, _) => OpenSettingsModal();
+        viewMenu.Items.Add(toggleSidebarItem);
+        viewMenu.Items.Add(toggleRightItem);
+        viewMenu.Items.Add(new NativeMenuItemSeparator());
+        viewMenu.Items.Add(paletteItem);
+        viewMenu.Items.Add(settingsItem);
+        menu.Items.Add(new NativeMenuItem("视图") { Menu = viewMenu });
+
+        NativeMenu.SetMenu(this, menu);
+    }
+
+    private void OnTitlebarActionRequested(string action)
+    {
+        switch (action)
+        {
+            case "new-session": OnSidebarSelect(SidebarView.NewSessionKey); break;
+            case "open-workspace": _ = PickWorkspaceDirectoryAsync(); break;
+            case "command-palette":
+                if (_commandPalette is not null) _commandPalette.IsOpen = true;
+                break;
+            case "settings": OpenSettingsModal(); break;
+            case "toggle-rightbar": Shell?.ToggleRightbar(); break;
+            case "clear-conversation": RunSlashCommandWithText("clear", null); break;
+            case "edit-goal": OpenGoalPromptModal(_conversation.Composer.GoalStrip.CurrentGoal); break;
+            case "focus-input": _conversation.Composer.FocusInput(); break;
+            case "quit": Close(); break;
+        }
+    }
+
+    private void OnWindowDragOver(object? sender, Avalonia.Input.DragEventArgs e)
+    {
+        var files = Avalonia.Input.DataTransferExtensions.TryGetFiles(e.DataTransfer);
+        e.DragEffects = files is { Length: > 0 }
+            ? Avalonia.Input.DragDropEffects.Copy
+            : Avalonia.Input.DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnWindowDrop(object? sender, Avalonia.Input.DragEventArgs e)
+    {
+        var files = Avalonia.Input.DataTransferExtensions.TryGetFiles(e.DataTransfer);
+        if (files is not { Length: > 0 }) return;
+        var added = _conversation.Composer.AddDroppedFiles(files);
+        if (added > 0)
+        {
+            _vm.ActivePanel = ReservedSlots.Conversation;
+            _conversation.Composer.FocusInput();
+        }
+        e.Handled = true;
     }
 
     /// <summary>注册内置右键菜单项（P8e E8：文件树与消息流表面，供第三方插件同表面追加或按低 Priority 覆写）。</summary>
@@ -798,6 +1049,347 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             Priority: BuiltIn,
             When: target => !string.IsNullOrWhiteSpace(target.DisplayText),
             Origin: Origin));
+
+        // 侧边栏会话右键菜单：重命名 / 分支 / 删除
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.session.rename",
+            Surface: ContextMenuSurfaces.SidebarSession,
+            Label: "重命名会话",
+            Execute: target =>
+            {
+                if (string.IsNullOrWhiteSpace(target.TargetId)) return;
+                OpenRenameSessionModal(target.TargetId, target.DisplayText);
+            },
+            Group: "session",
+            Order: 10,
+            Priority: BuiltIn,
+            Origin: Origin));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.session.branch",
+            Surface: ContextMenuSurfaces.SidebarSession,
+            Label: "从此会话分支",
+            Execute: target =>
+            {
+                if (!string.IsNullOrWhiteSpace(target.TargetId))
+                    _ = SendBranchSessionAsync(target.TargetId);
+            },
+            Group: "session",
+            Order: 20,
+            Priority: BuiltIn,
+            Origin: Origin));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.session.delete",
+            Surface: ContextMenuSurfaces.SidebarSession,
+            Label: "删除会话",
+            Execute: target =>
+            {
+                if (!string.IsNullOrWhiteSpace(target.TargetId))
+                    _ = SendDeleteSessionAsync(target.TargetId);
+            },
+            Group: "danger",
+            Order: 90,
+            Priority: BuiltIn,
+            Origin: Origin));
+    }
+
+    private void OpenRenameSessionModal(string sessionId, string? currentTitle)
+    {
+        ShowTextPromptModal(
+            title: "重命名会话",
+            placeholder: "输入新的会话标题",
+            initialValue: currentTitle ?? string.Empty,
+            confirmText: "保存",
+            onConfirm: newTitle => _ = SendRenameSessionAsync(sessionId, newTitle));
+    }
+
+    private void OpenGoalPromptModal(SessionGoalSnapshot? existing)
+    {
+        if (string.IsNullOrWhiteSpace(_selectedSessionId))
+        {
+            _conversation.Add(new NoticeItem
+            {
+                At = DateTimeOffset.Now,
+                Id = $"notice-{Guid.NewGuid():N}"[..16],
+                Level = NoticeLevel.Info,
+                Text = "请先创建或打开一个会话后再设置会话目标。",
+            });
+            return;
+        }
+
+        var isEdit = existing is not null;
+        ShowTextPromptModal(
+            title: isEdit ? "编辑会话目标" : "设置会话目标",
+            placeholder: "例如：重构登录模块并补充单元测试",
+            initialValue: existing?.Objective ?? string.Empty,
+            confirmText: isEdit ? "更新目标" : "创建目标",
+            onConfirm: objective =>
+                _ = SendGoalActionAsync(isEdit ? GoalCommandAction.Edit : GoalCommandAction.Create, objective));
+    }
+
+    /// <summary>通用居中文本输入弹层（复用 ReservedSlots.Overlay，供会话重命名与目标编辑使用）。</summary>
+    private void ShowTextPromptModal(
+        string title,
+        string placeholder,
+        string initialValue,
+        string confirmText,
+        Action<string> onConfirm)
+    {
+        if (_handles.Remove(TextPromptModalSlug, out var oldHandle))
+            oldHandle.Dispose();
+
+        void Dismiss()
+        {
+            if (_handles.Remove(TextPromptModalSlug, out var h))
+                h.Dispose();
+        }
+
+        var input = new TKCode.Arc.Input
+        {
+            Text = initialValue,
+            PlaceholderText = placeholder,
+            IsLabelVisible = false,
+            Size = TKCode.Arc.ControlSize.Small,
+        };
+
+        void Submit()
+        {
+            var value = input.Text?.Trim();
+            if (string.IsNullOrWhiteSpace(value)) return;
+            Dismiss();
+            onConfirm(value);
+        }
+
+        var titleBlock = new TextBlock
+        {
+            Text = title,
+            FontSize = 15,
+            FontWeight = Avalonia.Media.FontWeight.SemiBold,
+        };
+        DshTheme.Bind(titleBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        var cancelBtn = new TKCode.Arc.Button
+        {
+            Content = "取消",
+            Variant = TKCode.Arc.ButtonVariant.Secondary,
+            Size = TKCode.Arc.ControlSize.Small,
+        };
+        cancelBtn.Click += (_, _) => Dismiss();
+
+        var okBtn = new TKCode.Arc.Button
+        {
+            Content = confirmText,
+            Variant = TKCode.Arc.ButtonVariant.Primary,
+            Size = TKCode.Arc.ControlSize.Small,
+        };
+        okBtn.Click += (_, _) => Submit();
+
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter) { e.Handled = true; Submit(); }
+            else if (e.Key == Avalonia.Input.Key.Escape) { e.Handled = true; Dismiss(); }
+        };
+
+        var buttons = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+            Children = { cancelBtn, okBtn },
+        };
+
+        var card = new Border
+        {
+            Width = 420,
+            Padding = new Avalonia.Thickness(20),
+            CornerRadius = new Avalonia.CornerRadius(14),
+            BorderThickness = new Avalonia.Thickness(1),
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            Child = new StackPanel
+            {
+                Spacing = 14,
+                Children = { titleBlock, input, buttons },
+            },
+        };
+        DshTheme.Bind(card, Border.BackgroundProperty, () => DshTheme.PageBackground);
+        DshTheme.Bind(card, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+
+        var backdrop = new Border
+        {
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch,
+            Child = card,
+        };
+        DshTheme.Bind(backdrop, Border.BackgroundProperty, () => DshTheme.WithAlpha(DshTheme.LabelPrimary, 72));
+        backdrop.PointerPressed += (_, e) =>
+        {
+            if (ReferenceEquals(e.Source, backdrop)) { e.Handled = true; Dismiss(); }
+        };
+
+        _handles[TextPromptModalSlug] = _slots.Register(ReservedSlots.Overlay, new SlotOccupant(
+            TextPromptModalSlug,
+            Priority: 140,
+            MakeTemplate(() => backdrop))
+        {
+            Origin = SlotOccupantOrigin.BuiltIn,
+        });
+
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => input.Focus());
+    }
+
+    private async Task SendRenameSessionAsync(string sessionId, string newTitle)
+    {
+        try
+        {
+            await _engine.SendAsync(new RenameSessionCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                SessionId = sessionId,
+                Title = newTitle,
+            });
+            if (string.Equals(_selectedSessionId, sessionId, StringComparison.Ordinal))
+                _conversation.SetHeaderTitle(newTitle);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 重命名会话失败：{ex.Message}");
+        }
+    }
+
+    private async Task SendDeleteSessionAsync(string sessionId)
+    {
+        try
+        {
+            await _engine.SendAsync(new DeleteSessionCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                SessionId = sessionId,
+            });
+            _sessionChanges.Remove(sessionId);
+            _sessionUsage.Remove(sessionId);
+            if (string.Equals(_selectedSessionId, sessionId, StringComparison.Ordinal))
+            {
+                SelectSession(null);
+                _conversation.Clear();
+                _conversation.SetHeaderTitle(null);
+                _conversation.Composer.SetGoal(null);
+                _trajectory.Clear();
+                RefreshTrajectory();
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 删除会话失败：{ex.Message}");
+        }
+    }
+
+    private async Task SendBranchSessionAsync(string sessionId)
+    {
+        try
+        {
+            var reqId = Guid.NewGuid().ToString("N");
+            _selectedCreateRequest = reqId;
+            await _engine.SendAsync(new BranchSessionCommand
+            {
+                RequestId = reqId,
+                SessionId = sessionId,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 分支会话失败：{ex.Message}");
+        }
+    }
+
+    private void OpenWorkspaceFileExternally(string relativePath)
+    {
+        try
+        {
+            var baseWs = _workspaceOwner.ActiveWorkspace ?? Environment.CurrentDirectory;
+            var root = Path.GetFullPath(baseWs);
+            var target = Path.GetFullPath(Path.Combine(root, relativePath));
+            var rootWithSep = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var inside = target.Equals(root, StringComparison.OrdinalIgnoreCase)
+                         || target.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase);
+            if (!inside || !File.Exists(target)) return;
+
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = target,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 外部打开文件失败：{ex.Message}");
+        }
+    }
+
+    private void RevealWorkspaceDirectoryInOs(string relativePath)
+    {
+        try
+        {
+            var baseWs = _workspaceOwner.ActiveWorkspace ?? Environment.CurrentDirectory;
+            var root = Path.GetFullPath(baseWs);
+            var target = string.IsNullOrWhiteSpace(relativePath)
+                ? root
+                : Path.GetFullPath(Path.Combine(root, relativePath));
+            var rootWithSep = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var inside = target.Equals(root, StringComparison.OrdinalIgnoreCase)
+                         || target.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase);
+            if (!inside || !Directory.Exists(target)) return;
+
+            if (OperatingSystem.IsMacOS())
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "open",
+                    ArgumentList = { target },
+                    UseShellExecute = false,
+                });
+            }
+            else
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = target,
+                    UseShellExecute = true,
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 打开目录失败：{ex.Message}");
+        }
+    }
+
+    private void OpenWorkspaceTerminalInDirectory(string relativePath)
+    {
+        try
+        {
+            var baseWs = _workspaceOwner.ActiveWorkspace ?? Environment.CurrentDirectory;
+            var root = Path.GetFullPath(baseWs);
+            var target = string.IsNullOrWhiteSpace(relativePath)
+                ? root
+                : Path.GetFullPath(Path.Combine(root, relativePath));
+            var rootWithSep = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var inside = target.Equals(root, StringComparison.OrdinalIgnoreCase)
+                         || target.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase);
+            if (!inside || !Directory.Exists(target)) return;
+
+            _rightDock.SelectTab(RightDock.Keys.Terminal);
+            if (_rightDock.Terminal is { } term && !string.IsNullOrWhiteSpace(relativePath))
+            {
+                var escaped = target.Replace("'", "'\\''");
+                term.SendInput(System.Text.Encoding.UTF8.GetBytes($"cd '{escaped}'\n"));
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 在终端切换目录失败：{ex.Message}");
+        }
     }
 
     private async Task CopyTextToClipboardAsync(string text)
@@ -880,25 +1472,50 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// 那时缓存里已有目录，补一次就对了。不补的话，首次打开设置页
     /// 会看到一片"—"，很容易被当成"引擎没报模型目录"。
     /// </remarks>
-    private Control BuildSettingsPanel()
+    private SettingsView EnsureSettingsView()
     {
         if (_settingsView is null)
         {
             _settingsView = new SettingsView();
-            // 仅在首次构建时绑定事件，防止反复进入设置页叠加重复回调
+            // 仅在首次构建时绑定事件，防止反复打开设置叠加重复回调
             _settingsView.PermissionPresetRequested += key => _ = SendPermissionSwitchAsync(key);
             _settingsView.WorkDetailRequested += SaveWorkDetail;
             _settingsView.ThemeAppearanceRequested += OnThemeAppearanceRequested;
+            _settingsView.NotificationsRequested += enabled => Shell?.SaveNotificationsEnabled(enabled);
+            _settingsView.MemorySaveRequested += (k, v, scope) => _ = SendSaveMemoryAsync(k, v, scope);
+            _settingsView.MemoryDeleteRequested += id => _ = SendDeleteMemoryAsync(id);
+            _settingsView.McpServerSaveRequested += srv => _ = SendSaveMcpServerAsync(srv);
+            _settingsView.McpServerDeleteRequested += id => _ = SendDeleteMcpServerAsync(id);
+            _settingsView.ProviderConfigSaveRequested += cmd => _ = SendProviderConfigUpdateAsync(cmd);
+            _settingsView.ProviderProfileDeleteRequested += pid => _ = SendDeleteProviderProfileAsync(pid);
+            _settingsView.FetchProviderModelsRequested += cmd => _ = SendFetchProviderModelsAsync(cmd);
+            _settingsView.AgentPresetSaveRequested += preset => _ = SendSaveAgentPresetAsync(preset);
+            _settingsView.AgentPresetDeleteRequested += id => _ = SendDeleteAgentPresetAsync(id);
+            _settingsView.AgentPresetActivateRequested += id => _ = SendActivateAgentPresetAsync(id);
+            _settingsView.ModelSelectWithProviderRequested += (modelId, providerId) =>
+                _ = SendModelSwitchAsync(modelId, providerId);
+            _settingsView.SubagentConfigRequested += (depth, conc) => _ = SendSubagentConfigUpdateAsync(depth, conc);
+            _settingsView.ReconnectRequested += () => _ = ReconnectEngineAsync();
+            _settingsView.OpenPluginsRequested += () =>
+            {
+                _settingsModal?.Close();
+                _vm.ActivePanel = "plugins";
+            };
         }
 
         if (_lastCatalog is { } catalog)
             _settingsView.SetModelCatalog(catalog.Models, catalog.Providers, catalog.Current);
 
+        if (_lastProviderConfig is { } providerCfg)
+            _settingsView.SetProviderConfig(providerCfg);
+
         _settingsView.SetPlugins(_uiPlugins.Loaded);
 
         _settingsView.SetDiagnostics(
             engineState: _connectionState is { } st ? DescribeConnection(st, _connectionDetail) : "未连接",
-            providerProtocol: Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_PROTOCOL") ?? "openai",
+            providerProtocol: _lastProviderConfig?.Protocol
+                ?? Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_PROTOCOL")
+                ?? "openai",
             checkCount: ArchitectureCheckCount);
 
         if (_lastPermissionState is { } presets)
@@ -910,8 +1527,318 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             Shell?.Settings.FoldedReplies);
 
         _settingsView.SetThemeAppearance(Shell?.Settings.ThemeAppearance);
+        _settingsView.SetNotificationsEnabled(Shell?.Settings.NotificationsEnabled ?? true);
+        _settingsView.SetMemories(_lastMemories);
+        _settingsView.SetMcpServers(_lastMcpServers);
+        _settingsView.SetAgentPresets(_lastAgentPresets);
 
         return _settingsView;
+    }
+
+    private Control BuildSettingsPanel() => EnsureSettingsView();
+
+    /// <summary>以 dsh 桌面端居中模态弹窗形式打开设置（不顶掉背后的对话与右栏）。</summary>
+    private void OpenSettingsModal(int? sectionIndex = null)
+    {
+        var view = EnsureSettingsView();
+        if (_settingsModal is null)
+        {
+            _settingsModal = new SettingsModalOverlay(view);
+            _settingsModal.Closed += () => RefreshSidebar();
+            _settingsModal.OpenConfigFileRequested += OpenProviderConfigFile;
+            _handles[SettingsModalSlug] = _slots.Register(ReservedSlots.Overlay, new SlotOccupant(
+                SettingsModalSlug,
+                Priority: 120,
+                MakeTemplate(() => _settingsModal))
+            {
+                Origin = SlotOccupantOrigin.BuiltIn,
+            });
+        }
+
+        _settingsModal.Open(sectionIndex);
+        _ = RequestProviderConfigAsync();
+        _ = RequestMemoriesAndMcpAsync();
+        _ = RequestAgentPresetsAsync();
+    }
+
+    private void OpenProviderConfigFile()
+    {
+        try
+        {
+            var dir = AppSettings.DirectoryPath;
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "provider-config.json");
+            if (!File.Exists(path))
+                File.WriteAllText(path, "{}\n");
+
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = path,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 打开配置文件失败：{ex.Message}");
+        }
+    }
+
+    private async Task SendDeleteProviderProfileAsync(string providerId)
+    {
+        try
+        {
+            await _engine.SendAsync(new DeleteProviderProfileCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ProviderId = providerId,
+            });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 删除提供商档案失败：{ex.Message}"); }
+    }
+
+    private async Task SendFetchProviderModelsAsync(FetchProviderModelsCommand cmd)
+    {
+        try
+        {
+            await _engine.SendAsync(cmd);
+        }
+        catch (Exception ex)
+        {
+            _settingsView?.ApplyFetchedProviderModels(new ProviderModelsFetchedEvent
+            {
+                Sequence = 0,
+                RequestId = cmd.RequestId,
+                ProviderId = cmd.ProviderId,
+                Models = [],
+                Error = $"无法连接到本地引擎：{ex.Message}",
+            });
+        }
+    }
+
+    private async Task RequestAgentPresetsAsync()
+    {
+        try
+        {
+            await _engine.SendAsync(new ListAgentPresetsCommand { RequestId = Guid.NewGuid().ToString("N") });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 拉取 Agent 预设失败：{ex.Message}"); }
+    }
+
+    private async Task SendSaveAgentPresetAsync(AgentPresetInfo preset)
+    {
+        try
+        {
+            await _engine.SendAsync(new SaveAgentPresetCommand { RequestId = Guid.NewGuid().ToString("N"), Preset = preset });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 保存 Agent 预设失败：{ex.Message}"); }
+    }
+
+    private async Task SendDeleteAgentPresetAsync(string id)
+    {
+        try
+        {
+            await _engine.SendAsync(new DeleteAgentPresetCommand { RequestId = Guid.NewGuid().ToString("N"), Id = id });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 删除 Agent 预设失败：{ex.Message}"); }
+    }
+
+    private async Task SendActivateAgentPresetAsync(string id)
+    {
+        try
+        {
+            await _engine.SendAsync(new ActivateAgentPresetCommand { RequestId = Guid.NewGuid().ToString("N"), Id = id });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 激活 Agent 预设失败：{ex.Message}"); }
+    }
+
+    private async Task RequestMemoriesAndMcpAsync()
+    {
+        try
+        {
+            await _engine.SendAsync(new ListMemoriesCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Workspace = _workspaceOwner.ActiveWorkspace,
+            });
+            await _engine.SendAsync(new ListMcpServersCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 拉取记忆或 MCP 配置失败：{ex.Message}");
+        }
+    }
+
+    private async Task SendSaveMemoryAsync(string key, string value, string scope)
+    {
+        try
+        {
+            await _engine.SendAsync(new SaveMemoryCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Key = key,
+                Value = value,
+                Scope = scope,
+                Workspace = _workspaceOwner.ActiveWorkspace,
+            });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 保存记忆失败：{ex.Message}"); }
+    }
+
+    private async Task SendDeleteMemoryAsync(string artifactId)
+    {
+        try
+        {
+            await _engine.SendAsync(new DeleteMemoryCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                ArtifactId = artifactId,
+                Workspace = _workspaceOwner.ActiveWorkspace,
+            });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 删除记忆失败：{ex.Message}"); }
+    }
+
+    private async Task SendSaveMcpServerAsync(McpServerConfig server)
+    {
+        try
+        {
+            await _engine.SendAsync(new SaveMcpServerCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Server = server,
+            });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 保存 MCP 配置失败：{ex.Message}"); }
+    }
+
+    private async Task SendDeleteMcpServerAsync(string id)
+    {
+        try
+        {
+            await _engine.SendAsync(new DeleteMcpServerCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Id = id,
+            });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 删除 MCP 配置失败：{ex.Message}"); }
+    }
+
+    private async Task RequestScheduledTasksAsync()
+    {
+        try
+        {
+            await _engine.SendAsync(new ListScheduledTasksCommand { RequestId = Guid.NewGuid().ToString("N") });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 拉取定时任务失败：{ex.Message}"); }
+    }
+
+    private async Task SendSaveScheduledTaskAsync(ScheduledTaskInfo task)
+    {
+        try
+        {
+            await _engine.SendAsync(new SaveScheduledTaskCommand { RequestId = Guid.NewGuid().ToString("N"), Task = task });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 保存定时任务失败：{ex.Message}"); }
+    }
+
+    private async Task SendDeleteScheduledTaskAsync(string id)
+    {
+        try
+        {
+            await _engine.SendAsync(new DeleteScheduledTaskCommand { RequestId = Guid.NewGuid().ToString("N"), Id = id });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 删除定时任务失败：{ex.Message}"); }
+    }
+
+    private async Task SendRunScheduledTaskAsync(string id)
+    {
+        try
+        {
+            await _engine.SendAsync(new RunScheduledTaskCommand { RequestId = Guid.NewGuid().ToString("N"), Id = id });
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[ui] 手动运行定时任务失败：{ex.Message}"); }
+    }
+
+    private void RefreshComposerModels()
+    {
+        if (_lastProviderConfig is null) return;
+
+        var (models, providers) = ModelProjection.BuildConfiguredComposerModels(
+            _lastProviderConfig,
+            _lastCatalog?.Models);
+
+        _conversation.Composer.SetModels(models, providers);
+        var currentModel = !string.IsNullOrWhiteSpace(_lastProviderConfig.Model)
+            ? _lastProviderConfig.Model
+            : _lastCatalog?.Current;
+        _conversation.Composer.SelectModel(currentModel);
+        _conversation.Composer.SetNeedsModelConfiguration(models.Count == 0);
+    }
+
+    private async Task RequestProviderConfigAsync()
+    {
+        try
+        {
+            await _engine.SendAsync(new GetProviderConfigCommand { RequestId = Guid.NewGuid().ToString("N") });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 读取提供商配置失败：{ex.Message}");
+        }
+    }
+
+    private async Task SendProviderConfigUpdateAsync(UpdateProviderConfigCommand cmd)
+    {
+        try
+        {
+            await _engine.SendAsync(cmd);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 更新提供商配置失败：{ex.Message}");
+            if (_lastProviderConfig is { } cfg)
+                _settingsView?.SetProviderConfig(cfg, saved: false, error: ex.Message);
+        }
+    }
+
+    private Task SendModelSwitchAsync(string modelId, string? providerId = null)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return Task.CompletedTask;
+        return SendProviderConfigUpdateAsync(new UpdateProviderConfigCommand
+        {
+            RequestId = Guid.NewGuid().ToString("N"),
+            ProviderId = string.IsNullOrWhiteSpace(providerId) ? null : providerId.Trim(),
+            Model = modelId.Trim(),
+        });
+    }
+
+    private Task SendSubagentConfigUpdateAsync(int maxDepth, int maxConcurrency) =>
+        SendProviderConfigUpdateAsync(new UpdateProviderConfigCommand
+        {
+            RequestId = Guid.NewGuid().ToString("N"),
+            SubagentMaxDepth = maxDepth,
+            SubagentMaxConcurrency = maxConcurrency,
+        });
+
+    private async Task ReconnectEngineAsync()
+    {
+        try
+        {
+            var ok = await _engine.ConnectAsync();
+            if (!ok) return;
+            await _engine.SendAsync(new ListSessionsCommand { RequestId = Guid.NewGuid().ToString("N") });
+            await _engine.SendAsync(new ListModelsCommand { RequestId = Guid.NewGuid().ToString("N") });
+            await _engine.SendAsync(new GetProviderConfigCommand { RequestId = Guid.NewGuid().ToString("N") });
+            await _engine.SendAsync(new ListPermissionPresetsCommand { RequestId = Guid.NewGuid().ToString("N") });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 重连引擎失败：{ex.Message}");
+        }
     }
 
     private void OnThemeAppearanceRequested(string mode)
@@ -942,11 +1869,44 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                     e.Handled = true;
                     Shell?.ToggleSidebar();
                     return;
+                case Avalonia.Input.Key.OemPipe:
+                case Avalonia.Input.Key.OemBackslash:
+                    e.Handled = true;
+                    Shell?.ToggleRightbar();
+                    return;
+                case Avalonia.Input.Key.P:
+                    e.Handled = true;
+                    Shell?.SetRightbarVisible(true);
+                    _rightDock.SelectTab(RightDock.Keys.Files);
+                    _ = RequestDirectoryAsync(_rightDock.CurrentDirectory);
+                    return;
+                case Avalonia.Input.Key.T:
+                    e.Handled = true;
+                    Shell?.SetRightbarVisible(true);
+                    _rightDock.SelectTab(RightDock.Keys.Browser);
+                    return;
             }
+        }
+
+        // ^ `（Control + 反引号）对齐 dsh「新建终端」快捷键
+        if (e.KeyModifiers == Avalonia.Input.KeyModifiers.Control
+            && e.Key == Avalonia.Input.Key.OemTilde)
+        {
+            e.Handled = true;
+            Shell?.SetRightbarVisible(true);
+            _rightDock.SelectTab(RightDock.Keys.Terminal);
+            return;
         }
 
         if (e.Key == Avalonia.Input.Key.Escape && e.KeyModifiers == Avalonia.Input.KeyModifiers.None)
         {
+            if (_settingsModal is { IsOpen: true })
+            {
+                _settingsModal.Close();
+                e.Handled = true;
+                return;
+            }
+
             if (_rightDock.Preview is not null && _rightDock.ActiveTab == RightDock.Keys.Files
                 && _rightDock.Preview.CurrentPath is not null)
             {
@@ -955,7 +1915,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 return;
             }
 
-            if (_vm.ActivePanel is "settings" or "plugins")
+            if (_vm.ActivePanel is "settings" or "plugins" or "tasks")
             {
                 _vm.ActivePanel = ReservedSlots.Conversation;
                 e.Handled = true;
@@ -1348,8 +2308,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         BuiltInModuleKind.Sidebar => SidebarView.Build(
             _currentSessions, _connectionDetail, _selectedSessionId, OnSidebarSelect, _workspaceOwner, _contextMenus),
 
-        BuiltInModuleKind.StatusCapsule => _capsule,
-
         BuiltInModuleKind.RightDock => _rightDock,
 
         BuiltInModuleKind.Placeholder => Placeholder(
@@ -1430,8 +2388,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             Console.Error.WriteLine($"[ui] 引擎状态 {state}{(detail is null ? "" : "：" + detail)}");
             _connectionDetail = detail;
             _connectionState = state;
-            _capsule.SetConnection(state, detail);
-            Shell.StatusBar.SetConnection(state, detail);
 
             // 设置页开着时同步刷新；没开就跳过（下次打开时会补喂一次）。
             _settingsView?.SetDiagnostics(
@@ -1463,14 +2419,23 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             RequestId = Guid.NewGuid().ToString("N"),
         });
 
+        // 当前模型提供商与子智能体配置快照（设置弹窗「模型 / 插件」用）。
+        await _engine.SendAsync(new GetProviderConfigCommand
+        {
+            RequestId = Guid.NewGuid().ToString("N"),
+        });
+
         // 权限预设：和模型目录一样，连接后拉一次。
         await _engine.SendAsync(new ListPermissionPresetsCommand
         {
             RequestId = Guid.NewGuid().ToString("N"),
         });
 
-        // Skill 清单：连接后拉取一次，装进 composer 的 `/` 菜单（P8d D7）。
+        // Skill 清单、记忆、MCP、Agent 预设与定时任务：连接后拉取一次。
         await RequestSkillsAsync();
+        await RequestMemoriesAndMcpAsync();
+        await RequestAgentPresetsAsync();
+        await RequestScheduledTasksAsync();
     }
 
     /// <summary>
@@ -1530,7 +2495,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
             case EngineStatusEvent status:
                 Console.Error.WriteLine($"[ui] 引擎：{status.State} · {status.Detail}");
-                Shell.StatusBar.SetEngineState(status.State, status.ModelName, status.Detail);
                 break;
 
             case PermissionPresetListedEvent presets:
@@ -1539,6 +2503,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                     $"可选 {presets.State.Options.Count} 档" +
                     (presets.Error is { Length: > 0 } ? $"（错误：{presets.Error}）" : ""));
                 _lastPermissionState = presets.State;
+                _conversation.Composer.SetPermissionPresets(presets.State);
                 // 只有设置页建过才喂——它是惰性的
                 _settingsView?.SetPermissionPresets(presets.State);
                 break;
@@ -1547,20 +2512,50 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 Console.Error.WriteLine(
                     $"[ui] 模型目录：{listed.Models.Count} 个 / {listed.Providers.Count} 家，" +
                     $"当前={listed.CurrentModelId ?? "(未配置)"}");
-                _conversation.Composer.SetModels(
-                    ModelProjection.ToAiModels(listed.Models),
-                    ModelProjection.ToProviders(listed.Providers));
-                _conversation.Composer.SelectModel(listed.CurrentModelId);
 
                 // 缓存一份：设置页是惰性构建的，可能在这个事件之后才打开。
                 _lastCatalog = (listed.Models, listed.Providers, listed.CurrentModelId);
 
-                // 设置页复用同一份目录——不为了设置页再发一次 models/list。
+                // 对话输入框只展示用户已配置/环境变量就绪提供商的模型（对齐 dsh），不把未配置的 660+ 模型全部塞进去。
+                RefreshComposerModels();
+
+                // 设置页保留完整能力表供用户参考与搜索。
                 _settingsView?.SetModelCatalog(
                     listed.Models, listed.Providers, listed.CurrentModelId);
 
                 _trajectory.SetModelName(listed.CurrentModelId);
                 RefreshTrajectory();
+                break;
+
+            case ProviderConfigEvent providerEvt:
+                _lastProviderConfig = providerEvt.Config;
+                _settingsView?.SetProviderConfig(providerEvt.Config, providerEvt.Saved, providerEvt.Error);
+                RefreshComposerModels();
+                if (!string.IsNullOrWhiteSpace(providerEvt.Error) && _settingsModal?.IsOpen != true)
+                {
+                    _conversation.Add(new NoticeItem
+                    {
+                        At = DateTimeOffset.Now,
+                        Id = $"notice-{Guid.NewGuid():N}"[..16],
+                        Level = NoticeLevel.Warning,
+                        Text = providerEvt.Error,
+                    });
+                }
+                break;
+
+            case ProviderModelsFetchedEvent fetchedModelsEvt:
+                _settingsView?.ApplyFetchedProviderModels(fetchedModelsEvt);
+                break;
+
+            case CommandFailedEvent failed:
+                Console.Error.WriteLine($"[ui] 命令失败（{failed.Method ?? "unknown"} / {failed.Reason}）：{failed.Message}");
+                _conversation.Add(new NoticeItem
+                {
+                    At = DateTimeOffset.Now,
+                    Id = $"notice-{Guid.NewGuid():N}"[..16],
+                    Level = NoticeLevel.Error,
+                    Text = failed.Message,
+                });
                 break;
 
             case SubagentsListedEvent subs:
@@ -1587,6 +2582,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _conversation.Deliverables.Apply(changed.HasChanges ? changed.Files : null);
                 break;
 
+            case UsageReportedEvent usage:
+                _sessionUsage[usage.SessionId] = usage;
+                if (string.Equals(usage.SessionId, _selectedSessionId, StringComparison.Ordinal))
+                    _rightDock.ApplyUsage(usage);
+                break;
+
             case DirectoryListedEvent listed when listed.RequestId is not null && listed.RequestId == _fileNavigationRequest:
                 Console.Error.WriteLine(
                     $"[ui] 目录 '{listed.Path}'：{listed.Entries.Count} 项" +
@@ -1610,11 +2611,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 break;
 
             case TurnStartedEvent started when started.SessionId == _selectedSessionId:
-                _capsule.OnTurnStarted();
                 // 生成中：发送键变停止键（Arc 的 AiComposer 自带这个切换）
                 _conversation.Composer.SetGenerating(true);
-                // 消息流末尾的"深度求索中"状态行：只有它能回答
-                // "在跑吗、跑多久了"，而用户上滚时顶部胶囊已经看不见了
+                // 消息流末尾的"深度求索中"状态行：回答"在跑吗、跑多久了"
                 _conversation.OnTurnStarted();
 
                 _trajectory.OnTurnStarted(started.TurnId, DateTimeOffset.Now);
@@ -1634,10 +2633,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 {
                     _rightDock.ApplyPlan(plan);
                 }
-                else if (added.Item is IpcToolCallItem tool)
-                {
-                    _capsule.OnToolRunning(tool.ToolName);
-                }
 
                 break;
 
@@ -1645,13 +2640,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _conversation.Update(updated.Item);
                 _trajectory.OnItemUpdated(updated.Item);
                 RefreshTrajectory();
-
-                // 工具终态 → 回切到"思考中"。不回切的话胶囊会永远停在
-                // "执行 xxx"，看起来像卡住（P5 判据：Working/NeedsInput/Done 随事件变化）
-                if (updated.Item is IpcToolCallItem { Status: not IpcToolCallStatus.Running
-                                                        and not IpcToolCallStatus.Requested
-                                                        and not IpcToolCallStatus.AwaitingApproval })
-                    _capsule.OnToolCompleted();
                 break;
 
             case SessionOpenedEvent opened:
@@ -1659,7 +2647,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 {
                     if (requestId == _selectedCreateRequest)
                         SelectSession(opened.Snapshot.Id);
-                    _ = SendFirstTurnAsync(opened.Snapshot.Id, first.Text, first.Skill);
+                    _ = SendFirstTurnAsync(opened.Snapshot.Id, first.Text, first.Skill, first.Attachments);
+                }
+                else if (opened.RequestId is { } branchReq && branchReq == _selectedCreateRequest)
+                {
+                    _selectedCreateRequest = null;
+                    SelectSession(opened.Snapshot.Id);
                 }
                 if (opened.Snapshot.Id != _selectedSessionId) break;
                 _conversation.Composer.SetGenerating(opened.Snapshot.IsRunning);
@@ -1685,13 +2678,48 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             case ApprovalRequestedEvent approval:
                 if (_selectedSessionId is null || string.Equals(approval.Request.SessionId, _selectedSessionId, StringComparison.Ordinal))
                 {
-                    _capsule.OnApprovalRequested(approval.Request.ToolName);
                     ShowApproval(approval.Request);
+                }
+                if (!IsActive)
+                {
+                    DesktopNotifier.Notify(
+                        "Dougong 需要审批",
+                        $"工具「{approval.Request.ToolName}」正在等待你的确认：{approval.Request.Summary}",
+                        Shell?.Settings.NotificationsEnabled ?? true);
                 }
                 break;
 
             case UserQuestionRequestedEvent question:
                 ShowUserQuestion(question.Request);
+                if (!IsActive)
+                {
+                    var qTitle = question.Request.Questions.FirstOrDefault()?.Header ?? "澄清提问";
+                    DesktopNotifier.Notify(
+                        "Dougong 需要你的回复",
+                        $"模型提出了问题：{qTitle}",
+                        Shell?.Settings.NotificationsEnabled ?? true);
+                }
+                break;
+
+            case MemoriesListedEvent memEvt:
+                _lastMemories = memEvt.Items;
+                _settingsView?.SetMemories(memEvt.Items);
+                break;
+
+            case McpServersListedEvent mcpEvt:
+                _lastMcpServers = mcpEvt.Servers;
+                _settingsView?.SetMcpServers(mcpEvt.Servers);
+                break;
+
+            case ScheduledTasksListedEvent tasksEvt:
+                _lastScheduledTasks = tasksEvt.Tasks;
+                _tasksView?.SetTasks(tasksEvt.Tasks, tasksEvt.Error);
+                break;
+
+            case AgentPresetsListedEvent agentPresetsEvt:
+                _lastAgentPresets = agentPresetsEvt.Presets;
+                _conversation.SetAgentPresets(agentPresetsEvt.Presets);
+                _settingsView?.SetAgentPresets(agentPresetsEvt.Presets);
                 break;
 
             case GoalUpdatedEvent goalEvt:
@@ -1722,7 +2750,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 break;
 
             case TurnCompletedEvent done when done.SessionId == _selectedSessionId:
-                _capsule.OnTurnCompleted(done.Status, done.Diagnostic);
                 _conversation.Composer.SetGenerating(false);
                 _conversation.OnTurnEnded();
 
@@ -1741,6 +2768,21 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
                 _trajectory.OnTurnCompleted(done.TurnId, done.Status, DateTimeOffset.Now);
                 RefreshTrajectory();
+
+                if (!IsActive)
+                {
+                    var statusText = done.Status switch
+                    {
+                        TurnStatus.Completed => "当前回合已完成。",
+                        TurnStatus.Failed => $"回合执行失败：{done.Diagnostic ?? "请查看详情"}",
+                        TurnStatus.Cancelled => "回合已取消。",
+                        _ => "回合已结束。",
+                    };
+                    DesktopNotifier.Notify(
+                        "Dougong Desktop",
+                        statusText,
+                        Shell?.Settings.NotificationsEnabled ?? true);
+                }
                 break;
         }
     }
@@ -1794,7 +2836,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 break;
 
             case CommandPaletteModule.OpenSettings:
-                _vm.ActivePanel = "settings";
+                OpenSettingsModal();
                 break;
 
             case CommandPaletteModule.OpenPlugins:
@@ -1823,8 +2865,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// 用本地条目保证"按下即有反馈"，服务端的同名条目到达时按 Id 覆盖。
     /// </para>
     /// </remarks>
-    private async Task SubmitAsync(string text, string? userSkill = null)
+    private async Task SubmitAsync(
+        string text,
+        string? userSkill = null,
+        IReadOnlyList<string>? attachments = null)
     {
+        var payloadAttachments = attachments is { Count: > 0 } ? attachments : null;
         string? createId = null;
         try
         {
@@ -1835,7 +2881,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 // 所以先把待发的正文挂起，等 SessionOpenedEvent 到达再补发回合。
                 // 直接 return 会把用户刚输入的内容丢掉。
                 createId = Guid.NewGuid().ToString("N");
-                _pendingFirstMessages[createId] = (text, userSkill);
+                _pendingFirstMessages[createId] = (text, userSkill, payloadAttachments);
                 _selectedCreateRequest = createId;
 
                 await _engine.SendAsync(new CreateSessionCommand
@@ -1854,6 +2900,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 SessionId = _selectedSessionId,
                 Input = text,
                 UserSkill = userSkill,
+                Attachments = payloadAttachments,
             });
         }
         catch (Exception ex)
@@ -1909,7 +2956,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         {
             _conversation.ResolveApproval(request.RequestId);
             _conversation.Composer.SetApprovalPending(false);
-            _capsule.OnApprovalResolved();
             _ = RespondApprovalAsync(request.RequestId, decision, reason);
 
             // 展示排队中的下一条（如果有）
@@ -2070,6 +3116,36 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         {
             new()
             {
+                Id = "new",
+                Name = "new",
+                Description = "开启一个新会话",
+            },
+            new()
+            {
+                Id = "model",
+                Name = "model",
+                Description = "切换模型（可附带模型名，如 /model deepseek-reasoner；不带参数打开模型设置）",
+            },
+            new()
+            {
+                Id = "permission",
+                Name = "permission",
+                Description = "切换权限预设（如 /permission ask 或 /permission auto；不带参数打开权限设置）",
+            },
+            new()
+            {
+                Id = "goal",
+                Name = "goal",
+                Description = "创建或编辑当前会话目标（如 /goal 完成代码重构；不带参数弹出编辑框）",
+            },
+            new()
+            {
+                Id = "compact",
+                Name = "compact",
+                Description = "查看当前上下文占用与自动压缩状态",
+            },
+            new()
+            {
                 Id = "clear",
                 Name = "clear",
                 Description = "清空当前消息流（不删除会话）",
@@ -2148,6 +3224,62 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
         switch (commandId)
         {
+            case "new":
+                SelectSession(null);
+                _conversation.Clear();
+                _conversation.SetHeaderTitle(null);
+                _conversation.Composer.SetGoal(null);
+                _trajectory.Clear();
+                RefreshTrajectory();
+                _conversation.Composer.FocusInput();
+                break;
+
+            case "model":
+                if (!string.IsNullOrWhiteSpace(extraText))
+                    _ = SendModelSwitchAsync(extraText.Trim());
+                else
+                    OpenSettingsModal(sectionIndex: 1);
+                break;
+
+            case "permission":
+                if (!string.IsNullOrWhiteSpace(extraText))
+                    _ = SendPermissionSwitchAsync(extraText.Trim());
+                else
+                    OpenSettingsModal(sectionIndex: 2);
+                break;
+
+            case "goal":
+                if (!string.IsNullOrWhiteSpace(extraText))
+                {
+                    var action = _conversation.Composer.GoalStrip.CurrentGoal is not null
+                        ? GoalCommandAction.Edit
+                        : GoalCommandAction.Create;
+                    _ = SendGoalActionAsync(action, extraText.Trim());
+                }
+                else
+                {
+                    OpenGoalPromptModal(_conversation.Composer.GoalStrip.CurrentGoal);
+                }
+                break;
+
+            case "compact":
+                Shell?.SetRightbarVisible(true);
+                _rightDock.SelectTab(RightDock.Keys.Context);
+                var currentUsage = _selectedSessionId is not null
+                    ? _sessionUsage.GetValueOrDefault(_selectedSessionId)
+                    : null;
+                var ctxSummary = currentUsage is { ContextWindowTokens: > 0 } u
+                    ? $"当前估算上下文占用 {u.EstimatedContextTokens ?? u.VerifiedInputTokens ?? 0:N0} / {u.ContextWindowTokens:N0} tokens（{(u.WindowRatio ?? 0) * 100:0.#}%）。当接近窗口阈值时，引擎自动执行滑动窗口摘要压缩。"
+                    : "已切换到右栏「上下文」面板。引擎已启用滑动窗口自动压缩，接近窗口阈值时将自动摘要更早历史。";
+                _conversation.Add(new NoticeItem
+                {
+                    At = DateTimeOffset.Now,
+                    Id = $"notice-{Guid.NewGuid():N}"[..16],
+                    Level = NoticeLevel.Info,
+                    Text = ctxSummary,
+                });
+                break;
+
             case "clear":
                 _conversation.Clear();
                 _trajectory.Clear();
@@ -2166,7 +3298,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 break;
 
             case "settings":
-                _vm.ActivePanel = "settings";
+                OpenSettingsModal();
                 break;
 
             default:
@@ -2235,7 +3367,11 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     }
 
     /// <summary>补发新会话的首条消息。</summary>
-    private async Task SendFirstTurnAsync(string sessionId, string text, string? userSkill)
+    private async Task SendFirstTurnAsync(
+        string sessionId,
+        string text,
+        string? userSkill,
+        IReadOnlyList<string>? attachments = null)
     {
         try
         {
@@ -2245,6 +3381,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 SessionId = sessionId,
                 Input = text,
                 UserSkill = userSkill,
+                Attachments = attachments is { Count: > 0 } ? attachments : null,
             });
         }
         catch (Exception ex)
@@ -2309,13 +3446,17 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 break;
 
             case SidebarView.SettingsKey:
-                _vm.ActivePanel = "settings";
+                OpenSettingsModal();
                 break;
 
             case SidebarView.TasksKey:
-                _vm.ActivePanel = ReservedSlots.Conversation;
-                _conversation.BackgroundTasks.SetTrayExpanded(true);
-                _ = RequestJobsListAsync();
+                _vm.ActivePanel = "tasks";
+                _ = RequestScheduledTasksAsync();
+                break;
+
+            case SidebarView.MoreKey:
+                if (_commandPalette is not null)
+                    _commandPalette.IsOpen = true;
                 break;
 
             case SidebarView.NewSessionKey:
@@ -2349,6 +3490,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _fileNavigationRequest = null;
             _rightDock.ApplyPlan(null);
             _rightDock.ApplyWorkspaceChanges(sessionId is not null ? _sessionChanges.GetValueOrDefault(sessionId) : null);
+            _rightDock.ApplyUsage(sessionId is not null ? _sessionUsage.GetValueOrDefault(sessionId) : null);
             _trajectory.Clear();
             RefreshTrajectory();
             _approvalQueue.Clear();
@@ -2614,7 +3756,6 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         if (shell is AppShell appShell)
         {
             Report("Bottom(list)", appShell.BottomBar);
-            Report("EngineStatusBar", appShell.StatusBar);
             // **List 的 Bounds 是内容高度，不是视口**。实测踩过：
             // 看到 List=658 就以为布局溢出（因为 658+174+161+40 > 820），
             // 实际视口只有 356，658 是"可滚动的内容总高"。

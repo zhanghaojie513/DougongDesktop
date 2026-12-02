@@ -96,12 +96,37 @@ public sealed class ConversationView : UserControl
 
     private readonly ScrollArea _scroll;
     private readonly Control _emptyHint;
+    private Grid _rootGrid = null!;
+    private Control? _composerContextBar;
+    private TextBlock? _agentPresetLabel;
+    private TKCode.Arc.Button? _agentPresetTrigger;
+    private IReadOnlyList<AgentPresetInfo> _agentPresets = [];
     private readonly Border _heroWorkspaceHost = new()
     {
-        HorizontalAlignment = HorizontalAlignment.Center,
-        Margin = new Thickness(0, 14, 0, 0),
+        HorizontalAlignment = HorizontalAlignment.Left,
+        VerticalAlignment = VerticalAlignment.Center,
         IsVisible = false,
     };
+
+    /// <summary>输入框上方的 Agent 模式切换按钮（对齐 DSH <c>AgentPresetSeat</c>，供无头检查使用）。</summary>
+    public TKCode.Arc.Button? AgentPresetTrigger => _agentPresetTrigger;
+
+    /// <summary>用户在输入框上方「标准模式 ⌄」菜单中切换 Agent 预设时触发。</summary>
+    public event Action<string>? AgentPresetSelected;
+
+    /// <summary>同步引擎返回的 Agent 预设列表到输入框上方模式选择器（对齐 DSH <c>AgentPresetSeat</c>）。</summary>
+    public void SetAgentPresets(IReadOnlyList<AgentPresetInfo> presets)
+    {
+        _agentPresets = presets ?? [];
+        if (_agentPresetLabel is null) return;
+        var active = _agentPresets.FirstOrDefault(p => p.IsActive);
+        _agentPresetLabel.Text = FormatAgentPresetName(active);
+    }
+
+    private static string FormatAgentPresetName(AgentPresetInfo? preset) =>
+        preset is null || (preset.Id == "builtin-general" && (string.IsNullOrWhiteSpace(preset.Name) || preset.Name == "通用助手"))
+            ? "标准模式"
+            : preset.Name;
 
     /// <summary>空状态 Hero 内的工作区选择器（P8d D1，与侧栏共用同一 owner）。</summary>
     public WorkspacePickerControl? HeroWorkspacePicker => _heroWorkspaceHost.Child as WorkspacePickerControl;
@@ -264,6 +289,13 @@ public sealed class ConversationView : UserControl
 
         _emptyHint = BuildEmptyHero();
 
+        var scrollContent = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MaxWidth = ConversationMetrics.ContentWidthMin + ConversationMetrics.Gutter * 2,
+            Children = { _loadEarlierBar, _list, _runStatus },
+        };
+
         _scroll = new ScrollArea
         {
             // 顶部「加载更早」+ 列表 + 状态行放进同一个滚动内容。
@@ -274,7 +306,7 @@ public sealed class ConversationView : UserControl
             //
             // 用 Arc 的 ScrollArea（P8a A13）：常驻细悬浮滚动条贴合 dsh 的 5px 细条；
             // FadeLength 设 0，因为底部已有 36px 专属渐变遮罩，避免双重渐隐。
-            Content = new StackPanel { Children = { _loadEarlierBar, _list, _runStatus } },
+            Content = scrollContent,
             Orientation = ScrollAreaOrientation.Vertical,
             OverlayScrollbarMode = ScrollAreaScrollbarMode.Always,
             FadeLength = 0,
@@ -408,23 +440,16 @@ public sealed class ConversationView : UserControl
         _turnRail = BuildTurnRail();
         grid.Children.Add(_turnRail);
 
-        // 布局完成后才知道真实宽度——轨道是否显示要等这一刻才裁决。
-        // 构造期的 Bounds 恒为 0，只靠 Refresh 的话轨道永远不显示。
-        SizeChanged += (_, e) =>
-        {
-            if (e.NewSize.Width <= 0) return;
-            RefreshTurnRail();
-        };
-
         // 输入区固定在下方，消息流占剩余空间。
         // 用 Grid 两行而不是把 Composer 叠在 ScrollViewer 上——叠上去会遮住
         // 最后几条消息，而"审批卡片被输入框挡住"正是 P6 判据明确要避免的。
         BuildHeader();
 
-        // 顶部信息栏：dsh 的 .header 是 76px 高、padding 10/28/0/20、
-        // 底部 0.5px 分隔线、两列（标题区 + 右侧工具栏）。
-        // 没有它时主区从窗口顶端直接开始，与 dsh 差一条明显的横线。
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto") };
+        // 5 行网格：顶栏 | 消息流(或空白态上方弹性留白) | 附着卡片 | 输入区(含上方工作区/模式条) | 空白态下方弹性留白
+        // 空白新会话时 Row 4 = 1.15*，让 Hero + 工作区/模式条 + Composer 整体垂直居中（1:1 对齐 dsh）；
+        // 有消息后 Row 4 归 0，Composer 贴底、消息流占满中区。
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,1.15*") };
+        _rootGrid = root;
 
         Grid.SetRow(Header, 0);
         root.Children.Add(Header);
@@ -439,6 +464,8 @@ public sealed class ConversationView : UserControl
         var attachedDock = new ScrollArea
         {
             MaxHeight = 340,
+            MaxWidth = ConversationMetrics.ContentWidthMin + ConversationMetrics.Gutter * 2,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Orientation = ScrollAreaOrientation.Vertical,
             OverlayScrollbarMode = ScrollAreaScrollbarMode.Auto,
             FadeLength = 0,
@@ -450,8 +477,50 @@ public sealed class ConversationView : UserControl
         Grid.SetRow(attachedDock, 2);
         root.Children.Add(attachedDock);
 
-        Grid.SetRow(Composer, 3);
-        root.Children.Add(Composer);
+        // 输入区上方工作区与 Agent 模式条（对齐 DSH ConversationRoot.module.css:696-706：同高 28px 透明 Ghost chip，gap 2-4px）
+        var agentModePicker = BuildAgentPresetPicker();
+        var composerContextBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 4, 8),
+            Children = { _heroWorkspaceHost, agentModePicker },
+        };
+        _composerContextBar = composerContextBar;
+
+        // 对齐 dsh 桌面端中区内容列宽：clamp(680, 中栏宽 × 0.64, 920)，宽屏居中留白、窄屏左右留 16px、底部留 16px
+        Composer.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Composer.SetHeroMode(true);
+        var composerColumn = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MaxWidth = ConversationMetrics.ContentWidthMin,
+            Margin = new Thickness(16, 0, 16, 16),
+            Children = { composerContextBar, Composer },
+        };
+        Grid.SetRow(composerColumn, 3);
+        root.Children.Add(composerColumn);
+
+        void SyncContentColumnWidth(double centerWidth)
+        {
+            if (centerWidth <= 0) return;
+            var contentWidth = ConversationMetrics.ContentWidth(centerWidth);
+            composerColumn.MaxWidth = contentWidth;
+            Composer.MaxWidth = contentWidth;
+            var outerWidth = contentWidth + ConversationMetrics.Gutter * 2;
+            scrollContent.MaxWidth = outerWidth;
+            attachedDock.MaxWidth = outerWidth;
+        }
+
+        // 布局完成后同步内容列宽与右侧轮次导航轨道（宽栏居中 clamp(680, 64%, 920)，窄栏自动收缩）
+        SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width <= 0) return;
+            SyncContentColumnWidth(e.NewSize.Width);
+            RefreshTurnRail();
+        };
 
         // 输入区上方的渐变遮罩（dsh `ConversationRoot.module.css:507-530`）。
         var mask = new Border
@@ -482,6 +551,8 @@ public sealed class ConversationView : UserControl
 
         // 发送 / 停止转发给宿主：本类不认识引擎，只负责把意图交出去
         Composer.Submitted += text => MessageSubmitted?.Invoke(text);
+        Composer.SubmittedWithAttachments += (text, attachments) =>
+            MessageSubmittedWithAttachments?.Invoke(text, attachments);
         Composer.StopRequested += () => StopRequested?.Invoke();
     }
 
@@ -489,8 +560,26 @@ public sealed class ConversationView : UserControl
     /// <summary>用户在输入区提交了一条消息。</summary>
     public event Action<string>? MessageSubmitted;
 
+    /// <summary>用户在输入区提交了一条消息并附带附件 / @ 引用路径。</summary>
+    public event Action<string, IReadOnlyList<string>>? MessageSubmittedWithAttachments;
+
     /// <summary>用户请求停止当前回合。</summary>
     public event Action? StopRequested;
+
+    /// <summary>用户点击顶栏右上角「工作区文件」图标。</summary>
+    public event Action? OpenFilesRequested;
+
+    /// <summary>用户点击顶栏右上角「刷新会话」图标。</summary>
+    public event Action? RefreshSessionRequested;
+
+    /// <summary>用户从顶栏「更多」菜单点击「打开设置」。</summary>
+    public event Action? OpenSettingsRequested;
+
+    /// <summary>用户从顶栏「更多」菜单点击「命令面板」。</summary>
+    public event Action? OpenCommandPaletteRequested;
+
+    /// <summary>用户从顶栏「更多」菜单切换工作详情模式（compact/standard/detailed/verbose）。</summary>
+    public event Action<string>? PresentationModeRequested;
 
     /// <summary>
     /// 灌入自检数据，验证每种条目的渲染。
@@ -763,6 +852,8 @@ public sealed class ConversationView : UserControl
         _list.ItemsSource = null;
         _list.ItemsSource = _roots;
         _emptyHint.IsVisible = true;
+        _hasSessionTitle = false;
+        SyncHeaderChrome();
         _stickToBottom = true;
         _scrollToBottom.IsVisible = false;
         UpdateLoadEarlierBar();
@@ -1291,9 +1382,11 @@ public sealed class ConversationView : UserControl
     public void SetHeaderTitle(string? title)
     {
         if (_headerTitle is null) return;
-        var label = string.IsNullOrWhiteSpace(title) ? "会话" : title.Trim();
+        _hasSessionTitle = !string.IsNullOrWhiteSpace(title);
+        var label = _hasSessionTitle ? title!.Trim() : "会话";
         _headerTitle.Text = label;
         ToolTip.SetTip(_headerTitle, label);
+        SyncHeaderChrome();
     }
 
     /// <summary>当前策略（诊断用）。</summary>
@@ -1744,6 +1837,7 @@ public sealed class ConversationView : UserControl
         _list.ItemsSource = _roots;
 
         _emptyHint.IsVisible = _items.Count == 0 && !_historyWindow.HasEarlier;
+        SyncHeaderChrome();
         UpdateLoadEarlierBar();
 
         // 轨道刻度跟随轮次变化（M13 + M14 未加载刻度）
@@ -1771,19 +1865,84 @@ public sealed class ConversationView : UserControl
     /// 宁可显示一个明确的占位，也不要显示空——空白让人以为加载失败。
     /// </para>
     /// </remarks>
+    private Control? _headerTools;
+    private bool _hasSessionTitle;
+    private double _leadingChromeInset;
+    private bool _rightbarOpen;
+
+    private void UpdateHeaderPadding()
+    {
+        var left = _leadingChromeInset > 0 ? _leadingChromeInset : 20;
+        // 右栏收起时，窗口右上角固定锚定着 AppShell 的 PanelRight 折叠按钮（宽 28 + 右边距 12 = 40px），
+        // 中栏顶栏预留 52px 右边距避让，确保图标零碰撞。
+        var right = _rightbarOpen ? 16 : 52;
+        Header.Padding = new Thickness(left, 0, right, 0);
+    }
+
+    /// <summary>
+    /// 侧栏隐藏（0px）时，在 macOS 顶栏左侧为系统交通灯与 <c>shell.leading</c> 前导按钮让出安全区。
+    /// </summary>
+    public void SetLeadingChromeInset(double leftInset)
+    {
+        _leadingChromeInset = leftInset;
+        UpdateHeaderPadding();
+    }
+
+    /// <summary>同步右栏展开态以调整中栏顶栏右侧留白（右栏开关本身固定锚定在 AppShell 窗口右上角）。</summary>
+    public void SetRightbarOpen(bool open)
+    {
+        _rightbarOpen = open;
+        UpdateHeaderPadding();
+    }
+
+    private void SyncHeaderChrome()
+    {
+        var isEmpty = _emptyHint.IsVisible;
+        var showSessionMeta = !isEmpty || _hasSessionTitle;
+        if (_headerTitle is not null) _headerTitle.IsVisible = showSessionMeta;
+        if (_headerMode is not null) _headerMode.IsVisible = showSessionMeta;
+        if (_headerTools is not null) _headerTools.IsVisible = showSessionMeta;
+        Header.BorderThickness = showSessionMeta ? new Thickness(0, 0, 0, 0.5) : default;
+
+        if (_rootGrid is { RowDefinitions.Count: > 4 })
+        {
+            _rootGrid.RowDefinitions[4].Height = isEmpty
+                ? new GridLength(1.15, GridUnitType.Star)
+                : new GridLength(0);
+        }
+        if (_composerContextBar is not null)
+            _composerContextBar.IsVisible = isEmpty;
+        Composer.SetHeroMode(isEmpty);
+    }
+
     private void BuildHeader()
     {
-        Header.Padding = new Thickness(20, 10, 28, 10);
-        Header.BorderThickness = new Thickness(0, 0, 0, 0.5);
+        Header.Height = Columns.MacTopStripHeight;
+        Header.Background = Brushes.Transparent;
+        UpdateHeaderPadding();
+        Header.BorderThickness = default;
         DshTheme.Bind(Header, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+
+        // macOS 侧栏隐藏后顶部条成为窗口最上方拖拽区：空白处按下即可拖窗口
+        if (OperatingSystem.IsMacOS())
+        {
+            Header.PointerPressed += (_, e) =>
+            {
+                if (e.Source is Control c && c.FindAncestorOfType<Avalonia.Controls.Button>() is not null)
+                    return;
+                if (e.GetCurrentPoint(Header).Properties.IsLeftButtonPressed)
+                    (VisualRoot as Window)?.BeginMoveDrag(e);
+            };
+        }
 
         var row = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
             ColumnSpacing = 12,
+            VerticalAlignment = VerticalAlignment.Center,
         };
 
-        // 标题
+        // 标题（空白新会话隐藏，对齐 dsh 干净首屏）
         _headerTitle = new TextBlock
         {
             Text = "会话",
@@ -1792,6 +1951,7 @@ public sealed class ConversationView : UserControl
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxWidth = 360,
             VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
         };
         Grid.SetColumn(_headerTitle, 0);
         row.Children.Add(_headerTitle);
@@ -1803,30 +1963,39 @@ public sealed class ConversationView : UserControl
             FontSize = 12,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
         };
         DshTheme.Bind(_headerMode, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
         Grid.SetColumn(_headerMode, 1);
         row.Children.Add(_headerMode);
 
-        // 右侧工具条（保留布局结构，待接入功能明确标记不可点与提示，不留"点了没反应"的死按钮）
+        // 会话顶栏右上角工具条（空白新会话隐藏，对齐 dsh 首屏；右栏折叠开关由 AppShell 固定锚定在窗口右上角）
         var tools = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 2,
+            Spacing = 4,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
         };
 
-        foreach (var (kind, tip) in new (TKCode.Arc.Icons.Lucide.LucideIconKind, string)[]
-        {
-            (TKCode.Arc.Icons.Lucide.LucideIconKind.Folder, "工作区文件（请从右栏查看）"),
-            (TKCode.Arc.Icons.Lucide.LucideIconKind.Ellipsis, "更多操作（暂未开放）"),
-            (TKCode.Arc.Icons.Lucide.LucideIconKind.RotateCw, "刷新会话（暂未开放）"),
-            (TKCode.Arc.Icons.Lucide.LucideIconKind.PanelRight, "右栏面板（可拖拽右栏边界调整）"),
-        })
-        {
-            tools.Children.Add(HeaderToolButton(kind, tip));
-        }
+        var filesBtn = HeaderToolButton(
+            TKCode.Arc.Icons.Lucide.LucideIconKind.Folder, "打开工作区文件",
+            () => OpenFilesRequested?.Invoke());
+
+        var refreshBtn = HeaderToolButton(
+            TKCode.Arc.Icons.Lucide.LucideIconKind.RotateCw, "刷新会话与工作区",
+            () => RefreshSessionRequested?.Invoke());
+
+        var moreBtn = HeaderToolButton(
+            TKCode.Arc.Icons.Lucide.LucideIconKind.Ellipsis, "更多操作",
+            null);
+        moreBtn.Click += (_, _) => ShowHeaderMoreMenu(moreBtn);
+
+        tools.Children.Add(filesBtn);
+        tools.Children.Add(refreshBtn);
+        tools.Children.Add(moreBtn);
+        _headerTools = tools;
 
         Grid.SetColumn(tools, 2);
         row.Children.Add(tools);
@@ -1834,11 +2003,50 @@ public sealed class ConversationView : UserControl
         Header.Child = row;
     }
 
-    /// <summary>顶栏的纯图标按钮。</summary>
-    private static Control HeaderToolButton(TKCode.Arc.Icons.Lucide.LucideIconKind kind, string label)
+    private void ShowHeaderMoreMenu(Control anchor)
     {
-        var button = new Avalonia.Controls.Button
+        var menu = new MenuFlyout();
+        var modes = new (string Key, string Label, TranscriptViewMode Mode)[]
         {
+            ("compact", "过程显示：紧凑", TranscriptViewMode.Compact),
+            ("standard", "过程显示：标准", TranscriptViewMode.Standard),
+            ("detailed", "过程显示：详细", TranscriptViewMode.Detailed),
+            ("verbose", "过程显示：完整", TranscriptViewMode.Verbose),
+        };
+        foreach (var (key, label, mode) in modes)
+        {
+            var item = new MenuItem
+            {
+                Header = label,
+                ToggleType = MenuItemToggleType.Radio,
+                IsChecked = _presentation.Mode == mode,
+            };
+            var targetKey = key;
+            item.Click += (_, _) => PresentationModeRequested?.Invoke(targetKey);
+            menu.Items.Add(item);
+        }
+
+        menu.Items.Add(new Separator());
+
+        var cmdItem = new MenuItem { Header = OperatingSystem.IsMacOS() ? "命令面板（⌘K）" : "命令面板（Ctrl+K）" };
+        cmdItem.Click += (_, _) => OpenCommandPaletteRequested?.Invoke();
+        menu.Items.Add(cmdItem);
+
+        var settingsItem = new MenuItem { Header = OperatingSystem.IsMacOS() ? "打开设置（⌘,）" : "打开设置（Ctrl+,）" };
+        settingsItem.Click += (_, _) => OpenSettingsRequested?.Invoke();
+        menu.Items.Add(settingsItem);
+
+        menu.ShowAt(anchor);
+    }
+
+    /// <summary>顶栏的纯图标按钮（Arc Ghost 按钮，28×28，支持焦点环与浅/深色悬停）。</summary>
+    private static TKCode.Arc.Button HeaderToolButton(
+        TKCode.Arc.Icons.Lucide.LucideIconKind kind, string label, Action? onClick)
+    {
+        var button = new TKCode.Arc.Button
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
             Content = new TKCode.Arc.Icons.Lucide.LucideIcon
             {
                 Kind = kind,
@@ -1847,20 +2055,17 @@ public sealed class ConversationView : UserControl
             },
             Width = 28,
             Height = 28,
+            MinWidth = 0,
+            MinHeight = 0,
             Padding = new Thickness(0),
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(Columns.RadiusSm),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            IsEnabled = false,
-            Opacity = 0.45,
         };
         AutomationProperties.SetName(button, label);
         ToolTip.SetTip(button, label);
-
-        button.PointerEntered += (_, _) => button.Background = DshTheme.Brush(DshTheme.InteractiveHover);
-        button.PointerExited += (_, _) => button.Background = Brushes.Transparent;
+        if (onClick is not null)
+            button.Click += (_, _) => onClick();
 
         return button;
     }
@@ -1913,17 +2118,70 @@ public sealed class ConversationView : UserControl
 
     private Control BuildUserMessage(UserMessageItem item)
     {
+        var bodyStack = new StackPanel { Spacing = 6 };
+
+        if (item.Attachments is { Count: > 0 } attachments)
+        {
+            var chips = new WrapPanel
+            {
+                Orientation = Orientation.Horizontal,
+                ItemSpacing = 6,
+                LineSpacing = 4,
+            };
+            foreach (var rawPath in attachments)
+            {
+                var display = Path.GetFileName(rawPath.TrimEnd('/', '\\'));
+                if (string.IsNullOrEmpty(display)) display = rawPath;
+
+                var icon = new TKCode.Arc.Icons.Lucide.LucideIcon
+                {
+                    Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Paperclip,
+                    Size = 11,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                DshTheme.Bind(icon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+                var label = new TextBlock
+                {
+                    Text = display,
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                DshTheme.Bind(label, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+                var chip = new Border
+                {
+                    Padding = new Thickness(8, 3),
+                    CornerRadius = new CornerRadius(6),
+                    BorderThickness = new Thickness(1),
+                    Child = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 4,
+                        Children = { icon, label },
+                    },
+                };
+                ToolTip.SetTip(chip, rawPath);
+                DshTheme.Bind(chip, Border.BackgroundProperty, () => DshTheme.PageBackground);
+                DshTheme.Bind(chip, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+                chips.Children.Add(chip);
+            }
+            bodyStack.Children.Add(chips);
+        }
+
+        bodyStack.Children.Add(new TextBlock
+        {
+            Text = item.Text,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 14,
+        });
+
         var bubble = new Border
         {
             Padding = new Thickness(16, 10),
             CornerRadius = new CornerRadius(Columns.RadiusXl),
             HorizontalAlignment = HorizontalAlignment.Right,
-            Child = new TextBlock
-            {
-                Text = item.Text,
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 14,
-            },
+            Child = bodyStack,
         };
         DshTheme.Bind(bubble, Border.BackgroundProperty, () => DshTheme.Bubble);
 
@@ -2111,62 +2369,201 @@ public sealed class ConversationView : UserControl
     /// 没有 dsh 那种多工作区切换。做出来会是个点了没反应的 chip。
     /// </para>
     /// </remarks>
+    private Control BuildAgentPresetPicker()
+    {
+        // 对齐 DSH AgentPresetSeat.module.css:18-62（min-height 28, px 8, radius 6, gap 4-5, 13px wt500）
+        var presetIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Orbit,
+            Size = 15,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(presetIcon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        _agentPresetLabel = new TextBlock
+        {
+            Text = "标准模式",
+            FontSize = 13,
+            FontWeight = FontWeight.Medium,
+            MaxWidth = 220,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(_agentPresetLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        var chevron = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown,
+            Size = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(chevron, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
+
+        var btn = new TKCode.Arc.Button
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            MinWidth = 0,
+            MinHeight = 0,
+            Height = 28,
+            Padding = new Thickness(8, 0),
+            CornerRadius = new CornerRadius(Columns.RadiusSm),
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { presetIcon, _agentPresetLabel, chevron },
+            },
+        };
+        AutomationProperties.SetAutomationId(btn, "DshAgentPresetTrigger");
+        AutomationProperties.SetName(btn, "选择新任务使用的 Agent 预设");
+        btn.Click += (_, _) => ShowAgentPresetMenu(btn);
+        _agentPresetTrigger = btn;
+        return btn;
+    }
+
+    private void ShowAgentPresetMenu(Control anchor)
+    {
+        Flyout? flyout = null;
+        var content = BuildAgentPresetMenuContent(closeMenu: () => flyout?.Hide());
+        flyout = DshPopupSurface.CreateFlyout(content, PlacementMode.BottomEdgeAlignedLeft);
+        flyout.ShowAt(anchor);
+    }
+
+    /// <summary>
+    /// 构建 DSH 风格的 Agent 模式两行菜单（对齐 <c>AgentPresetSeat.tsx:167-189</c> 与
+    /// <c>AgentPresetSeat.module.css:126-144</c>：名称 + 描述双行、选中项右侧勾选标记）。
+    /// </summary>
+    public Control BuildAgentPresetMenuContent(Action closeMenu)
+    {
+        var list = new StackPanel { Spacing = 2, Width = 304 };
+        var presets = _agentPresets.Count > 0
+            ? _agentPresets
+            : [new AgentPresetInfo(
+                Id: "builtin-general",
+                Name: "标准模式",
+                Description: "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。",
+                SystemPrompt: string.Empty,
+                IsBuiltIn: true,
+                IsActive: true)];
+
+        foreach (var preset in presets)
+        {
+            var title = new TextBlock
+            {
+                Text = FormatAgentPresetName(preset),
+                FontSize = 13,
+                FontWeight = FontWeight.Medium,
+                LineHeight = 20,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            DshTheme.Bind(title, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+            var descText = string.IsNullOrWhiteSpace(preset.Description) ? "暂无描述。" : preset.Description;
+            var desc = new TextBlock
+            {
+                Text = descText,
+                FontSize = 12,
+                LineHeight = 16,
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 260,
+            };
+            DshTheme.Bind(desc, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+
+            var textStack = new StackPanel
+            {
+                Spacing = 2,
+                Children = { title, desc },
+            };
+
+            var rowGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                ColumnSpacing = 8,
+            };
+            Grid.SetColumn(textStack, 0);
+            rowGrid.Children.Add(textStack);
+
+            if (preset.IsActive)
+            {
+                var check = new TKCode.Arc.Icons.Lucide.LucideIcon
+                {
+                    Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Check,
+                    Size = 14,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 3, 0, 0),
+                };
+                DshTheme.Bind(check, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelPrimary);
+                Grid.SetColumn(check, 1);
+                rowGrid.Children.Add(check);
+            }
+
+            var itemBtn = DshPopupSurface.CreateMenuItem(
+                content: rowGrid,
+                minHeight: 0,
+                padding: new Thickness(10, 7));
+            AutomationProperties.SetAutomationId(itemBtn, $"DshAgentPresetOption:{preset.Id}");
+            var presetId = preset.Id;
+            itemBtn.Click += (_, _) =>
+            {
+                closeMenu();
+                AgentPresetSelected?.Invoke(presetId);
+            };
+            list.Children.Add(itemBtn);
+        }
+
+        return list;
+    }
+
     private Control BuildEmptyHero()
     {
+        // 对齐 DSH HeroShell.module.css:41-76（26/32 wt500 标题 + 右上角 12px 胶囊预览版徽章）
         var logo = new TKCode.Arc.Icons.Lucide.LucideIcon
         {
             Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Sparkles,
-            Size = 34,
+            Size = 26,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        DshTheme.Bind(logo, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.BrandPrimary);
+        DshTheme.Bind(logo, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelPrimary);
 
         var title = new TextBlock
         {
             Text = "探索未至之境",
             FontSize = 26,
             FontWeight = FontWeight.Medium,
-            Margin = new Thickness(0, 12, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(title, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
 
         var badgeText = new TextBlock
         {
             Text = "预览版",
-            FontSize = 10,
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        DshTheme.Bind(badgeText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        DshTheme.Bind(badgeText, TextBlock.ForegroundProperty, () => DshTheme.Accent);
 
         var badge = new Border
         {
-            Padding = new Thickness(6, 1),
-            CornerRadius = new CornerRadius(4),
-            BorderThickness = new Thickness(1),
+            Padding = new Thickness(7, 1),
+            CornerRadius = new CornerRadius(999),
             VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 2, 0, 0),
             Child = badgeText,
         };
-        DshTheme.Bind(badge, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshTheme.Bind(badge, Border.BackgroundProperty, () => DshTheme.WithAlpha(DshTheme.Accent, 32));
 
-        var titleRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { title, badge },
-            Spacing = 8,
-        };
-
-        var hint = new TextBlock
-        {
-            Text = "在下方输入开始对话。",
-            FontSize = 13,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 8, 0, 0),
-        };
-        DshTheme.Bind(hint, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
-
+        // 对齐 DSH HeroShell.module.css:19-20 & ConversationRoot.module.css:685-687（标题与工作区行间距 12px）
         return new StackPanel
         {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
             HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { logo, titleRow, hint, _heroWorkspaceHost },
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 14),
+            Children = { logo, title, badge },
         };
     }
 
@@ -2593,9 +2990,9 @@ public sealed class ConversationView : UserControl
                     ? TurnMarkState.Resting
                     : TurnMarkState.Unloaded;
 
-            var tip = isLoaded ? $"第 {i + 1} 轮" : $"第 {i + 1} 轮（未加载，点击加载并跳转）";
-            ToolTip.SetTip(markControl, tip);
-            AutomationProperties.SetName(markControl, tip);
+            var plainTip = isLoaded ? $"第 {i + 1} 轮" : $"第 {i + 1} 轮（未加载，点击加载并跳转）";
+            ToolTip.SetTip(markControl, BuildTurnHoverPreview(i + 1, turnId, isLoaded, active));
+            AutomationProperties.SetName(markControl, plainTip);
 
             Canvas.SetTop(markControl, TurnRail.CenterOf(i) - TurnRail.TurnSpacing / 2);
             Canvas.SetRight(markControl, 0);
@@ -2604,6 +3001,73 @@ public sealed class ConversationView : UserControl
         }
 
         UpdateTurnRailOffset();
+    }
+
+    /// <summary>悬停在 TurnRail 刻度上时显示的轮次预览卡片（对齐 dsh 的 TurnRail hover card）。</summary>
+    private Control BuildTurnHoverPreview(int index, string turnId, bool isLoaded, bool isCurrent)
+    {
+        var promptExcerpt = FindTurnPromptExcerpt(turnId);
+        var stateLabel = isCurrent
+            ? "当前所在"
+            : isLoaded ? "点击跳转" : "未加载 · 点击加载并跳转";
+
+        var header = new TextBlock
+        {
+            Text = $"第 {index} 轮 · {stateLabel}",
+            FontSize = 11,
+            FontWeight = FontWeight.SemiBold,
+        };
+        DshTheme.Bind(header, TextBlock.ForegroundProperty, () =>
+            isCurrent ? DshTheme.Accent : DshTheme.LabelSecondary);
+
+        var stack = new StackPanel
+        {
+            Spacing = 3,
+            MaxWidth = 260,
+        };
+        stack.Children.Add(header);
+
+        if (!string.IsNullOrWhiteSpace(promptExcerpt))
+        {
+            var body = new TextBlock
+            {
+                Text = promptExcerpt,
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 3,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            DshTheme.Bind(body, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+            stack.Children.Add(body);
+        }
+
+        return stack;
+    }
+
+    private string? FindTurnPromptExcerpt(string turnId)
+    {
+        // 先查当前已挂载条目
+        foreach (var item in _items)
+        {
+            if (TurnIdOf(item) == turnId && item is UserMessageItem u && !string.IsNullOrWhiteSpace(u.Text))
+            {
+                var trimmed = u.Text.Trim().Replace("\r", " ").Replace("\n", " ");
+                return trimmed.Length <= 110 ? trimmed : trimmed[..110] + "…";
+            }
+        }
+
+        // 未加载的历史轮次查分页窗口缓存
+        if (_historyWindow.TryGetTurn(turnId, out var snap))
+        {
+            var user = snap.Items.OfType<UserMessageItem>().FirstOrDefault(u => !string.IsNullOrWhiteSpace(u.Text));
+            if (user is not null)
+            {
+                var trimmed = user.Text.Trim().Replace("\r", " ").Replace("\n", " ");
+                return trimmed.Length <= 110 ? trimmed : trimmed[..110] + "…";
+            }
+        }
+
+        return null;
     }
 
     /// <summary>当前正在读的轮次（轨道上显示为最长的一条）。</summary>

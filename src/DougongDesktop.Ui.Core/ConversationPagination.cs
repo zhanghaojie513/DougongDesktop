@@ -70,6 +70,21 @@ public sealed class ConversationHistoryWindow
     /// <summary>会话总轮次数（未加载 + 已加载 + 实时新增）。</summary>
     public int TotalTurnCount => _archivedTurns.Count + _liveTurnIds.Count;
 
+    /// <summary>按轮次 ID 查找已归档快照（供 TurnRail 悬停预览未加载轮次的提示摘要）。</summary>
+    public bool TryGetTurn(string turnId, out TurnSnapshot turn)
+    {
+        foreach (var t in _archivedTurns)
+        {
+            if (string.Equals(t.Id, turnId, StringComparison.Ordinal))
+            {
+                turn = t;
+                return true;
+            }
+        }
+        turn = null!;
+        return false;
+    }
+
     /// <summary>全量轮次 ID（按时间正序，含未加载轮次，供 M13 轮次导航条渲染）。</summary>
     public IReadOnlyList<string> AllTurnIds
     {

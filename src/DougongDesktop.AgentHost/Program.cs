@@ -43,22 +43,17 @@ for (var i = 0; i < args.Length; i++)
     }
 }
 
-var options = EngineOptions.FromEnvironment();
+var options = EngineOptions.LoadStartup(workspace);
 if (options is null)
 {
     Console.Error.WriteLine(
         """
-        [host] 缺少 provider 配置。需要：
+        [host] 尚未配置模型提供商。可在桌面端「设置 → 模型」直接配置并保存生效，或设置环境变量：
           DOUGONG_PROVIDER_BASE      服务地址
           DOUGONG_PROVIDER_MODEL     模型名
           DOUGONG_PROVIDER_KEY       密钥
 
-        可选（启用上下文压缩）：
-          DOUGONG_CONTEXT_WINDOW     模型窗口 token 数；不设则按模型名推断
-          DOUGONG_MAX_OUTPUT         单次输出上限，默认 4096
-
-        引擎会在没有配置的情况下启动，但任何对话都会失败。
-        这样 UI 仍然能启动并显示"未配置"状态，而不是整个崩掉。
+        引擎会在未配置状态下正常启动，配置后即可直接对话。
         """);
 }
 

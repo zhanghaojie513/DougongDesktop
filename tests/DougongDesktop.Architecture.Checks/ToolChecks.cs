@@ -322,8 +322,9 @@ internal static class ToolChecks
         if (reserve != EngineOptions.RequestOutputReserveTokens)
             return $"请求预留应是固定 {EngineOptions.RequestOutputReserveTokens}，实际 {reserve}";
 
-        var caps = EngineOptions.LookupCapabilities("claude-sonnet-4-5");
-        if (caps is null) return "能力表应能查到 claude-sonnet-4-5（否则这条检查失效）";
+        var caps = EngineOptions.LookupCapabilities("claude-sonnet-4-6")
+                   ?? EngineOptions.LookupCapabilities("claude-opus-4-6");
+        if (caps is null) return "能力表应能查到 claude-sonnet-4-6 或 claude-opus-4-6（否则这条检查失效）";
 
         if (caps.MaxOutputTokens <= reserve)
             return $"该模型的输出容量 {caps.MaxOutputTokens} 不应小于等于请求预留 {reserve}";

@@ -42,13 +42,10 @@ public static class BuiltInModules
             BuiltInModuleKind.Placeholder,
             "设置", "提供商 · 外观 · 诊断"),
 
-        // 右栏 dock：P7 起有真实内容。放在 status 之前——
-        // 它是主区右侧的常驻面板，视觉上比底部状态条更靠前。
+        // 右栏 dock：P7 起有真实内容。
         new("builtin.rightdock", ReservedSlots.RightBar, Key: null, BuiltInModuleKind.RightDock),
 
-        // 状态胶囊常驻底部，不可关
-        new("builtin.status", ReservedSlots.Bottom, Key: null, BuiltInModuleKind.StatusCapsule),
-
+        // 注：shell.bottom（ReservedSlots.Bottom）严格对齐 dsh 桌面端——默认空不占位，仅留给插件扩展。
     ];
 
     /// <summary>
@@ -99,9 +96,6 @@ public enum BuiltInModuleKind
 
     /// <summary>侧边栏（内容随会话列表变化，单独处理）。</summary>
     Sidebar,
-
-    /// <summary>状态胶囊。</summary>
-    StatusCapsule,
 
     /// <summary>右栏 dock（文件 / 改动 / 计划 / 上下文 / 终端）。</summary>
     RightDock,

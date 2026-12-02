@@ -130,6 +130,9 @@ public abstract record ConversationItem
 public sealed record UserMessageItem : ConversationItem
 {
     public required string Text { get; init; }
+
+    /// <summary>随消息一起附加的文件路径或 @ 引用路径；null 表示无附件（不在线上出现）。</summary>
+    public IReadOnlyList<string>? Attachments { get; init; }
 }
 
 /// <summary>助手回复的正文。</summary>
@@ -305,6 +308,27 @@ public enum NoticeLevel
 [JsonDerivedType(typeof(ReadJobOutputCommand), "job/read")]
 [JsonDerivedType(typeof(StopJobCommand), "job/stop")]
 [JsonDerivedType(typeof(ListSkillsCommand), "skill/list")]
+[JsonDerivedType(typeof(GetProviderConfigCommand), "provider/get")]
+[JsonDerivedType(typeof(UpdateProviderConfigCommand), "provider/update")]
+[JsonDerivedType(typeof(DeleteProviderProfileCommand), "provider/delete")]
+[JsonDerivedType(typeof(FetchProviderModelsCommand), "provider/fetch-models")]
+[JsonDerivedType(typeof(ListAgentPresetsCommand), "agent-preset/list")]
+[JsonDerivedType(typeof(SaveAgentPresetCommand), "agent-preset/save")]
+[JsonDerivedType(typeof(DeleteAgentPresetCommand), "agent-preset/delete")]
+[JsonDerivedType(typeof(ActivateAgentPresetCommand), "agent-preset/activate")]
+[JsonDerivedType(typeof(RenameSessionCommand), "session/rename")]
+[JsonDerivedType(typeof(DeleteSessionCommand), "session/delete")]
+[JsonDerivedType(typeof(BranchSessionCommand), "session/branch")]
+[JsonDerivedType(typeof(ListMemoriesCommand), "memory/list")]
+[JsonDerivedType(typeof(SaveMemoryCommand), "memory/save")]
+[JsonDerivedType(typeof(DeleteMemoryCommand), "memory/delete")]
+[JsonDerivedType(typeof(ListMcpServersCommand), "mcp/list")]
+[JsonDerivedType(typeof(SaveMcpServerCommand), "mcp/save")]
+[JsonDerivedType(typeof(DeleteMcpServerCommand), "mcp/delete")]
+[JsonDerivedType(typeof(ListScheduledTasksCommand), "task/list")]
+[JsonDerivedType(typeof(SaveScheduledTaskCommand), "task/save")]
+[JsonDerivedType(typeof(DeleteScheduledTaskCommand), "task/delete")]
+[JsonDerivedType(typeof(RunScheduledTaskCommand), "task/run")]
 public abstract record ClientCommand
 {
     /// <summary>请求 Id。响应里原样带回，客户端据此配对。</summary>
@@ -342,6 +366,9 @@ public sealed record StartTurnCommand : ClientCommand
     public required string SessionId { get; init; }
     public required string Input { get; init; }
     public string? UserSkill { get; init; }
+
+    /// <summary>随本轮消息发送的附件路径及 @ 引用路径；null 表示无附件。</summary>
+    public IReadOnlyList<string>? Attachments { get; init; }
 }
 
 /// <summary>取消正在跑的回合。</summary>
@@ -447,6 +474,13 @@ public sealed record CancelSubagentCommand : ClientCommand
 [JsonDerivedType(typeof(JobsListedEvent), "job/listed")]
 [JsonDerivedType(typeof(JobOutputEvent), "job/output")]
 [JsonDerivedType(typeof(SkillsListedEvent), "skill/listed")]
+[JsonDerivedType(typeof(ProviderConfigEvent), "provider/config")]
+[JsonDerivedType(typeof(ProviderModelsFetchedEvent), "provider/models-fetched")]
+[JsonDerivedType(typeof(UsageReportedEvent), "usage/reported")]
+[JsonDerivedType(typeof(MemoriesListedEvent), "memory/listed")]
+[JsonDerivedType(typeof(McpServersListedEvent), "mcp/listed")]
+[JsonDerivedType(typeof(ScheduledTasksListedEvent), "task/listed")]
+[JsonDerivedType(typeof(AgentPresetsListedEvent), "agent-preset/listed")]
 public abstract record ServerEvent
 {
     /// <summary>连接内全局单调序号。客户端据此检测缺口。</summary>
@@ -602,7 +636,10 @@ public sealed record ModelInfo(
     string Id,
     int ContextWindow,
     int MaxOutputTokens,
-    bool SupportsReasoning);
+    bool SupportsReasoning,
+    string? DisplayName = null,
+    bool SupportsImageInput = false,
+    IReadOnlyDictionary<string, string>? ReasoningEfforts = null);
 
 /// <summary>权限预设清单（对某条查询的响应，或订阅后的推送）。</summary>
 public sealed record PermissionPresetListedEvent : ServerEvent

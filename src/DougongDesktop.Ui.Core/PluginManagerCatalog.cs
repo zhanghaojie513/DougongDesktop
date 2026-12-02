@@ -57,7 +57,7 @@ public static class PluginManagerCatalog
         (ReservedSlots.Sidebar, "导航区组合包", "工作区切换、会话目录与底部入口（shell.leading）"),
         (ReservedSlots.Main, "主区面板组合包", "对话、插件管理与设置面板（main）"),
         (ReservedSlots.RightBar, "右栏停靠组合包", "文件树、预览、改动、计划、终端与轨迹（shell.trailing）"),
-        (ReservedSlots.Bottom, "状态与底部组合包", "连接状态胶囊与底部扩展条（shell.bottom）"),
+        (ReservedSlots.Bottom, "底部扩展组合包", "底部扩展条（shell.bottom，默认空不占位）"),
     ];
 
     /// <summary>按筛选条件与关键词生成插件管理页快照。</summary>
@@ -182,7 +182,6 @@ public static class PluginManagerCatalog
         {
             BuiltInModuleKind.Sidebar => "核心侧栏",
             BuiltInModuleKind.RightDock => "右栏停靠",
-            BuiltInModuleKind.StatusCapsule => "状态胶囊",
             _ => "内置面板",
         };
 

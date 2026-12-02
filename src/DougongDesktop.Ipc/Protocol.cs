@@ -494,3 +494,347 @@ public sealed record SkillsListedEvent : ServerEvent
     public required IReadOnlyList<SkillInfo> Skills { get; init; }
     public string? Error { get; init; }
 }
+
+// ─────────────────────────────────────────────────────────────
+// 模型提供商与子智能体热配置（对齐 dsh 设置 → 模型 / 插件）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>
+/// 单个可编辑的模型目录条目（对齐 dsh 设置 → 模型 → 自定义设置 → 模型目录）。
+/// </summary>
+public sealed record ProviderModelEntry(
+    string Id,
+    string? DisplayName = null,
+    int ContextWindow = 128_000,
+    int MaxOutputTokens = 8_192,
+    bool SupportsTextInput = true,
+    bool SupportsImageInput = false,
+    bool SupportsReasoning = false,
+    IReadOnlyDictionary<string, string>? ReasoningEfforts = null);
+
+/// <summary>
+/// 内置模型提供商的元数据（供设置页「第三方模型提供商」下拉选择与环境认证提示使用，不含任何密钥明文）。
+/// </summary>
+public sealed record BuiltInProviderInfo(
+    string ProviderId,
+    string BaseUrl,
+    string Protocol,
+    string? ApiKeyEnvVar,
+    bool EnvKeyDetected,
+    string? DefaultModel,
+    IReadOnlyList<ProviderModelEntry>? DefaultModels = null,
+    string? DisplayName = null,
+    IReadOnlyList<string>? ApiKeyEnvVars = null);
+
+/// <summary>
+/// 单个已配置提供商的脱敏档案摘要（绝不包含原始 API Key 明文）。
+/// </summary>
+public sealed record SavedProviderProfile(
+    string ProviderId,
+    string BaseUrl,
+    string Protocol,
+    string? DefaultModel,
+    bool HasApiKey,
+    string ApiKeySource,
+    string? ApiKeyShapeSummary,
+    string? DisplayName = null,
+    bool IsCustom = false,
+    string? RetryPolicy = null,
+    IReadOnlyList<ProviderModelEntry>? CustomModels = null);
+
+/// <summary>
+/// 当前引擎的模型提供商与子智能体配置快照。
+/// 安全红线：绝不包含原始 API Key 明文，只返回来源、长度与形态摘要。
+/// </summary>
+public sealed record ProviderConfigSnapshot(
+    string BaseUrl,
+    string Model,
+    string Protocol,
+    bool IsConfigured,
+    bool HasApiKey,
+    string ApiKeySource,
+    int ApiKeyLength,
+    string? ApiKeyShapeSummary,
+    string? MessagesPath,
+    int ContextWindowTokens,
+    int MaxOutputTokens,
+    int SubagentMaxDepth,
+    int SubagentMaxConcurrency,
+    string? ActiveProviderId = null,
+    IReadOnlyList<SavedProviderProfile>? Profiles = null,
+    IReadOnlyList<BuiltInProviderInfo>? BuiltInProviders = null);
+
+/// <summary>读取当前模型提供商配置快照（判别器 <c>provider/get</c>）。</summary>
+public sealed record GetProviderConfigCommand : ClientCommand;
+
+/// <summary>
+/// 保存并热切换模型提供商与子智能体配置（判别器 <c>provider/update</c>）。
+/// 字段为 null 表示保持原值；<see cref="ApiKey"/> 为 null 保留已有密钥，<see cref="ClearApiKey"/> 为 true 清除本地保存的密钥。
+/// </summary>
+public sealed record UpdateProviderConfigCommand : ClientCommand
+{
+    public string? ProviderId { get; init; }
+    public string? DisplayName { get; init; }
+    public bool IsCustom { get; init; }
+    public string? BaseUrl { get; init; }
+    public string? Model { get; init; }
+    public string? Protocol { get; init; }
+    public string? ApiKey { get; init; }
+    public bool ClearApiKey { get; init; }
+    public string? MessagesPath { get; init; }
+    public int? ContextWindowTokens { get; init; }
+    public int? MaxOutputTokens { get; init; }
+    public int? SubagentMaxDepth { get; init; }
+    public int? SubagentMaxConcurrency { get; init; }
+    public string? RetryPolicy { get; init; }
+    public IReadOnlyList<ProviderModelEntry>? CustomModels { get; init; }
+    public bool ResetCustomModels { get; init; }
+}
+
+/// <summary>删除一个已保存的模型提供商档案（判别器 <c>provider/delete</c>）。</summary>
+public sealed record DeleteProviderProfileCommand : ClientCommand
+{
+    public required string ProviderId { get; init; }
+}
+
+/// <summary>从指定提供商接口动态拉取可用模型列表（判别器 <c>provider/fetch-models</c>）。</summary>
+public sealed record FetchProviderModelsCommand : ClientCommand
+{
+    public string? ProviderId { get; init; }
+    public string? BaseUrl { get; init; }
+    public string? Protocol { get; init; }
+    public string? ApiKey { get; init; }
+}
+
+/// <summary>返回当前生效的提供商配置快照（判别器 <c>provider/config</c>）。</summary>
+public sealed record ProviderConfigEvent : ServerEvent
+{
+    public required ProviderConfigSnapshot Config { get; init; }
+    public bool Saved { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>返回从提供商接口拉取到的可用模型列表（判别器 <c>provider/models-fetched</c>）。</summary>
+public sealed record ProviderModelsFetchedEvent : ServerEvent
+{
+    public string? ProviderId { get; init; }
+    public required IReadOnlyList<ProviderModelEntry> Models { get; init; }
+    public string? Error { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 会话管理（重命名 / 删除 / 分支）与 Token/上下文用量遥测
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>重命名指定会话（判别器 <c>session/rename</c>）。</summary>
+public sealed record RenameSessionCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public required string Title { get; init; }
+}
+
+/// <summary>删除指定会话及其磁盘记录（判别器 <c>session/delete</c>）。</summary>
+public sealed record DeleteSessionCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+}
+
+/// <summary>从已有会话复制出独立分支会话（判别器 <c>session/branch</c>）。</summary>
+public sealed record BranchSessionCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public string? Title { get; init; }
+}
+
+/// <summary>
+/// 回合 Token 实测用量与上下文窗口构成估算（判别器 <c>usage/reported</c>）。
+/// 直接投影 SDK 的 <c>AgentEvent.UsageReported</c> 与 <c>AgentEvent.ContextUsageReported</c>。
+/// </summary>
+public sealed record UsageReportedEvent : ServerEvent
+{
+    public required string SessionId { get; init; }
+    public string? TurnId { get; init; }
+
+    // 本轮实测用量（provider 回报）
+    public int? InputTokens { get; init; }
+    public int? OutputTokens { get; init; }
+    public int? CacheReadTokens { get; init; }
+    public int? CacheWriteTokens { get; init; }
+    public int? TotalTokens { get; init; }
+
+    // 会话累计实测用量
+    public int CumulativeInputTokens { get; init; }
+    public int CumulativeOutputTokens { get; init; }
+    public int CumulativeCacheReadTokens { get; init; }
+
+    // 上下文构成估算
+    public int? SystemPromptTokens { get; init; }
+    public int? ToolDefinitionTokens { get; init; }
+    public int? MessageTokens { get; init; }
+    public int? EstimatedContextTokens { get; init; }
+    public int? VerifiedInputTokens { get; init; }
+    public int? ContextWindowTokens { get; init; }
+    public double? WindowRatio { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// L1 长期记忆（MemoryStore）、MCP 服务配置与定时自动化任务
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>一条持久化偏好记忆的展示投影。</summary>
+public sealed record MemoryEntryInfo(
+    string ArtifactId,
+    string Key,
+    string Value,
+    string Scope,
+    string? Workspace,
+    string State,
+    bool IsActive,
+    string? InactiveReason,
+    DateTimeOffset CreatedAt);
+
+/// <summary>查询已保存的 L1 记忆列表（判别器 <c>memory/list</c>）。</summary>
+public sealed record ListMemoriesCommand : ClientCommand
+{
+    public string? Workspace { get; init; }
+}
+
+/// <summary>新增或更新一条已启用的 L1 偏好记忆（判别器 <c>memory/save</c>）。</summary>
+public sealed record SaveMemoryCommand : ClientCommand
+{
+    public required string Key { get; init; }
+    public required string Value { get; init; }
+    public string Scope { get; init; } = "user";
+    public string? Workspace { get; init; }
+}
+
+/// <summary>撤销/停用指定记忆条目（判别器 <c>memory/delete</c>）。</summary>
+public sealed record DeleteMemoryCommand : ClientCommand
+{
+    public required string ArtifactId { get; init; }
+    public string? Workspace { get; init; }
+}
+
+/// <summary>返回当前记忆列表（判别器 <c>memory/listed</c>）。</summary>
+public sealed record MemoriesListedEvent : ServerEvent
+{
+    public required IReadOnlyList<MemoryEntryInfo> Items { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>单个 MCP 服务配置条目。</summary>
+public sealed record McpServerConfig(
+    string Id,
+    string Name,
+    string Transport,
+    string CommandOrUrl,
+    IReadOnlyList<string>? Args = null,
+    bool Enabled = true);
+
+/// <summary>读取 MCP 服务列表（判别器 <c>mcp/list</c>）。</summary>
+public sealed record ListMcpServersCommand : ClientCommand;
+
+/// <summary>新增或更新一个 MCP 服务配置（判别器 <c>mcp/save</c>）。</summary>
+public sealed record SaveMcpServerCommand : ClientCommand
+{
+    public required McpServerConfig Server { get; init; }
+}
+
+/// <summary>删除指定 MCP 服务配置（判别器 <c>mcp/delete</c>）。</summary>
+public sealed record DeleteMcpServerCommand : ClientCommand
+{
+    public required string Id { get; init; }
+}
+
+/// <summary>返回 MCP 服务配置列表（判别器 <c>mcp/listed</c>）。</summary>
+public sealed record McpServersListedEvent : ServerEvent
+{
+    public required IReadOnlyList<McpServerConfig> Servers { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>一条定时自动化任务定义及最近执行记录。</summary>
+public sealed record ScheduledTaskInfo(
+    string Id,
+    string Name,
+    string Prompt,
+    string Workspace,
+    int IntervalMinutes,
+    bool Enabled,
+    DateTimeOffset? LastRunAt = null,
+    string? LastRunSessionId = null,
+    string? LastStatus = null);
+
+/// <summary>列出全部定时自动化任务（判别器 <c>task/list</c>）。</summary>
+public sealed record ListScheduledTasksCommand : ClientCommand;
+
+/// <summary>创建或更新一条定时任务（判别器 <c>task/save</c>）。</summary>
+public sealed record SaveScheduledTaskCommand : ClientCommand
+{
+    public required ScheduledTaskInfo Task { get; init; }
+}
+
+/// <summary>删除指定定时任务（判别器 <c>task/delete</c>）。</summary>
+public sealed record DeleteScheduledTaskCommand : ClientCommand
+{
+    public required string Id { get; init; }
+}
+
+/// <summary>手动立即执行指定定时任务（判别器 <c>task/run</c>）。</summary>
+public sealed record RunScheduledTaskCommand : ClientCommand
+{
+    public required string Id { get; init; }
+}
+
+/// <summary>返回定时自动化任务清单（判别器 <c>task/listed</c>）。</summary>
+public sealed record ScheduledTasksListedEvent : ServerEvent
+{
+    public required IReadOnlyList<ScheduledTaskInfo> Tasks { get; init; }
+    public string? Error { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// Agent 预设（对齐 dsh 设置 → Agent 预设）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>可复用的 Agent 预设（系统提示词、默认模型、权限与子智能体策略）。</summary>
+public sealed record AgentPresetInfo(
+    string Id,
+    string Name,
+    string Description,
+    string SystemPrompt,
+    string? ModelId = null,
+    string? PermissionKey = null,
+    int? SubagentMaxDepth = null,
+    int? SubagentMaxConcurrency = null,
+    bool IsBuiltIn = false,
+    bool IsActive = false);
+
+/// <summary>获取全部 Agent 预设清单（判别器 <c>agent-preset/list</c>）。</summary>
+public sealed record ListAgentPresetsCommand : ClientCommand;
+
+/// <summary>创建或更新一个自定义 Agent 预设（判别器 <c>agent-preset/save</c>）。</summary>
+public sealed record SaveAgentPresetCommand : ClientCommand
+{
+    public required AgentPresetInfo Preset { get; init; }
+}
+
+/// <summary>删除自定义 Agent 预设（判别器 <c>agent-preset/delete</c>）。</summary>
+public sealed record DeleteAgentPresetCommand : ClientCommand
+{
+    public required string Id { get; init; }
+}
+
+/// <summary>激活指定 Agent 预设（判别器 <c>agent-preset/activate</c>；Id 为空则恢复默认无附加预设）。</summary>
+public sealed record ActivateAgentPresetCommand : ClientCommand
+{
+    public string? Id { get; init; }
+}
+
+/// <summary>返回当前 Agent 预设清单与激活项（判别器 <c>agent-preset/listed</c>）。</summary>
+public sealed record AgentPresetsListedEvent : ServerEvent
+{
+    public required IReadOnlyList<AgentPresetInfo> Presets { get; init; }
+    public string? ActivePresetId { get; init; }
+    public string? Error { get; init; }
+}

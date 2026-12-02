@@ -24,6 +24,7 @@ public sealed class GoalStripBar : UserControl
     private readonly TextBlock _objectiveText;
     private readonly TextBlock _roundText;
     private readonly TextBlock _blockedText;
+    private readonly ArcButton _editButton;
     private readonly ArcButton _pauseButton;
     private readonly ArcButton _resumeButton;
     private readonly ArcButton _completeButton;
@@ -32,12 +33,16 @@ public sealed class GoalStripBar : UserControl
     /// <summary>用户点击条带上的快捷动作按钮。</summary>
     public event Action<GoalCommandAction>? ActionRequested;
 
+    /// <summary>用户点击条带上的「编辑」按钮，请求修改目标内容。</summary>
+    public event Action<SessionGoalSnapshot?>? EditRequested;
+
     /// <summary>当前展示的目标快照；无目标时为 null。</summary>
     public SessionGoalSnapshot? CurrentGoal { get; private set; }
 
     /// <summary>最近一次投影结果（供无头检查断言状态）。</summary>
     public GoalStripView CurrentView { get; private set; } = GoalStripProjection.Hidden;
 
+    public ArcButton EditButton => _editButton;
     public ArcButton PauseButton => _pauseButton;
     public ArcButton ResumeButton => _resumeButton;
     public ArcButton CompleteButton => _completeButton;
@@ -87,6 +92,16 @@ public sealed class GoalStripBar : UserControl
         };
         DshTheme.Bind(_blockedText, TextBlock.ForegroundProperty, () => DshTheme.WarningText);
 
+        _editButton = new ArcButton
+        {
+            Content = "编辑",
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+        };
+        _editButton.Click += (_, _) => EditRequested?.Invoke(CurrentGoal);
+
         _pauseButton = MakeActionButton("暂停", GoalCommandAction.Pause);
         _resumeButton = MakeActionButton("继续", GoalCommandAction.Resume);
         _completeButton = MakeActionButton("完成", GoalCommandAction.Complete);
@@ -123,7 +138,7 @@ public sealed class GoalStripBar : UserControl
             ItemSpacing = 4,
             LineSpacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _pauseButton, _resumeButton, _completeButton, _clearButton },
+            Children = { _editButton, _pauseButton, _resumeButton, _completeButton, _clearButton },
         };
 
         var topRow = new Grid
@@ -187,6 +202,7 @@ public sealed class GoalStripBar : UserControl
         _blockedText.Text = view.BlockedDetail;
         _blockedText.IsVisible = !string.IsNullOrWhiteSpace(view.BlockedDetail);
 
+        _editButton.IsVisible = view.IsVisible;
         _pauseButton.IsVisible = view.CanPause;
         _resumeButton.IsVisible = view.CanResume;
         _completeButton.IsVisible = view.CanComplete;

@@ -45,8 +45,9 @@ public sealed class AppShell : UserControl
         {
             // 内置模块在 AppShell 构造**之后**才注册，所以 slot 变化事件
             // 在初始这一轮不会覆盖到"右栏现在有占位者"这件事——
-            // 必须在这里主动探一次，否则右栏永远是空的。
-            _rightbarShown = _slots.Resolve(ReservedSlots.RightBar) is not null;
+            // 必须在这里主动探一次，否则右栏永远是空的；若宿主已显式设定收起态则尊重该选择。
+            var hasOccupant = _slots.Resolve(ReservedSlots.RightBar) is not null;
+            _rightbarShown = hasOccupant && (_rightbarExplicitState ?? true);
 
             if (_rightbarShown && _rightbarWidth <= 0 && Bounds.Width > 0)
                 _rightbarWidth = PreferredRightbarWidth(Bounds.Width);
@@ -66,6 +67,8 @@ public sealed class AppShell : UserControl
         _slots = slots;
         _vm = vm;
         _settings = AppSettings.Load(_store);
+        if (_settings.SidebarWidth is { } savedSidebarWidth)
+            _sidebarWidth = Columns.ClampWidth(savedSidebarWidth, Columns.SidebarMin, Columns.SidebarMax);
 
         Content = Build();
         DataContext = vm;
@@ -118,14 +121,15 @@ public sealed class AppShell : UserControl
             }
 
             // 右栏：有占位者才要轨道（空栏不该白占宽度）。
-            // 首次有内容时用 dsh 的 45% 默认宽。
+            // 首次有内容时用 dsh 的 45% 默认宽；若宿主或用户已显式指定展开/收起态则保持。
             if (slotKey == ReservedSlots.RightBar)
             {
                 var hasOccupant = slots.Resolve(slotKey) is not null;
-                if (hasOccupant && !_rightbarShown && Bounds.Width > 0)
+                var nextShown = hasOccupant && (_rightbarExplicitState ?? true);
+                if (nextShown && !_rightbarShown && Bounds.Width > 0)
                     _rightbarWidth = PreferredRightbarWidth(Bounds.Width);
 
-                _rightbarShown = hasOccupant;
+                _rightbarShown = nextShown;
                 ApplyColumns();
             }
         };
@@ -137,9 +141,6 @@ public sealed class AppShell : UserControl
     /// <summary>底部行容器，供诊断读取实际尺寸。</summary>
     public Control? BottomBar { get; private set; }
 
-    /// <summary>引擎状态条（进程级状态 + 模型名）。</summary>
-    public EngineStatusBar StatusBar { get; } = new();
-
     /// <summary>消息流列表，供诊断读取实际尺寸。</summary>
     public Control? ConversationList { get; private set; }
 
@@ -148,6 +149,9 @@ public sealed class AppShell : UserControl
 
     /// <summary>侧边栏列的承载控件。</summary>
     private Grid _sidebarHost = null!;
+
+    /// <summary>侧边栏外框（含右侧 0.5px 分隔线；收起态整栏隐藏时同步隐藏，避免左侧留细线）。</summary>
+    private Border _sidebarFrame = null!;
 
     /// <summary>右栏列的承载控件。</summary>
     private Control _rightbarHost = null!;
@@ -161,6 +165,7 @@ public sealed class AppShell : UserControl
     /// 叠加层只负责"显示位置 + 接手势"，宽度值仍走同一个求解器——
     /// 这样边界规则（右栏先让步、中栏最低 400）不会被绕过。
     /// </remarks>
+    private Border? _sidebarSplitter;
     private Border? _splitter;
 
     /// <summary>拖动中的临时宽度（松手才写盘）。</summary>
@@ -169,14 +174,54 @@ public sealed class AppShell : UserControl
     /// <summary>中栏承载控件（带左上圆角）。</summary>
     private Border _centerHost = null!;
 
-    /// <summary>macOS 侧栏顶部条（折叠态时下移让出交通灯区域）。</summary>
-    private Border? _macTopStrip;
+    /// <summary>
+    /// macOS 侧栏完全收起时的顶部前导控制组（对齐 dsh <c>shell.leading</c> / <c>HeaderLeadingControls</c>）：
+    /// 紧贴系统交通灯右侧，提供「展开侧边栏」与「新会话」入口。
+    /// </summary>
+    private Control? _leadingControls;
 
-    /// <summary>抽屉态（视口 &lt; 768px）浮动展开按钮，防止侧栏完全隐藏后无恢复入口。</summary>
-    private Control? _drawerTrigger;
+    /// <summary>
+    /// 固定锚定在窗口右上角的右栏展开/收起按钮（对齐 dsh 桌面端 <c>PanelRight</c> 切换钮）：
+    /// 无论右栏展开或收起，按钮都停留在窗口右上角同一坐标（与左侧折叠按钮对称），不会跳到窗口中间。
+    /// </summary>
+    private ArcButton? _rightbarToggleBtn;
+    private TKCode.Arc.Icons.Lucide.LucideIcon? _rightbarToggleIcon;
+
+    /// <summary>窗口右上角固定锚定的右栏折叠/展开按钮（供自检与诊断读取）。</summary>
+    public Control? RightbarToggleControl => _rightbarToggleBtn;
 
     /// <summary>抽屉态下用户是否手动展开侧栏。</summary>
     private bool _drawerOpen;
+
+    /// <summary>上次广播的侧栏隐藏态，避免重复触发回调。</summary>
+    private bool _lastSidebarHidden;
+
+    /// <summary>上次广播的右栏可见态，用于同步中区右上角「右栏开关」按钮。</summary>
+    private bool _lastRightbarVisible;
+
+    /// <summary>用户点击侧栏隐藏态顶部「新会话」按钮时触发。</summary>
+    public event Action? NewSessionRequested;
+
+    /// <summary>Windows 标题栏「应用 / 编辑」下拉菜单触发的动作标识。</summary>
+    public event Action<string>? TitlebarActionRequested;
+
+    /// <summary>侧栏是否完全隐藏（列宽为 0）发生变化时触发，供主区顶栏留出交通灯与前导按钮安全区。</summary>
+    public event Action<bool>? SidebarHiddenChanged;
+
+    /// <summary>右栏实际可见态发生变化时触发。</summary>
+    public event Action<bool>? RightbarVisibilityChanged;
+
+    /// <summary>右栏最大化/恢复态发生变化时触发。</summary>
+    public event Action<bool>? RightbarMaximizedChanged;
+
+    /// <summary>右栏当前是否处于最大化宽度态。</summary>
+    public bool IsRightbarMaximized => _rightbarMaximized;
+
+    private bool _rightbarMaximized;
+    private double? _rightbarWidthBeforeMaximize;
+
+    /// <summary>侧栏当前是否完全隐藏（列宽为 0）。</summary>
+    public bool IsSidebarHidden => Layout.Sidebar <= 0;
 
     /// <summary>
     /// 窗口标题栏。
@@ -210,6 +255,9 @@ public sealed class AppShell : UserControl
     /// <summary>右栏当前是否要显示（有占位者且未手动关闭）。</summary>
     private bool _rightbarShown;
 
+    /// <summary>宿主或用户显式设定的右栏可见态；null 表示尚未显式切换（跟随是否有占位者）。</summary>
+    private bool? _rightbarExplicitState;
+
     /// <summary>
     /// 按当前框架宽度重算三栏。
     /// </summary>
@@ -228,8 +276,8 @@ public sealed class AppShell : UserControl
     /// </remarks>
     private void ApplySettingsLayout()
     {
-        // 设置页与插件管理页都用 Arc SettingsPage，需要独占主区让右栏临时让位
-        var exclusiveOpen = _vm.ActivePanel is "settings" or "plugins";
+        // 设置页、插件管理页与自动化任务页需要独占主区让右栏临时让位
+        var exclusiveOpen = _vm.ActivePanel is "settings" or "plugins" or "tasks";
 
         // 借用前的宽度存起来（仅当已有真实正宽度时），切走时原样还回去。
         if (exclusiveOpen && _rightbarWidthBeforeSettings is null && _rightbarWidth > 0)
@@ -266,27 +314,60 @@ public sealed class AppShell : UserControl
                 ? 0                               // 收起（含自动收起）
                 : _sidebarWidth;
 
-        var rightbarVisible = _rightbarShown && _vm.ActivePanel is not ("settings" or "plugins");
+        var rightbarVisible = _rightbarShown && _vm.ActivePanel is not ("settings" or "plugins" or "tasks");
 
+        // 对齐 dsh 桌面端（AppFrame.tsx）：
+        //   const collapsedWidth = darwin || windowsTitlebar ? 0 : SIDEBAR_COLLAPSED
+        // 桌面端收起侧栏直接整栏隐藏（0px），不留 Web 端风格的 56/64px 图标轨道；
+        // macOS 在交通灯右侧挂载 shell.leading（展开侧栏 + 新会话），Windows/Linux 用标题栏左侧按钮恢复。
         var solution = Columns.Compute(
             viewport,
             sidebarPreference,
             rightbarVisible ? _rightbarWidth : 0,
-            collapsedWidth: drawer ? 0 : Columns.SidebarCollapsed);
+            collapsedWidth: 0);
 
-        // 收起时侧边栏自己要知道（它要切到图标轨道布局）。
-        // 注意：dsh 是 56px，Arc 的 Sidebar 内建 64px 且写死——
-        // 这是已知偏差，记在 docs/dsh-parity-spec.md §9.1。
-        _sidebarCollapsed = sidebarPreference == 0;
+        var sidebarHidden = solution.Sidebar <= 0;
+        _sidebarCollapsed = sidebarHidden;
         SyncSidebarCollapsedState();
 
         _columns.ColumnDefinitions[0].Width = new GridLength(solution.Sidebar, GridUnitType.Pixel);
         _columns.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
         _columns.ColumnDefinitions[2].Width = new GridLength(solution.Rightbar, GridUnitType.Pixel);
 
-        _rightbarHost.IsVisible = solution.Rightbar > 0;
-        if (_drawerTrigger is not null)
-            _drawerTrigger.IsVisible = drawer && !_drawerOpen;
+        var rightbarActuallyVisible = solution.Rightbar > 0;
+        _sidebarFrame.IsVisible = !sidebarHidden;
+        _rightbarHost.IsVisible = rightbarActuallyVisible;
+        if (_leadingControls is not null)
+            _leadingControls.IsVisible = OperatingSystem.IsMacOS() && sidebarHidden;
+
+        // macOS 侧栏隐藏时，设置/插件/任务页没有 ConversationView.Header，给中栏补 52px 顶距避开交通灯与前导按钮
+        var exclusiveOpen = _vm.ActivePanel is "settings" or "plugins" or "tasks";
+        _centerHost.Padding = OperatingSystem.IsMacOS() && sidebarHidden && exclusiveOpen
+            ? new Thickness(0, Columns.MacTopStripHeight, 0, 0)
+            : default;
+
+        // 窗口右上角固定锚定的右栏折叠/展开按钮（对齐 dsh 桌面端）
+        if (_rightbarToggleBtn is not null)
+        {
+            var hasRightbarOccupant = _slots.Resolve(ReservedSlots.RightBar) is not null;
+            _rightbarToggleBtn.IsVisible = hasRightbarOccupant && !exclusiveOpen;
+            var shortcut = OperatingSystem.IsMacOS() ? "⌘\\" : "Ctrl+\\";
+            var tip = rightbarActuallyVisible ? $"收起右栏（{shortcut}）" : $"展开右栏（{shortcut}）";
+            AutomationProperties.SetName(_rightbarToggleBtn, tip);
+            ToolTip.SetTip(_rightbarToggleBtn, tip);
+            if (_rightbarToggleIcon is not null)
+            {
+                _rightbarToggleIcon.Foreground = DshTheme.Brush(
+                    rightbarActuallyVisible ? DshTheme.LabelPrimary : DshTheme.LabelSecondary);
+            }
+        }
+
+        // 侧栏右边界分隔条跟着侧栏走；侧栏隐藏时不显示。
+        if (_sidebarSplitter is not null)
+        {
+            _sidebarSplitter.Margin = new Thickness(solution.Sidebar - 3, 0, 0, 0);
+            _sidebarSplitter.IsVisible = !sidebarHidden;
+        }
 
         // 分隔条跟着右栏左边界走。右栏收起时不显示（没有可拖的东西）。
         if (_splitter is not null)
@@ -294,10 +375,22 @@ public sealed class AppShell : UserControl
             // 位置 = 右栏左边界的 x 坐标；手柄宽 6 居中压在那条线上
             var x = solution.Sidebar + solution.Center;
             _splitter.Margin = new Thickness(x - 3, 0, 0, 0);
-            _splitter.IsVisible = solution.Rightbar > 0;
+            _splitter.IsVisible = rightbarActuallyVisible;
         }
 
         Layout = solution;
+
+        if (_lastSidebarHidden != sidebarHidden)
+        {
+            _lastSidebarHidden = sidebarHidden;
+            SidebarHiddenChanged?.Invoke(sidebarHidden);
+        }
+
+        if (_lastRightbarVisible != rightbarActuallyVisible)
+        {
+            _lastRightbarVisible = rightbarActuallyVisible;
+            RightbarVisibilityChanged?.Invoke(rightbarActuallyVisible);
+        }
     }
 
     private void SyncSidebarCollapsedState()
@@ -307,24 +400,7 @@ public sealed class AppShell : UserControl
             var arcSidebar = sidebarContent.Presenter?.Child as TKCode.Arc.Sidebar
                 ?? sidebarContent.GetVisualDescendants().OfType<TKCode.Arc.Sidebar>().FirstOrDefault();
             if (arcSidebar is not null)
-                arcSidebar.IsCollapsed = _sidebarCollapsed;
-        }
-
-        StatusBar.SetCompact(_sidebarCollapsed);
-
-        // macOS 收起态轨道宽度仅 56px，与顶部交通灯（x=14..70）水平重叠，
-        // 收起时把按钮往下移到交通灯下方，避免重叠点不到。
-        if (_macTopStrip is not null)
-        {
-            _macTopStrip.Padding = _sidebarCollapsed
-                ? new Thickness(8, 36, 8, 4)
-                : new Thickness(12, 0, 12, 2);
-            if (_macTopStrip.Child is Grid stripGrid)
-            {
-                stripGrid.Height = _sidebarCollapsed
-                    ? Columns.SidebarControlRowHeight + 4
-                    : Columns.MacTopStripHeight;
-            }
+                arcSidebar.IsCollapsed = false;
         }
     }
 
@@ -365,6 +441,54 @@ public sealed class AppShell : UserControl
 
     /// <summary>右栏是否显示。</summary>
     public bool IsRightbarShown => _rightbarShown;
+
+    /// <summary>展开 / 收起右栏（供窗口右上角固定锚定的 PanelRight 按钮调用）。</summary>
+    public void ToggleRightbar() => SetRightbarVisible(!_rightbarShown);
+
+    /// <summary>在默认/用户偏好宽度与最大可用宽度（70% 视口）之间切换右栏大小（对齐 dsh 右栏顶栏最大化钮）。</summary>
+    public void ToggleRightbarMaximized()
+    {
+        if (!_rightbarShown || Bounds.Width <= 0) return;
+
+        if (!_rightbarMaximized)
+        {
+            _rightbarWidthBeforeMaximize = _rightbarWidth > 0
+                ? _rightbarWidth
+                : PreferredRightbarWidth(Bounds.Width);
+            _rightbarWidth = Math.Floor(Bounds.Width * Columns.RightbarMaxRatio);
+            _rightbarMaximized = true;
+        }
+        else
+        {
+            _rightbarWidth = _rightbarWidthBeforeMaximize ?? PreferredRightbarWidth(Bounds.Width);
+            _rightbarWidthBeforeMaximize = null;
+            _rightbarMaximized = false;
+        }
+
+        ApplyColumns();
+        RightbarMaximizedChanged?.Invoke(_rightbarMaximized);
+    }
+
+    /// <summary>显式展开或收起右栏。</summary>
+    public void SetRightbarVisible(bool visible)
+    {
+        if (visible && _slots.Resolve(ReservedSlots.RightBar) is null)
+            return;
+
+        _rightbarExplicitState = visible;
+        _rightbarShown = visible;
+        if (!visible && _rightbarMaximized)
+        {
+            _rightbarWidth = _rightbarWidthBeforeMaximize ?? _rightbarWidth;
+            _rightbarWidthBeforeMaximize = null;
+            _rightbarMaximized = false;
+            RightbarMaximizedChanged?.Invoke(false);
+        }
+        if (visible && _rightbarWidth <= 0 && Bounds.Width > 0)
+            _rightbarWidth = PreferredRightbarWidth(Bounds.Width);
+
+        ApplyColumns();
+    }
 
     /// <summary>侧边栏是否处于收起态（56px 轨道）。</summary>
     private bool _sidebarCollapsed;
@@ -422,20 +546,13 @@ public sealed class AppShell : UserControl
             ColumnDefinitions = new ColumnDefinitions("280,*,0"),
         };
 
-        // 侧边栏 = slot 内容 + 固定底部的状态条。
-        //
-        // dsh 的侧边栏底部是固定席位（Settings 在那里），状态条跟随这个位置：
-        // 进程活没活、连的哪个模型，属于"全局环境信息"，与底部导航同类。
-        // 放进 shell.bottom slot 不行——那个 slot 默认是空的，且会被插件顶掉。
-        _sidebarHost = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
+        // 侧边栏：对齐 dsh 桌面端，底部直接以侧栏自身的「设置」收尾，
+        // 不在左下角挂 Web 端风格的"已连接"常驻状态条（连接状态与诊断见设置页）。
+        _sidebarHost = new Grid { RowDefinitions = new RowDefinitions("*") };
 
         var sidebarSlot = SlotSingle(ReservedSlots.Sidebar);
         Grid.SetRow(sidebarSlot, 0);
         _sidebarHost.Children.Add(sidebarSlot);
-
-        StatusBar.Margin = new Thickness(10, 4, 10, 8);
-        Grid.SetRow(StatusBar, 1);
-        _sidebarHost.Children.Add(StatusBar);
 
         // macOS：与交通灯同排的一条 52px 顶部条，右侧放「收起侧栏」。
         //
@@ -454,14 +571,13 @@ public sealed class AppShell : UserControl
         // 挪进了自绘标题栏（同文件 52-58 行），侧栏品牌行高度归 0。
         if (OperatingSystem.IsMacOS())
         {
-            _sidebarHost.RowDefinitions = new RowDefinitions("Auto,*,Auto");
+            _sidebarHost.RowDefinitions = new RowDefinitions("Auto,*");
 
             var topStrip = BuildMacTopStrip();
             Grid.SetRow(topStrip, 0);
             _sidebarHost.Children.Insert(0, topStrip);
 
             Grid.SetRow(sidebarSlot, 1);
-            Grid.SetRow(StatusBar, 2);
         }
 
 
@@ -473,7 +589,9 @@ public sealed class AppShell : UserControl
             Child = _sidebarHost,
             BorderThickness = new Thickness(0, 0, 0.5, 0),
         };
+        DshTheme.Bind(sidebarFrame, Border.BackgroundProperty, () => DshTheme.SidebarFill);
         DshTheme.Bind(sidebarFrame, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        _sidebarFrame = sidebarFrame;
 
         Grid.SetColumn(sidebarFrame, 0);
         _columns.Children.Add(sidebarFrame);
@@ -498,8 +616,16 @@ public sealed class AppShell : UserControl
         Grid.SetColumn(_centerHost, 1);
         _columns.Children.Add(_centerHost);
 
-        // 右栏
-        _rightbarHost = SlotSingle(ReservedSlots.RightBar);
+        // 右栏：外包 0.5px 左侧细分隔线（与 _sidebarFrame 右侧 0.5px 分隔线对称，对齐 dsh）
+        var rightbarFrame = new Border
+        {
+            Child = SlotSingle(ReservedSlots.RightBar),
+            BorderThickness = new Thickness(0.5, 0, 0, 0),
+            ClipToBounds = true,
+        };
+        DshTheme.Bind(rightbarFrame, Border.BackgroundProperty, () => DshTheme.PageBackground);
+        DshTheme.Bind(rightbarFrame, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        _rightbarHost = rightbarFrame;
         Grid.SetColumn(_rightbarHost, 2);
         _columns.Children.Add(_rightbarHost);
 
@@ -534,26 +660,81 @@ public sealed class AppShell : UserControl
         if (bottom.ItemsSource is System.Collections.Specialized.INotifyCollectionChanged changed)
             changed.CollectionChanged += (_, _) => SyncBottomVisibility();
 
-        // 抽屉态（<768px）恢复按钮：浮在主区左上角（macOS 避开交通灯）
-        var drawerBtn = TitleBarIconButton(TKCode.Arc.Icons.Lucide.LucideIconKind.PanelLeft, "展开侧边栏");
-        drawerBtn.HorizontalAlignment = HorizontalAlignment.Left;
-        drawerBtn.VerticalAlignment = VerticalAlignment.Top;
-        drawerBtn.Margin = OperatingSystem.IsMacOS()
-            ? new Thickness(80, 10, 0, 0)
-            : new Thickness(8, 8, 0, 0);
-        drawerBtn.IsVisible = false;
-        drawerBtn.Click += (_, e) =>
+        // macOS 侧栏隐藏时的顶部前导控制组（dsh shell.leading / HeaderLeadingControls）：
+        // 紧贴交通灯右侧（x=78, y=10，高 28px，与 ConvHeader 48px 顶栏中心线 y=24 对齐）。
+        var expandBtn = TitleBarIconButton(
+            TKCode.Arc.Icons.Lucide.LucideIconKind.PanelLeft, "展开侧边栏（⌘B）");
+        expandBtn.Margin = default;
+        expandBtn.Click += (_, e) =>
         {
             e.Handled = true;
             ToggleSidebar();
         };
-        _drawerTrigger = drawerBtn;
 
-        // 三栏 + 右栏分隔条同处 Row 0，避免分隔条盖到 Row 1 的底部状态栏上
+        var newSessionBtn = TitleBarIconButton(
+            TKCode.Arc.Icons.Lucide.LucideIconKind.SquarePen, "新会话（⌘N）");
+        newSessionBtn.Margin = default;
+        newSessionBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            NewSessionRequested?.Invoke();
+        };
+
+        var leadingControls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(78, 12, 0, 0),
+            IsVisible = false,
+            Children = { expandBtn, newSessionBtn },
+        };
+        _leadingControls = leadingControls;
+
+        // 窗口右上角固定锚定的右栏展开/收起按钮（对齐 dsh 桌面端：与左栏顶部收起钮同处 y=12, 28×28 对称位置）
+        var rightbarToggleIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.PanelRight,
+            Size = 16,
+        };
+        DshTheme.Bind(rightbarToggleIcon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () =>
+            Layout.Rightbar > 0 ? DshTheme.LabelPrimary : DshTheme.LabelSecondary);
+        _rightbarToggleIcon = rightbarToggleIcon;
+
+        var rightbarShortcut = OperatingSystem.IsMacOS() ? "⌘\\" : "Ctrl+\\";
+        var rightbarToggleBtn = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Content = rightbarToggleIcon,
+            Width = 28,
+            Height = 28,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 12, 12, 0),
+            IsVisible = false,
+        };
+        AutomationProperties.SetAutomationId(rightbarToggleBtn, "RightbarToggleButton");
+        AutomationProperties.SetName(rightbarToggleBtn, $"展开右栏（{rightbarShortcut}）");
+        ToolTip.SetTip(rightbarToggleBtn, $"展开右栏（{rightbarShortcut}）");
+        rightbarToggleBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            ToggleRightbar();
+        };
+        _rightbarToggleBtn = rightbarToggleBtn;
+
+        // 三栏 + 左右分隔条同处 Row 0，避免分隔条盖到 Row 1 的底部状态栏上
+        _sidebarSplitter = BuildSidebarSplitter();
         _splitter = BuildRightSplitter();
         var bodyLayer = new Panel
         {
-            Children = { _columns, _splitter, drawerBtn },
+            Children = { _columns, _sidebarSplitter, _splitter, leadingControls, rightbarToggleBtn },
         };
 
         var stack = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
@@ -598,24 +779,62 @@ public sealed class AppShell : UserControl
     /// 覆盖整份设置会把用户拖过的列宽冲掉。
     /// </para>
     /// </remarks>
+    private AppSettings CloneWith(
+        double[]? paneSizes = null,
+        double? rightbarWidth = null,
+        double? sidebarWidth = null,
+        string? transcriptView = null,
+        string? collapseTiming = null,
+        string? foldedReplies = null,
+        string? activeWorkspace = null,
+        bool setActiveWorkspace = false,
+        string[]? recentWorkspaces = null,
+        bool setRecentWorkspaces = false,
+        string? sessionListMode = null,
+        string? pluginDirectory = null,
+        bool setPluginDirectory = false,
+        string? pluginFeedUrl = null,
+        bool setPluginFeedUrl = false,
+        string? themeAppearance = null,
+        double? windowWidth = null,
+        double? windowHeight = null,
+        int? windowX = null,
+        int? windowY = null,
+        bool? windowMaximized = null,
+        bool? notificationsEnabled = null,
+        bool? agentTeamEnabled = null,
+        AppSettings? source = null)
+    {
+        var s = source ?? _settings;
+        return new AppSettings
+        {
+            PaneSizes = paneSizes ?? s.PaneSizes,
+            RightbarWidth = rightbarWidth ?? s.RightbarWidth,
+            SidebarWidth = sidebarWidth ?? s.SidebarWidth,
+            TranscriptView = transcriptView ?? s.TranscriptView,
+            CollapseTiming = collapseTiming ?? s.CollapseTiming,
+            FoldedReplies = foldedReplies ?? s.FoldedReplies,
+            ActiveWorkspace = setActiveWorkspace ? activeWorkspace : s.ActiveWorkspace,
+            RecentWorkspaces = setRecentWorkspaces ? recentWorkspaces : s.RecentWorkspaces,
+            SessionListMode = sessionListMode ?? s.SessionListMode,
+            PluginDirectory = setPluginDirectory ? pluginDirectory : s.PluginDirectory,
+            PluginFeedUrl = setPluginFeedUrl ? pluginFeedUrl : s.PluginFeedUrl,
+            ThemeAppearance = themeAppearance ?? s.ThemeAppearance,
+            WindowWidth = windowWidth ?? s.WindowWidth,
+            WindowHeight = windowHeight ?? s.WindowHeight,
+            WindowX = windowX ?? s.WindowX,
+            WindowY = windowY ?? s.WindowY,
+            WindowMaximized = windowMaximized ?? s.WindowMaximized,
+            NotificationsEnabled = notificationsEnabled ?? s.NotificationsEnabled,
+            AgentTeamEnabled = agentTeamEnabled ?? s.AgentTeamEnabled,
+        };
+    }
+
     public void SaveWorkDetail(string mode, string timing, string replies)
     {
         try
         {
-            _settings = new AppSettings
-            {
-                PaneSizes = _settings.PaneSizes,
-                RightbarWidth = _settings.RightbarWidth,
-                TranscriptView = mode,
-                CollapseTiming = timing,
-                FoldedReplies = replies,
-                ActiveWorkspace = _settings.ActiveWorkspace,
-                RecentWorkspaces = _settings.RecentWorkspaces,
-                SessionListMode = _settings.SessionListMode,
-                PluginDirectory = _settings.PluginDirectory,
-                PluginFeedUrl = _settings.PluginFeedUrl,
-                ThemeAppearance = _settings.ThemeAppearance,
-            };
+            _settings = CloneWith(transcriptView: mode, collapseTiming: timing, foldedReplies: replies);
             _settings.Save(_store);
         }
         catch (Exception ex)
@@ -635,25 +854,61 @@ public sealed class AppShell : UserControl
                 "dark" => "dark",
                 _ => "system",
             };
-            _settings = new AppSettings
-            {
-                PaneSizes = _settings.PaneSizes,
-                RightbarWidth = _settings.RightbarWidth,
-                TranscriptView = _settings.TranscriptView,
-                CollapseTiming = _settings.CollapseTiming,
-                FoldedReplies = _settings.FoldedReplies,
-                ActiveWorkspace = _settings.ActiveWorkspace,
-                RecentWorkspaces = _settings.RecentWorkspaces,
-                SessionListMode = _settings.SessionListMode,
-                PluginDirectory = _settings.PluginDirectory,
-                PluginFeedUrl = _settings.PluginFeedUrl,
-                ThemeAppearance = normalized,
-            };
+            _settings = CloneWith(themeAppearance: normalized);
             _settings.Save(_store);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[shell] 保存主题外观失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>保存系统桌面通知开关。</summary>
+    public void SaveNotificationsEnabled(bool enabled)
+    {
+        try
+        {
+            _settings = CloneWith(notificationsEnabled: enabled);
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存通知偏好失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>保存「启用智能体团队协作」开关。</summary>
+    public void SaveAgentTeamEnabled(bool enabled)
+    {
+        try
+        {
+            _settings = CloneWith(agentTeamEnabled: enabled);
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存智能体团队协作偏好失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>保存主窗口尺寸、位置与最大化状态。</summary>
+    public void SaveWindowBounds(double width, double height, int? x, int? y, bool maximized)
+    {
+        try
+        {
+            var current = AppSettings.Load(_store);
+            _settings = CloneWith(
+                windowWidth: width >= 640 ? width : current.WindowWidth,
+                windowHeight: height >= 480 ? height : current.WindowHeight,
+                windowX: x ?? current.WindowX,
+                windowY: y ?? current.WindowY,
+                windowMaximized: maximized,
+                source: current);
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存窗口几何失败：{ex.Message}");
         }
     }
 
@@ -665,20 +920,12 @@ public sealed class AppShell : UserControl
     {
         try
         {
-            _settings = new AppSettings
-            {
-                PaneSizes = _settings.PaneSizes,
-                RightbarWidth = _settings.RightbarWidth,
-                TranscriptView = _settings.TranscriptView,
-                CollapseTiming = _settings.CollapseTiming,
-                FoldedReplies = _settings.FoldedReplies,
-                ActiveWorkspace = activeWorkspace,
-                RecentWorkspaces = recentWorkspaces.Count > 0 ? [.. recentWorkspaces] : null,
-                SessionListMode = WorkspaceCatalog.FormatMode(listMode),
-                PluginDirectory = _settings.PluginDirectory,
-                PluginFeedUrl = _settings.PluginFeedUrl,
-                ThemeAppearance = _settings.ThemeAppearance,
-            };
+            _settings = CloneWith(
+                activeWorkspace: activeWorkspace,
+                setActiveWorkspace: true,
+                recentWorkspaces: recentWorkspaces.Count > 0 ? [.. recentWorkspaces] : null,
+                setRecentWorkspaces: true,
+                sessionListMode: WorkspaceCatalog.FormatMode(listMode));
             _settings.Save(_store);
         }
         catch (Exception ex)
@@ -693,20 +940,9 @@ public sealed class AppShell : UserControl
         try
         {
             var normalized = WorkspaceCatalog.NormalizePath(pluginDirectory);
-            _settings = new AppSettings
-            {
-                PaneSizes = _settings.PaneSizes,
-                RightbarWidth = _settings.RightbarWidth,
-                TranscriptView = _settings.TranscriptView,
-                CollapseTiming = _settings.CollapseTiming,
-                FoldedReplies = _settings.FoldedReplies,
-                ActiveWorkspace = _settings.ActiveWorkspace,
-                RecentWorkspaces = _settings.RecentWorkspaces,
-                SessionListMode = _settings.SessionListMode,
-                PluginDirectory = normalized.Length > 0 ? normalized : null,
-                PluginFeedUrl = _settings.PluginFeedUrl,
-                ThemeAppearance = _settings.ThemeAppearance,
-            };
+            _settings = CloneWith(
+                pluginDirectory: normalized.Length > 0 ? normalized : null,
+                setPluginDirectory: true);
             _settings.Save(_store);
         }
         catch (Exception ex)
@@ -721,20 +957,7 @@ public sealed class AppShell : UserControl
         try
         {
             var normalized = string.IsNullOrWhiteSpace(feedUrl) ? null : feedUrl.Trim();
-            _settings = new AppSettings
-            {
-                PaneSizes = _settings.PaneSizes,
-                RightbarWidth = _settings.RightbarWidth,
-                TranscriptView = _settings.TranscriptView,
-                CollapseTiming = _settings.CollapseTiming,
-                FoldedReplies = _settings.FoldedReplies,
-                ActiveWorkspace = _settings.ActiveWorkspace,
-                RecentWorkspaces = _settings.RecentWorkspaces,
-                SessionListMode = _settings.SessionListMode,
-                PluginDirectory = _settings.PluginDirectory,
-                PluginFeedUrl = normalized,
-                ThemeAppearance = _settings.ThemeAppearance,
-            };
+            _settings = CloneWith(pluginFeedUrl: normalized, setPluginFeedUrl: true);
             _settings.Save(_store);
         }
         catch (Exception ex)
@@ -745,6 +968,107 @@ public sealed class AppShell : UserControl
 
     /// <summary>当前持久化的设置（只读，供上层回填界面）。</summary>
     public AppSettings Settings => _settings;
+
+    /// <summary>
+    /// 侧栏右边界分隔条：拖拽调整侧栏宽度（264..420px），松手后写入 <c>AppSettings.SidebarWidth</c>。
+    /// </summary>
+    private Border BuildSidebarSplitter()
+    {
+        var line = new Border
+        {
+            Width = 1,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        var hovered = false;
+        var dragging = false;
+
+        void UpdateLineStyle()
+        {
+            var active = hovered || dragging;
+            line.Width = active ? 2 : 1;
+            line.Background = active
+                ? DshTheme.Brush(DshTheme.Accent)
+                : Avalonia.Media.Brushes.Transparent;
+        }
+
+        DshTheme.Bind(line, UpdateLineStyle);
+
+        var splitter = new Border
+        {
+            Width = 6,
+            Background = Avalonia.Media.Brushes.Transparent,
+            Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.SizeWestEast),
+            IsVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Child = line,
+        };
+        AutomationProperties.SetName(splitter, "调整侧边栏宽度");
+
+        var startX = 0.0;
+        var startWidth = Columns.SidebarDefault;
+
+        splitter.PointerEntered += (_, _) => { hovered = true; UpdateLineStyle(); };
+        splitter.PointerExited += (_, _) => { hovered = false; UpdateLineStyle(); };
+
+        splitter.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(splitter).Properties.IsLeftButtonPressed) return;
+            dragging = true;
+            startX = e.GetPosition(this).X;
+            startWidth = Layout.Sidebar > 0 ? Layout.Sidebar : _sidebarWidth;
+            e.Pointer.Capture(splitter);
+            UpdateLineStyle();
+            e.Handled = true;
+        };
+
+        splitter.PointerMoved += (_, e) =>
+        {
+            if (!dragging) return;
+            var delta = e.GetPosition(this).X - startX;
+            _sidebarWidth = Columns.ClampWidth(startWidth + delta, Columns.SidebarMin, Columns.SidebarMax);
+            ApplyColumns();
+            e.Handled = true;
+        };
+
+        splitter.PointerReleased += (_, e) =>
+        {
+            if (!dragging) return;
+            dragging = false;
+            e.Pointer.Capture(null);
+            UpdateLineStyle();
+            e.Handled = true;
+
+            if (Layout.Sidebar > 0)
+            {
+                _sidebarWidth = Layout.Sidebar;
+                SaveSidebarWidth(Layout.Sidebar);
+            }
+        };
+
+        splitter.PointerCaptureLost += (_, _) =>
+        {
+            dragging = false;
+            if (Layout.Sidebar > 0) _sidebarWidth = Layout.Sidebar;
+            UpdateLineStyle();
+        };
+
+        return splitter;
+    }
+
+    private void SaveSidebarWidth(double width)
+    {
+        try
+        {
+            var current = AppSettings.Load(_store);
+            _settings = CloneWith(sidebarWidth: width, source: current);
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存侧栏宽度失败：{ex.Message}");
+        }
+    }
 
     /// <summary>
     /// 右栏左边界的分隔条（P8g M17：列宽可拖拽）。
@@ -870,20 +1194,7 @@ public sealed class AppShell : UserControl
         try
         {
             var current = AppSettings.Load(_store);
-            _settings = new AppSettings
-            {
-                PaneSizes = current.PaneSizes,
-                RightbarWidth = width,
-                TranscriptView = current.TranscriptView,
-                CollapseTiming = current.CollapseTiming,
-                FoldedReplies = current.FoldedReplies,
-                ActiveWorkspace = current.ActiveWorkspace,
-                RecentWorkspaces = current.RecentWorkspaces,
-                SessionListMode = current.SessionListMode,
-                PluginDirectory = current.PluginDirectory,
-                PluginFeedUrl = current.PluginFeedUrl,
-                ThemeAppearance = current.ThemeAppearance,
-            };
+            _settings = CloneWith(rightbarWidth: width, source: current);
             _settings.Save(_store);
         }
         catch (Exception ex)
@@ -976,7 +1287,8 @@ public sealed class AppShell : UserControl
     private Control BuildMacTopStrip()
     {
         var toggle = TitleBarIconButton(
-            TKCode.Arc.Icons.Lucide.LucideIconKind.PanelLeft, "折叠或展开侧边栏（⌘B）");
+            TKCode.Arc.Icons.Lucide.LucideIconKind.PanelLeft, "收起侧边栏（⌘B）");
+        toggle.Margin = default;
 
         toggle.Click += (_, e) =>
         {
@@ -999,10 +1311,10 @@ public sealed class AppShell : UserControl
 
         var framed = new Border
         {
+            Background = Brushes.Transparent,
             Padding = new Thickness(12, 0, 12, 2),
             Child = strip,
         };
-        _macTopStrip = framed;
 
         // 拖拽：条上空白处按下即拖窗口。指到按钮时不接管。
         framed.PointerPressed += (_, e) =>
@@ -1033,6 +1345,8 @@ public sealed class AppShell : UserControl
             },
             Width = Columns.SidebarControlRowHeight,
             Height = Columns.SidebarControlRowHeight,
+            MinWidth = 0,
+            MinHeight = 0,
             Padding = new Thickness(0),
             Margin = new Thickness(0, 0, 4, 0),
             CornerRadius = new CornerRadius(Columns.RadiusSm),
@@ -1064,10 +1378,38 @@ public sealed class AppShell : UserControl
     }
 
     /// <summary>
-    /// 标题栏的菜单按钮（应用 / 编辑）。
+    /// 标题栏的菜单按钮（Windows 专属：应用 / 编辑，附带真实 MenuFlyout）。
     /// </summary>
-    private static Control BuildMenuButton(string label)
+    private Control BuildMenuButton(string label)
     {
+        var flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
+
+        void AddMenuItem(string header, string actionKey)
+        {
+            var item = new MenuItem { Header = header };
+            item.Click += (_, _) => TitlebarActionRequested?.Invoke(actionKey);
+            flyout.Items.Add(item);
+        }
+
+        if (label == "应用")
+        {
+            AddMenuItem("新会话（Ctrl+N）", "new-session");
+            AddMenuItem("选择工作区…（Ctrl+O）", "open-workspace");
+            flyout.Items.Add(new Separator());
+            AddMenuItem("命令面板（Ctrl+K）", "command-palette");
+            AddMenuItem("设置（Ctrl+,）", "settings");
+            flyout.Items.Add(new Separator());
+            AddMenuItem("切换右栏", "toggle-rightbar");
+            AddMenuItem("退出", "quit");
+        }
+        else
+        {
+            AddMenuItem("清空当前消息流", "clear-conversation");
+            AddMenuItem("设置会话目标…", "edit-goal");
+            flyout.Items.Add(new Separator());
+            AddMenuItem("聚焦输入框", "focus-input");
+        }
+
         var button = new ArcButton
         {
             Variant = ButtonVariant.Ghost,
@@ -1079,19 +1421,15 @@ public sealed class AppShell : UserControl
                 VerticalAlignment = VerticalAlignment.Center,
             },
             Height = Columns.SidebarControlRowHeight,
+            MinWidth = 0,
+            MinHeight = 0,
             Padding = new Thickness(8, 0),
             Margin = new Thickness(0, 0, 2, 0),
             CornerRadius = new CornerRadius(Columns.RadiusSm),
             VerticalAlignment = VerticalAlignment.Center,
+            Flyout = flyout,
         };
         AutomationProperties.SetName(button, label);
-
-        // 菜单内容待接（P9）。先给出可见反馈，不让点击像坏了
-        button.Click += (_, e) =>
-        {
-            e.Handled = true;
-            Console.Error.WriteLine($"[ui] 菜单「{label}」尚未实现（P9 设置域）");
-        };
 
         return button;
     }

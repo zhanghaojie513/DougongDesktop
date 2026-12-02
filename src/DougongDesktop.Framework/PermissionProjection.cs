@@ -52,18 +52,53 @@ public static class PermissionProjection
         return new PermissionPresetState(currentKey, currentName, options);
     }
 
-    /// <summary>建一份默认预设表。</summary>
+    /// <summary>
+    /// DSH 桌面端三档权限预设表（对齐 dsh ui-permission-presets/src/client/presentation.ts 与 locales.ts）：
+    /// 仅可查看（read-only）/ 工作区内修改（workspace-write，默认）/ 完全权限（danger-full-access）。
+    /// </summary>
+    private static readonly PermissionPreset[] DshPresets =
+    [
+        new(
+            Key: "read-only",
+            Name: "仅可查看",
+            Description: "仅允许只读操作，涉及文件修改或外部命令时逐次询问。",
+            Policy: ApprovalPolicy.AskAlways),
+        new(
+            Key: "workspace-write",
+            Name: "工作区内修改",
+            Description: "允许常规只读操作，在工作区内按风险策略审批修改与命令。",
+            Policy: ApprovalPolicy.AskOnRisk),
+        new(
+            Key: "danger-full-access",
+            Name: "完全权限",
+            Description: "减少确认步骤，直接执行文件修改与外部命令（高风险）。",
+            Policy: ApprovalPolicy.Never),
+    ];
+
+    /// <summary>建一份与 DSH 桌面端一致的默认权限预设表。</summary>
     /// <remarks>
     /// <b>全进程只该调用一次</b>：同一个实例既要给审批链，也要给协议层。
     /// 建两份的后果是"界面切了、引擎没变"——SDK 侧明确列为唯一失败模式。
     /// </remarks>
     public static PermissionPresets CreatePresets(ApprovalPolicy policy) =>
-        PermissionPresets.CreateDefault(policy);
+        new(DshPresets, policy);
 
-    /// <summary>切档。未知键抛异常（SDK 刻意如此，避免"以为切了其实没切"）。</summary>
+    /// <summary>切档。兼容旧配置键名（interactive / unattended / full-access），未知键仍由 SDK 抛异常。</summary>
     public static Task<ApprovalPolicy> SwitchAsync(
-        PermissionPresets presets, string key, CancellationToken ct = default) =>
-        presets.SwitchAsync(key, ct);
+        PermissionPresets presets, string key, CancellationToken ct = default)
+    {
+        var normalized = NormalizePresetKey(key);
+        return presets.SwitchAsync(normalized, ct);
+    }
+
+    private static string NormalizePresetKey(string key) =>
+        key?.Trim().ToLowerInvariant() switch
+        {
+            "interactive" or "workspace_write" => "workspace-write",
+            "readonly" or "read_only" => "read-only",
+            "unattended" or "auto-allow" or "auto_allow" or "full-access" or "full_access" => "danger-full-access",
+            _ => key ?? string.Empty,
+        };
 
     /// <summary>当前档位键。</summary>
     public static string CurrentKey(PermissionPresets presets) => presets.CurrentKey;

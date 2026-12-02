@@ -18,8 +18,9 @@ public sealed class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        // 先初始化主题：MainWindow 构造时就要读 dsh 的底色
+        // 先初始化主题与全局不透明 ToolTip 皮肤：MainWindow 构造时就要读 dsh 的底色
         Shell.DshTheme.Initialize(this);
+        Shell.DshPopupSurface.InstallToolTipTheme(this);
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

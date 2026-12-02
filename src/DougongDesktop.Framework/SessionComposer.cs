@@ -1,8 +1,10 @@
+using System.Text.Json;
 using Dougong.Agent;
 using Dougong.Ai;
 using Dougong.Hosting;
 using DougongDesktop.Ipc;
 using Microsoft.Extensions.AI;
+using SessionSummary = DougongDesktop.Ipc.SessionSummary;
 
 namespace DougongDesktop.Framework;
 
@@ -47,6 +49,18 @@ public sealed record EngineOptions
     /// </para>
     /// </remarks>
     public int ContextWindowTokens { get; init; }
+
+    /// <summary>子智能体最大委派深度（1..5，默认 3）。</summary>
+    public int SubagentMaxDepth { get; init; } = 3;
+
+    /// <summary>子智能体最大并行数（1..8，默认 4）。</summary>
+    public int SubagentMaxConcurrency { get; init; } = 4;
+
+    /// <summary>API Key 来源标识（"local" / "env" / "none"）。</summary>
+    public string ApiKeySource { get; init; } = "none";
+
+    /// <summary>当前生效的提供商标识（如 deepseek / openai / anthropic / custom）。</summary>
+    public string? ProviderId { get; init; }
 
     /// <summary>
     /// 请求预留：本次请求期望的最大输出长度。
@@ -211,12 +225,7 @@ public sealed record EngineOptions
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(model))
             return null;
 
-        var protocol = Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_PROTOCOL") switch
-        {
-            "anthropic" => ChatProtocol.AnthropicMessages,
-            "responses" => ChatProtocol.OpenAiResponses,
-            _ => ChatProtocol.OpenAiChatCompletions,
-        };
+        var protocol = ParseProtocol(Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_PROTOCOL"));
 
         var window = ReadContextWindow(model);
 
@@ -225,6 +234,7 @@ public sealed record EngineOptions
             BaseUrl = baseUrl,
             Model = model,
             ApiKey = key,
+            ApiKeySource = string.IsNullOrWhiteSpace(key) ? "none" : "env",
             Protocol = protocol,
             MessagesPath = Environment.GetEnvironmentVariable("DOUGONG_ANTHROPIC_PATH"),
             ContextWindowTokens = window,
@@ -238,6 +248,241 @@ public sealed record EngineOptions
                     ".dougong-desktop", "sessions"),
         };
     }
+
+    /// <summary>
+    /// 启动加载顺序：本地持久化配置（<c>~/.dougong-desktop/provider-config.json</c>）优先，
+    /// 未配置的字段再回落到环境变量 <c>DOUGONG_PROVIDER_*</c>。
+    /// </summary>
+    public static EngineOptions? LoadStartup(string workspace, string? configPath = null)
+    {
+        var saved = ProviderConfigStore.Load(configPath);
+        var env = FromEnvironment();
+
+        if (saved is null)
+            return env is null ? null : env with { Workspace = workspace };
+
+        var baseUrl = !string.IsNullOrWhiteSpace(saved.BaseUrl)
+            ? saved.BaseUrl.Trim()
+            : env?.BaseUrl ?? string.Empty;
+        var model = !string.IsNullOrWhiteSpace(saved.Model)
+            ? saved.Model.Trim()
+            : env?.Model ?? string.Empty;
+        var protocol = !string.IsNullOrWhiteSpace(saved.Protocol)
+            ? ParseProtocol(saved.Protocol)
+            : env?.Protocol ?? ChatProtocol.OpenAiChatCompletions;
+
+        string? apiKey;
+        string keySource;
+        if (!string.IsNullOrWhiteSpace(saved.ApiKey))
+        {
+            apiKey = saved.ApiKey;
+            keySource = "local";
+        }
+        else if (!string.IsNullOrWhiteSpace(env?.ApiKey))
+        {
+            apiKey = env.ApiKey;
+            keySource = "env";
+        }
+        else
+        {
+            apiKey = null;
+            keySource = "none";
+        }
+
+        var depth = Math.Clamp(saved.SubagentMaxDepth ?? 3, 1, 5);
+        var conc = Math.Clamp(saved.SubagentMaxConcurrency ?? 4, 1, 8);
+
+        if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(model))
+        {
+            return new EngineOptions
+            {
+                BaseUrl = string.IsNullOrWhiteSpace(baseUrl) ? "https://invalid.invalid" : baseUrl,
+                Model = string.IsNullOrWhiteSpace(model) ? "(未配置)" : model,
+                ApiKey = apiKey,
+                ApiKeySource = keySource,
+                Protocol = protocol,
+                MessagesPath = saved.MessagesPath ?? env?.MessagesPath,
+                ContextWindowTokens = 0,
+                Workspace = workspace,
+                SubagentMaxDepth = depth,
+                SubagentMaxConcurrency = conc,
+            };
+        }
+
+        var window = saved.ContextWindowTokens is > 0
+            ? saved.ContextWindowTokens.Value
+            : ReadContextWindow(model);
+        var maxOut = saved.MaxOutputTokens is > 0
+            ? Math.Min(saved.MaxOutputTokens.Value, Math.Max(1, window / 4))
+            : ReadRequestReserve(window);
+
+        return new EngineOptions
+        {
+            BaseUrl = baseUrl,
+            Model = model,
+            ApiKey = apiKey,
+            ApiKeySource = keySource,
+            ProviderId = ResolveProviderId(baseUrl, saved.ActiveProviderId),
+            Protocol = protocol,
+            MessagesPath = saved.MessagesPath ?? env?.MessagesPath,
+            ContextWindowTokens = window,
+            MaxOutputTokens = maxOut,
+            Workspace = workspace,
+            SessionDirectory = env?.SessionDirectory ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".dougong-desktop", "sessions"),
+            SubagentMaxDepth = depth,
+            SubagentMaxConcurrency = conc,
+        };
+    }
+
+    /// <summary>根据 BaseUrl 与显式 ProviderId 解析规范化的提供商标识。</summary>
+    public static string ResolveProviderId(string? baseUrl, string? explicitProviderId = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitProviderId))
+            return explicitProviderId.Trim().ToLowerInvariant();
+
+        if (!string.IsNullOrWhiteSpace(baseUrl)
+            && !string.Equals(baseUrl, "https://invalid.invalid", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(baseUrl, UriKind.Absolute, out var target))
+        {
+            foreach (var (providerId, preset) in ProviderCatalog.AllPresets)
+            {
+                if (!Uri.TryCreate(preset.BaseUrl, UriKind.Absolute, out var known)) continue;
+                if (!string.Equals(known.Host, target.Host, StringComparison.OrdinalIgnoreCase)) continue;
+                var knownPath = known.AbsolutePath.TrimEnd('/');
+                var targetPath = target.AbsolutePath.TrimEnd('/');
+                if (knownPath.Length == 0 || targetPath.StartsWith(knownPath, StringComparison.OrdinalIgnoreCase))
+                    return providerId;
+            }
+        }
+
+        return "custom";
+    }
+
+    /// <summary>在内置目录里查找指定模型所属的提供商 ID；找不到返回 null。</summary>
+    public static string? FindProviderForModel(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return null;
+        foreach (var (providerId, preset) in ProviderCatalog.AllPresets)
+        {
+            if (preset.Models.Any(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase)))
+                return providerId;
+        }
+        return null;
+    }
+
+    public static ChatProtocol ParseProtocol(string? raw) => raw?.Trim().ToLowerInvariant() switch
+    {
+        "anthropic" => ChatProtocol.AnthropicMessages,
+        "responses" => ChatProtocol.OpenAiResponses,
+        _ => ChatProtocol.OpenAiChatCompletions,
+    };
+
+    public static string FormatProtocol(ChatProtocol protocol) => protocol switch
+    {
+        ChatProtocol.AnthropicMessages => "anthropic",
+        ChatProtocol.OpenAiResponses => "responses",
+        _ => "openai",
+    };
+
+    /// <summary>只报密钥形态（长度与前缀异常），绝不包含明文。</summary>
+    public static string? DescribeApiKeyShape(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return null;
+
+        var notes = new List<string> { $"{key.Length} 字符" };
+        if (key.StartsWith("sk-", StringComparison.Ordinal))
+            notes.Add("sk- 前缀");
+        else
+            notes.Add("非 sk- 前缀");
+
+        if (char.IsWhiteSpace(key[0]) || char.IsWhiteSpace(key[^1]))
+            notes.Add("首尾含空白字符");
+        if (key.Contains('"') || key.Contains('\''))
+            notes.Add("含引号");
+
+        return string.Join(" · ", notes);
+    }
+
+    public ProviderConfigSnapshot ToSnapshot(
+        bool isConfigured,
+        IReadOnlyList<SavedProviderProfile>? profiles = null,
+        IReadOnlyList<BuiltInProviderInfo>? builtInProviders = null)
+    {
+        var sourceLabel = ApiKeySource switch
+        {
+            "local" => "本地配置（~/.dougong-desktop/provider-config.json）",
+            "env" => "环境变量（DOUGONG_PROVIDER_KEY）",
+            _ => "未配置",
+        };
+        var displayBase = string.Equals(BaseUrl, "https://invalid.invalid", StringComparison.OrdinalIgnoreCase)
+            ? string.Empty
+            : BaseUrl;
+        var displayModel = string.Equals(Model, "(未配置)", StringComparison.Ordinal)
+            ? string.Empty
+            : Model;
+
+        return new ProviderConfigSnapshot(
+            BaseUrl: displayBase,
+            Model: displayModel,
+            Protocol: FormatProtocol(Protocol),
+            IsConfigured: isConfigured,
+            HasApiKey: !string.IsNullOrWhiteSpace(ApiKey),
+            ApiKeySource: sourceLabel,
+            ApiKeyLength: ApiKey?.Length ?? 0,
+            ApiKeyShapeSummary: DescribeApiKeyShape(ApiKey),
+            MessagesPath: MessagesPath,
+            ContextWindowTokens: ContextWindowTokens,
+            MaxOutputTokens: MaxOutputTokens,
+            SubagentMaxDepth: SubagentMaxDepth,
+            SubagentMaxConcurrency: SubagentMaxConcurrency,
+            ActiveProviderId: ResolveProviderId(displayBase, ProviderId),
+            Profiles: profiles,
+            BuiltInProviders: builtInProviders);
+    }
+
+    /// <summary>构建 SDK 内置全部第三方模型提供商元数据（来源 Dougong.Ai ProviderCatalog.AllPresets，不含密钥明文）。</summary>
+    public static IReadOnlyList<BuiltInProviderInfo> BuildBuiltInProviders() =>
+    [
+        .. ProviderCatalog.AllPresets
+            .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(kv =>
+            {
+                var preset = kv.Value;
+                var envVars = preset.ApiKeyNames is { Count: > 0 } names
+                    ? names
+                    : (!string.IsNullOrWhiteSpace(preset.ApiKeyName) ? [preset.ApiKeyName] : Array.Empty<string>());
+                var envVar = preset.ApiKeyName ?? envVars.FirstOrDefault();
+                var envDetected = envVars.Any(v => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(v)))
+                                  || (string.Equals(
+                                          ResolveProviderId(Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_BASE")),
+                                          kv.Key,
+                                          StringComparison.OrdinalIgnoreCase)
+                                      && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOUGONG_PROVIDER_KEY")));
+                return new BuiltInProviderInfo(
+                    ProviderId: kv.Key,
+                    BaseUrl: preset.BaseUrl,
+                    Protocol: FormatProtocol(preset.Protocol),
+                    ApiKeyEnvVar: envVar,
+                    EnvKeyDetected: envDetected,
+                    DefaultModel: preset.Models.FirstOrDefault()?.Id,
+                    DefaultModels:
+                    [
+                        .. preset.Models.Select(m => new ProviderModelEntry(
+                            Id: m.Id,
+                            DisplayName: string.IsNullOrWhiteSpace(m.DisplayName) ? m.Id : m.DisplayName,
+                            ContextWindow: m.ContextWindow > 0 ? m.ContextWindow : 128_000,
+                            MaxOutputTokens: m.MaxOutputTokens > 0 ? m.MaxOutputTokens : 8_192,
+                            SupportsTextInput: true,
+                            SupportsImageInput: m.SupportsImageInput,
+                            SupportsReasoning: m.SupportsReasoning,
+                            ReasoningEfforts: m.ReasoningEfforts)),
+                    ],
+                    DisplayName: preset.DisplayName,
+                    ApiKeyEnvVars: envVars.Count > 0 ? envVars : null);
+            }),
+    ];
 
     /// <summary>
     /// 校验容量配置自洽。
@@ -295,6 +540,162 @@ public sealed record EngineOptions
 }
 
 /// <summary>
+/// 本地模型提供商配置持久化（<c>~/.dougong-desktop/provider-config.json</c>）。
+/// Unix 平台自动设为 <c>0600</c>（仅当前用户读写），避免其他本机账户读取 API Key。
+/// </summary>
+public static class ProviderConfigStore
+{
+    public sealed record PersistedProviderProfile
+    {
+        public string? DisplayName { get; init; }
+        public bool IsCustom { get; init; }
+        public string? BaseUrl { get; init; }
+        public string? Protocol { get; init; }
+        public string? DefaultModel { get; init; }
+        public string? ApiKey { get; init; }
+        public string? MessagesPath { get; init; }
+        public string? RetryPolicy { get; init; }
+        public List<ProviderModelEntry>? CustomModels { get; init; }
+    }
+
+    public sealed record PersistedProviderConfig
+    {
+        public string? ActiveProviderId { get; init; }
+        public string? BaseUrl { get; init; }
+        public string? Model { get; init; }
+        public string? Protocol { get; init; }
+        public string? ApiKey { get; init; }
+        public string? MessagesPath { get; init; }
+        public int? ContextWindowTokens { get; init; }
+        public int? MaxOutputTokens { get; init; }
+        public int? SubagentMaxDepth { get; init; }
+        public int? SubagentMaxConcurrency { get; init; }
+        public string? PermissionPresetKey { get; init; }
+        public Dictionary<string, PersistedProviderProfile>? Profiles { get; init; }
+    }
+
+    /// <summary>生成所有已保存提供商的脱敏档案摘要（绝不包含原始 API Key）。</summary>
+    public static IReadOnlyList<SavedProviderProfile> BuildMaskedProfiles(
+        PersistedProviderConfig? persisted,
+        EngineOptions current)
+    {
+        var map = new Dictionary<string, SavedProviderProfile>(StringComparer.OrdinalIgnoreCase);
+
+        if (persisted?.Profiles is { Count: > 0 } savedProfiles)
+        {
+            foreach (var (rawId, prof) in savedProfiles)
+            {
+                if (string.IsNullOrWhiteSpace(rawId) || prof is null) continue;
+                var pid = rawId.Trim().ToLowerInvariant();
+                var hasLocalKey = !string.IsNullOrWhiteSpace(prof.ApiKey);
+                var envVarName = ProviderCatalog.AllPresets.TryGetValue(pid, out var preset)
+                    ? preset.ApiKeyName
+                    : null;
+                var hasEnvKey = !string.IsNullOrWhiteSpace(envVarName)
+                                && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(envVarName));
+                var hasKey = hasLocalKey || hasEnvKey;
+                var srcLabel = hasLocalKey
+                    ? "本地配置（~/.dougong-desktop/provider-config.json）"
+                    : hasEnvKey
+                        ? $"环境变量（{envVarName}）"
+                        : "未配置";
+                var keyForShape = hasLocalKey
+                    ? prof.ApiKey
+                    : (hasEnvKey ? Environment.GetEnvironmentVariable(envVarName!) : null);
+                var isCustom = prof.IsCustom || !ProviderCatalog.AllPresets.ContainsKey(pid);
+                map[pid] = new SavedProviderProfile(
+                    ProviderId: pid,
+                    BaseUrl: prof.BaseUrl ?? string.Empty,
+                    Protocol: string.IsNullOrWhiteSpace(prof.Protocol) ? "openai" : prof.Protocol,
+                    DefaultModel: prof.DefaultModel,
+                    HasApiKey: hasKey,
+                    ApiKeySource: srcLabel,
+                    ApiKeyShapeSummary: EngineOptions.DescribeApiKeyShape(keyForShape),
+                    DisplayName: !string.IsNullOrWhiteSpace(prof.DisplayName) ? prof.DisplayName : pid,
+                    IsCustom: isCustom,
+                    RetryPolicy: prof.RetryPolicy,
+                    CustomModels: prof.CustomModels);
+            }
+        }
+
+        // 确保当前生效的提供商（即便来自环境变量）也在档案列表里可见
+        var activeId = EngineOptions.ResolveProviderId(current.BaseUrl, current.ProviderId);
+        var activeBase = string.Equals(current.BaseUrl, "https://invalid.invalid", StringComparison.OrdinalIgnoreCase)
+            ? string.Empty
+            : current.BaseUrl;
+        if (!string.IsNullOrWhiteSpace(activeBase) && !map.ContainsKey(activeId))
+        {
+            var hasKey = !string.IsNullOrWhiteSpace(current.ApiKey);
+            var srcLabel = current.ApiKeySource switch
+            {
+                "local" => "本地配置（~/.dougong-desktop/provider-config.json）",
+                "env" => "环境变量（DOUGONG_PROVIDER_KEY）",
+                _ => "未配置",
+            };
+            map[activeId] = new SavedProviderProfile(
+                ProviderId: activeId,
+                BaseUrl: activeBase,
+                Protocol: EngineOptions.FormatProtocol(current.Protocol),
+                DefaultModel: string.Equals(current.Model, "(未配置)", StringComparison.Ordinal) ? null : current.Model,
+                HasApiKey: hasKey,
+                ApiKeySource: srcLabel,
+                ApiKeyShapeSummary: EngineOptions.DescribeApiKeyShape(current.ApiKey));
+        }
+
+        return [.. map.Values.OrderBy(p => p.ProviderId, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    public static string DefaultPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".dougong-desktop", "provider-config.json");
+
+    public static PersistedProviderConfig? Load(string? path = null)
+    {
+        var target = path ?? DefaultPath;
+        if (!File.Exists(target)) return null;
+        try
+        {
+            var raw = File.ReadAllText(target);
+            return JsonSerializer.Deserialize<PersistedProviderConfig>(raw, Json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void Save(PersistedProviderConfig config, string? path = null)
+    {
+        var target = path ?? DefaultPath;
+        var dir = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        var temp = target + ".tmp";
+        var text = JsonSerializer.Serialize(config, Json);
+        File.WriteAllText(temp, text);
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+            catch
+            {
+                // 文件系统不支持 POSIX 权限时继续落盘
+            }
+        }
+        File.Move(temp, target, overwrite: true);
+    }
+}
+
+/// <summary>
 /// 把一个 SDK 内核装配成可用的会话运行时。
 /// </summary>
 /// <remarks>
@@ -308,20 +709,164 @@ public sealed record EngineOptions
 /// </remarks>
 public sealed class SessionComposer : IDisposable
 {
-    private readonly EngineOptions _options;
-    private readonly IChatClient? _client;
+    private static readonly HttpClient SharedWebFetchClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(30),
+    };
+
+    private readonly object _gate = new();
+    private readonly SemaphoreSlim _memoryGate = new(1, 1);
+    private EngineOptions _options;
+    private IChatClient? _client;
+    private MemoryStore? _memoryStore;
+    private IMemoryInjector? _memoryInjector;
+
+    public static string DefaultMemoryPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".dougong-desktop", "memory.jsonl");
+
+    private async Task<MemoryStore> EnsureMemoryStoreAsync(CancellationToken cancellationToken)
+    {
+        if (_memoryStore is not null) return _memoryStore;
+        await _memoryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_memoryStore is not null) return _memoryStore;
+            var path = DefaultMemoryPath;
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            _memoryStore = await MemoryStore.OpenAsync(path, cancellationToken).ConfigureAwait(false);
+            _memoryInjector = new StoreMemoryInjector(_memoryStore, () => DateTimeOffset.UtcNow);
+            return _memoryStore;
+        }
+        finally
+        {
+            _memoryGate.Release();
+        }
+    }
+
+    /// <summary>列出全部 L1 偏好记忆并附带当前工作区生效诊断。</summary>
+    public async Task<IReadOnlyList<MemoryEntryInfo>> ListMemoriesAsync(
+        string workspace, CancellationToken cancellationToken = default)
+    {
+        var store = await EnsureMemoryStoreAsync(cancellationToken).ConfigureAwait(false);
+        var artifacts = await store.ReadArtifactsAsync(cancellationToken).ConfigureAwait(false);
+        var now = DateTimeOffset.UtcNow;
+
+        return
+        [
+            .. artifacts.Values
+                .Where(a => a.State != MemoryArtifactState.Revoked)
+                .OrderByDescending(a => a.CreatedAt)
+                .Select(a =>
+                {
+                    var why = MemoryDiagnostics.WhyInactive(a, workspace, now);
+                    return new MemoryEntryInfo(
+                        ArtifactId: a.ArtifactId,
+                        Key: a.Key,
+                        Value: a.Value,
+                        Scope: a.Scope == MemoryScope.Workspace ? "workspace" : "user",
+                        Workspace: a.Workspace,
+                        State: a.State.ToString().ToLowerInvariant(),
+                        IsActive: why is null,
+                        InactiveReason: why,
+                        CreatedAt: a.CreatedAt);
+                }),
+        ];
+    }
+
+    /// <summary>新增或更新一条用户明确批准并启用的 L1 偏好记忆。</summary>
+    public async Task<IReadOnlyList<MemoryEntryInfo>> SaveMemoryAsync(
+        string key,
+        string value,
+        string scope,
+        string workspace,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(value))
+            throw new ArgumentException("记忆键与内容均不能为空。");
+
+        var store = await EnsureMemoryStoreAsync(cancellationToken).ConfigureAwait(false);
+        var cleanKey = key.Trim();
+        var cleanValue = value.Trim();
+        var memScope = string.Equals(scope, "workspace", StringComparison.OrdinalIgnoreCase)
+            ? MemoryScope.Workspace
+            : MemoryScope.User;
+        var ws = memScope == MemoryScope.Workspace ? workspace : string.Empty;
+
+        var existing = await store.ReadArtifactsAsync(cancellationToken).ConfigureAwait(false);
+        var match = existing.Values.FirstOrDefault(a =>
+            string.Equals(a.Key, cleanKey, StringComparison.OrdinalIgnoreCase)
+            && a.Scope == memScope
+            && string.Equals(a.Workspace ?? string.Empty, ws ?? string.Empty, StringComparison.OrdinalIgnoreCase));
+
+        var artifactId = match?.ArtifactId ?? $"mem-{Guid.NewGuid():N}"[..16];
+        var nextVersion = (match?.Version ?? 0) + 1;
+        var hash = MemoryArtifact.ComputeHash(cleanKey, cleanValue);
+
+        var artifact = new MemoryArtifact(
+            ArtifactId: artifactId,
+            Version: nextVersion,
+            ContentHash: hash,
+            Key: cleanKey,
+            Value: cleanValue,
+            Scope: memScope,
+            Workspace: ws,
+            SourceTaskId: "desktop-user",
+            CreatedAt: DateTimeOffset.UtcNow,
+            State: MemoryArtifactState.Enabled,
+            ExpiresAt: null,
+            ApprovedBy: "user");
+
+        await store.PutAsync(artifact, cancellationToken).ConfigureAwait(false);
+        return await ListMemoriesAsync(workspace, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>撤销指定记忆条目（写一条 Revoked 版本，保留审计轨迹）。</summary>
+    public async Task<IReadOnlyList<MemoryEntryInfo>> DeleteMemoryAsync(
+        string artifactId,
+        string workspace,
+        CancellationToken cancellationToken = default)
+    {
+        var store = await EnsureMemoryStoreAsync(cancellationToken).ConfigureAwait(false);
+        var existing = await store.ReadArtifactsAsync(cancellationToken).ConfigureAwait(false);
+        if (existing.TryGetValue(artifactId, out var match))
+        {
+            var revoked = new MemoryArtifact(
+                ArtifactId: match.ArtifactId,
+                Version: match.Version + 1,
+                ContentHash: match.ContentHash,
+                Key: match.Key,
+                Value: match.Value,
+                Scope: match.Scope,
+                Workspace: match.Workspace,
+                SourceTaskId: match.SourceTaskId,
+                CreatedAt: DateTimeOffset.UtcNow,
+                State: MemoryArtifactState.Revoked,
+                ExpiresAt: match.ExpiresAt,
+                ApprovedBy: match.ApprovedBy);
+            await store.PutAsync(revoked, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await ListMemoriesAsync(workspace, cancellationToken).ConfigureAwait(false);
+    }
 
     public SessionComposer(EngineOptions options)
     {
         _options = options;
+        _client = CreateClient(options);
+    }
 
-        // 没有密钥时不建连接器，但也不抛错。
-        // 理由：Host 必须能起来，否则 UI 连不上、用户看不到"未配置"提示。
-        // 失败推迟到建会话时，并给出明确原因（见 CreateAsync）。
-        if (string.IsNullOrWhiteSpace(options.ApiKey))
+    private static IChatClient? CreateClient(EngineOptions options)
+    {
+        // 没有密钥或地址未配置时不建连接器，但也不抛错。
+        if (string.IsNullOrWhiteSpace(options.ApiKey)
+            || string.IsNullOrWhiteSpace(options.BaseUrl)
+            || string.Equals(options.BaseUrl, "https://invalid.invalid", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(options.Model)
+            || string.Equals(options.Model, "(未配置)", StringComparison.Ordinal))
         {
-            _client = null;
-            return;
+            return null;
         }
 
         var config = new ChatProviderConfig
@@ -334,14 +879,38 @@ public sealed class SessionComposer : IDisposable
         };
 
         // 必须走"显式传密钥"的重载。
-        // 另一个重载 Create(config, HttpClient?) 从 config.ApiKeyEnvironmentVariable
-        // 指向的环境变量读密钥——这里那是 null，密钥会变成空字符串，
-        // 表现为每次请求都 401 而看不出原因。
-        _client = ChatClientFactory.Create(config, options.ApiKey);
+        return ChatClientFactory.Create(config, options.ApiKey);
+    }
+
+    /// <summary>当前生效的引擎配置。</summary>
+    public EngineOptions Options
+    {
+        get { lock (_gate) return _options; }
     }
 
     /// <summary>是否配置了可用的模型连接。</summary>
-    public bool IsConfigured => _client is not null;
+    public bool IsConfigured
+    {
+        get { lock (_gate) return _client is not null; }
+    }
+
+    /// <summary>
+    /// 热更新模型提供商配置并重建底层连接器，无需重启引擎进程。
+    /// 校验失败时保持原配置不变。
+    /// </summary>
+    public void Reconfigure(EngineOptions next)
+    {
+        next.Validate();
+        var nextClient = CreateClient(next);
+        IChatClient? previous;
+        lock (_gate)
+        {
+            previous = _client;
+            _options = next;
+            _client = nextClient;
+        }
+        previous?.Dispose();
+    }
 
     /// <summary>
     /// 建一个会话运行时。
@@ -372,14 +941,21 @@ public sealed class SessionComposer : IDisposable
         CancellationToken cancellationToken = default,
         Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>>? askUserQuestion = null)
     {
+        IChatClient? client;
+        EngineOptions currentOptions;
+        lock (_gate)
+        {
+            client = _client;
+            currentOptions = _options;
+        }
+
         // 未配置时在建会话这一步失败，而不是在构造时抛——
         // 这样 Host 能起来、UI 能看到"未配置"，用户知道要做什么。
-        if (_client is null)
+        if (client is null)
         {
             var detail =
-                "未配置模型连接：缺少 DOUGONG_PROVIDER_KEY。" +
-                "当前版本密钥从环境变量读（DOUGONG_PROVIDER_KEY），不落盘。" +
-                "请设置后重启引擎；P9 之后也可在设置里填，存入系统凭据管理器。";
+                "未配置模型连接：请打开「设置 → 模型」填写服务地址、模型名与 API Key（保存即生效），" +
+                "或通过环境变量 DOUGONG_PROVIDER_BASE / DOUGONG_PROVIDER_MODEL / DOUGONG_PROVIDER_KEY 配置。";
             await emitEngineEvent(new EngineStatusEvent
             {
                 Sequence = 0,
@@ -389,9 +965,8 @@ public sealed class SessionComposer : IDisposable
             throw new InvalidOperationException(detail);
         }
 
-        var client = _client;
-        Directory.CreateDirectory(_options.SessionDirectory);
-        var storePath = Path.Combine(_options.SessionDirectory, $"{sessionId}.jsonl");
+        Directory.CreateDirectory(currentOptions.SessionDirectory);
+        var storePath = Path.Combine(currentOptions.SessionDirectory, $"{sessionId}.jsonl");
 
         // 会话存储：单写者租约，被占用时抛 IOException 而不是静默覆盖。
         JsonlAgentStore? store = null;
@@ -412,6 +987,35 @@ public sealed class SessionComposer : IDisposable
             throw;
         }
 
+        // 从持久化 JSONL 重放已有历史（新建会话时为空列表，重启或模型热切换后重开会话时无损还原）。
+        IReadOnlyList<TurnSnapshot> recoveredTurns = [];
+        var existingMeta = SessionIndexStore.ReadMetadata(currentOptions.SessionDirectory, sessionId);
+        var fallbackTime = existingMeta?.UpdatedAt
+            ?? (File.Exists(storePath)
+                ? new DateTimeOffset(File.GetLastWriteTimeUtc(storePath), TimeSpan.Zero).ToLocalTime()
+                : DateTimeOffset.Now);
+        try
+        {
+            var recovered = await SessionRecovery.ReplayAsync(store, cancellationToken).ConfigureAwait(false);
+            if (recovered.HistoryForResume.Count > 0)
+            {
+                recoveredTurns = SessionIndexStore.ReconstructTurns(recovered.HistoryForResume, fallbackTime);
+                if (string.IsNullOrWhiteSpace(title) || string.Equals(title, "新会话", StringComparison.Ordinal))
+                {
+                    var derivedTitle = SessionTitle.FromHistory(recovered.HistoryForResume);
+                    if (!string.IsNullOrWhiteSpace(derivedTitle)
+                        && !string.Equals(derivedTitle, SessionTitle.Empty, StringComparison.Ordinal))
+                    {
+                        title = derivedTitle;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[framework] 重放会话 {sessionId} 失败，以空视图打开：{ex.Message}");
+        }
+
         // **延迟解析 dispatcherAccessor**：createDispatcher 先于 createRuntime 执行，
         // 而派发子 agent 需要一个"按请求造独立运行时"的工厂，那要用到
         // 只有 createRuntime 才有 accessor。用一个稍后赋值的闭包变量绕开——
@@ -419,6 +1023,24 @@ public sealed class SessionComposer : IDisposable
         IDispatcherAccessor? dispatcherAccessorRef = null;
         var sessionGoal = new SessionGoal();
         var sessionJobs = new JobRegistry(workspace);
+        var skillDiscovery = CreateSkillDiscovery(workspace);
+        var workingDirectory = new WorkingDirectory(workspace, workspace);
+        IMemoryInjector? memoryInjector = null;
+        try
+        {
+            await EnsureMemoryStoreAsync(cancellationToken).ConfigureAwait(false);
+            memoryInjector = _memoryInjector;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[framework] 初始化 MemoryStore 失败（不阻塞会话创建）：{ex.Message}");
+        }
+        var promptBuilder = new SystemPromptBuilder();
+        promptBuilder.Add(new WorkspaceSection());
+        promptBuilder.Add(new WorkspaceInstructionsSection());
+        promptBuilder.Add(new FileToolPolicySection());
+        if (AgentPresetStore.GetActive() is { SystemPrompt: { Length: > 0 } } activePreset)
+            promptBuilder.Add(new AgentPresetPromptSection(activePreset.Name, activePreset.SystemPrompt));
 
         var kernelHost = await KernelAgentHost.CreateAsync(
             store,
@@ -434,13 +1056,24 @@ public sealed class SessionComposer : IDisposable
                     // 子运行时工厂：**与主对话独立、但共享底层 client 与 store**。
                     // 独立是必须的——共用运行时会让子 agent 的中间消息进入
                     // 主上下文，正好抵消了这个能力（SDK 明确要求）。
-                    request => new LoopAgentRuntime(
-                        client!,
-                        dispatcherAccessorRef!,
-                        resolvedStore),
+                    request =>
+                    {
+                        var subLoop = new LoopAgentRuntime(
+                            client!,
+                            dispatcherAccessorRef!,
+                            resolvedStore)
+                        {
+                            PromptBuilder = promptBuilder,
+                            Directory = workingDirectory,
+                            Skills = skillDiscovery,
+                            Spill = new SpillStore(workspace),
+                        };
+                        return subLoop;
+                    },
                     askUserQuestion,
                     sessionGoal,
-                    sessionJobs);
+                    sessionJobs,
+                    skillDiscovery);
                 return Task.FromResult<IToolDispatcher>(dispatcher);
             },
             createRuntime: (dispatcherAccessor, resolvedStore) =>
@@ -450,41 +1083,73 @@ public sealed class SessionComposer : IDisposable
 
                 // 三个压缩参数必须一起传。SDK 的 host-layering-decision.md §4.4
                 // 把这件事列为"装配容易漏"的实例：缺一个就**静默不压缩**。
-                //
-                // 之前只传了前三个参数，压缩在生产路径上从未生效——
-                // 历史无限增长直到撞 provider 窗口上限报 400，而用户看不到任何征兆。
-                if (contextWindowTokens is not > 0)
-                {
-                    // 没配窗口就不压。这是明确选择，不是漏传：
-                    // 没有容量信息时压缩阈值无从计算，宁可如实不压。
-                    return new LoopAgentRuntime(client, dispatcherAccessor, resolvedStore);
-                }
-
-                return new LoopAgentRuntime(
-                    client,
-                    dispatcherAccessor,
-                    resolvedStore,
-                    new ContextLimits
+                return contextWindowTokens is not > 0
+                    ? new LoopAgentRuntime(client, dispatcherAccessor, resolvedStore)
                     {
-                        ContextWindowTokens = contextWindowTokens,
-
-                        // 请求预留 = 这次请求期望的最大输出长度，是**固定值**，
-                        // 与模型能力表里的 MaxOutputTokens 无关。
-                        // 后者是"模型最多能输出多少"（实测占窗口 32%–38%），
-                        // 拿它当预留会把预算吃掉三分之一——压缩因此过早触发。
-                        RequestOutputReserve = requestOutputReserve,
-                    },
-                    new SlidingWindowCompactor(preservedHead: 2, preservedTail: 6),
-                    (transcript, ct) => SummarizeAsync(client, transcript, ct));
+                        PromptBuilder = promptBuilder,
+                        Directory = workingDirectory,
+                        Skills = skillDiscovery,
+                        Goal = sessionGoal,
+                        Spill = new SpillStore(workspace),
+                        Memory = memoryInjector,
+                        MemoryWorkspace = workspace,
+                    }
+                    : new LoopAgentRuntime(
+                        client,
+                        dispatcherAccessor,
+                        resolvedStore,
+                        new ContextLimits
+                        {
+                            ContextWindowTokens = contextWindowTokens,
+                            RequestOutputReserve = requestOutputReserve,
+                        },
+                        new SlidingWindowCompactor(preservedHead: 2, preservedTail: 6),
+                        (transcript, ct) => SummarizeAsync(client, transcript, ct))
+                    {
+                        PromptBuilder = promptBuilder,
+                        Directory = workingDirectory,
+                        Skills = skillDiscovery,
+                        Goal = sessionGoal,
+                        Spill = new SpillStore(workspace),
+                        Memory = memoryInjector,
+                        MemoryWorkspace = workspace,
+                    };
             },
             approver: approver,
             diagnostics: Console.Error,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         var runtime = kernelHost.ResolveRuntime();
+        var sessionDir = currentOptions.SessionDirectory;
 
-        return new SessionRuntime(
-            sessionId, title, workspace, runtime, _options.Model, nextSequence, sessionGoal, sessionJobs);
+        void PersistMetadata(SessionRuntime sr)
+        {
+            var summary = sr.Summary();
+            SessionIndexStore.SaveMetadata(sessionDir, new SessionIndexStore.SessionMetadata(
+                Id: summary.Id,
+                Title: summary.Title,
+                Workspace: summary.Workspace,
+                UpdatedAt: summary.UpdatedAt,
+                ItemCount: summary.ItemCount));
+        }
+
+        var sessionRuntime = new SessionRuntime(
+            sessionId,
+            title,
+            workspace,
+            runtime,
+            currentOptions.Model,
+            nextSequence,
+            sessionGoal,
+            sessionJobs,
+            store: store,
+            owner: kernelHost as IAsyncDisposable,
+            initialTurns: recoveredTurns,
+            initialUpdatedAt: fallbackTime,
+            onMetadataChanged: PersistMetadata);
+
+        PersistMetadata(sessionRuntime);
+        return sessionRuntime;
     }
 
     /// <summary>
@@ -519,26 +1184,9 @@ public sealed class SessionComposer : IDisposable
     }
 
     /// <summary>
-    /// 注册内置工具。
+    /// 注册内置工具：完整接入 SDK 文件读写/搜索/命令/网页抓取工具集，
+    /// 全部经由 <see cref="ToolDispatcher"/> 与审批策略守卫。
     /// </summary>
-    /// <remarks>
-    /// 这里刻意只有三个只读/低风险工具。写文件、执行命令属于"产品决策"
-    /// （SDK 的 host-layering-decision.md 明确说不进 SDK），
-    /// 要等桌面端真正需要时再加，而不是先塞满。
-    /// </remarks>
-    /// <summary>
-    /// 注册内置工具。
-    /// </summary>
-    /// <param name="registry">
-    /// 子 agent 注册表。**必须与协议层用的是同一个实例**——
-    /// 传 null 就不注册子 agent 工具（协议层会看到空列表）。
-    /// </param>
-    /// <remarks>
-    /// <b>为什么 registry 要从外面传进来而不是在这里 new</b>：
-    /// SDK 侧明确指出"建两份"是唯一失败模式——工具用一个、协议层用一个，
-    /// <c>subagent/list</c> 就永远返回空，而额度照样在烧。
-    /// 所以本方法的职责只是"把它交给工具"，不是"创建它"。
-    /// </remarks>
     private static void RegisterBuiltInTools(
         IToolDispatcher dispatcher,
         string workspace,
@@ -548,10 +1196,18 @@ public sealed class SessionComposer : IDisposable
         Func<AgentRunRequest, IAgentRuntime> subagentRuntimeFactory,
         Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>>? askUserQuestion = null,
         SessionGoal? sessionGoal = null,
-        JobRegistry? sessionJobs = null)
+        JobRegistry? sessionJobs = null,
+        SkillDiscovery? skillDiscovery = null)
     {
-        dispatcher.Register(new ReadFileTool(workspace));
+        var fs = new LocalFileSystem(workspace);
+        dispatcher.Register(new Dougong.Agent.ReadFileTool(fs));
+        dispatcher.Register(new WriteFileTool(fs));
+        dispatcher.Register(new EditFileTool(fs));
+        dispatcher.Register(new GlobTool(fs));
+        dispatcher.Register(new GrepTool(fs));
         dispatcher.Register(new ListDirectoryTool(workspace));
+        dispatcher.Register(new ShellTool(workspace));
+        dispatcher.Register(new WebFetchTool(SharedWebFetchClient));
         dispatcher.Register(PlanTools.Create());
 
         if (sessionGoal is not null)
@@ -569,7 +1225,7 @@ public sealed class SessionComposer : IDisposable
             dispatcher.Register(new JobListTool(sessionJobs, sessionId));
         }
 
-        dispatcher.Register(new SkillTool(CreateSkillDiscovery(workspace)));
+        dispatcher.Register(new SkillTool(skillDiscovery ?? CreateSkillDiscovery(workspace)));
 
         if (askUserQuestion is not null)
             dispatcher.Register(new AskUserQuestionTool(askUserQuestion, sessionId));
@@ -620,5 +1276,552 @@ public sealed class SessionComposer : IDisposable
         ];
     }
 
-    public void Dispose() => _client?.Dispose();
+    public void Dispose()
+    {
+        _client?.Dispose();
+        if (_memoryStore is not null)
+        {
+            try { _memoryStore.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            catch { /* 忽略释放异常 */ }
+            _memoryStore = null;
+        }
+        _memoryGate.Dispose();
+    }
+}
+
+/// <summary>MCP 服务配置本地持久化（<c>~/.dougong-desktop/mcp-servers.json</c>）。</summary>
+public static class McpServerConfigStore
+{
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    public static string DefaultPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".dougong-desktop", "mcp-servers.json");
+
+    public static IReadOnlyList<McpServerConfig> Load(string? path = null)
+    {
+        var target = path ?? DefaultPath;
+        if (!File.Exists(target)) return [];
+        try
+        {
+            return JsonSerializer.Deserialize<List<McpServerConfig>>(File.ReadAllText(target), Json) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public static void Save(IReadOnlyList<McpServerConfig> servers, string? path = null)
+    {
+        var target = path ?? DefaultPath;
+        var dir = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var temp = target + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(servers, Json));
+        File.Move(temp, target, overwrite: true);
+    }
+}
+
+/// <summary>定时自动化任务持久化（<c>~/.dougong-desktop/scheduled-tasks.json</c>）。</summary>
+public static class ScheduledTaskStore
+{
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    public static string DefaultPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".dougong-desktop", "scheduled-tasks.json");
+
+    public static IReadOnlyList<ScheduledTaskInfo> Load(string? path = null)
+    {
+        var target = path ?? DefaultPath;
+        if (!File.Exists(target)) return [];
+        try
+        {
+            return JsonSerializer.Deserialize<List<ScheduledTaskInfo>>(File.ReadAllText(target), Json) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public static void Save(IReadOnlyList<ScheduledTaskInfo> tasks, string? path = null)
+    {
+        var target = path ?? DefaultPath;
+        var dir = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var temp = target + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(tasks, Json));
+        File.Move(temp, target, overwrite: true);
+    }
+}
+
+/// <summary>将激活的 Agent 预设系统提示词作为独立分节注入 <see cref="SystemPromptBuilder"/>。</summary>
+internal sealed class AgentPresetPromptSection(string name, string content) : ISystemPromptSection
+{
+    public string Name => $"agent-preset:{name}";
+    public int Order => 150;
+
+    public ValueTask<string?> BuildAsync(SystemPromptContext context, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult<string?>($"# Agent 预设：{name}\n\n{content}");
+}
+
+/// <summary>Agent 预设持久化存储（<c>~/.dougong-desktop/agent-presets.json</c>）。</summary>
+public static class AgentPresetStore
+{
+    private sealed record PersistedPresetDocument(
+        string? ActivePresetId,
+        List<AgentPresetInfo>? CustomPresets);
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    // 对齐 DSH ui-agent-preset/src/client/locales.ts:95-103（保留 builtin-general ID 兼容旧配置）
+    private static readonly AgentPresetInfo[] BuiltInPresets =
+    [
+        new(
+            Id: "builtin-general",
+            Name: "标准模式",
+            Description: "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。",
+            SystemPrompt: string.Empty,
+            IsBuiltIn: true),
+        new(
+            Id: "builtin-ptc",
+            Name: "PTC 模式",
+            Description: "包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。",
+            SystemPrompt: "你运行在 PTC 批量工具协作模式。优先并行或批量调用检索、读取与脚本工具，对多源结果先完成筛选、去重、统计与结构化汇总，再输出结论。",
+            IsBuiltIn: true),
+        new(
+            Id: "builtin-minimal",
+            Name: "极简模式",
+            Description: "Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。",
+            SystemPrompt: "你运行在极简模式。尽量只使用最直接的终端命令与基础读取能力完成任务，保持上下文精炼与回复克制。",
+            IsBuiltIn: true),
+        new(
+            Id: "builtin-creator",
+            Name: "创造模式",
+            Description: "用对话定制工作台：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。",
+            SystemPrompt: "你运行在创造模式。帮助用户设计、编写与验证插件、工作流、自定义工具组合和 Agent 预设模式。",
+            IsBuiltIn: true),
+    ];
+
+    public static string DefaultPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".dougong-desktop", "agent-presets.json");
+
+    public static (IReadOnlyList<AgentPresetInfo> Presets, string? ActiveId) Load(string? path = null)
+    {
+        PersistedPresetDocument? doc = null;
+        var target = path ?? DefaultPath;
+        if (File.Exists(target))
+        {
+            try { doc = JsonSerializer.Deserialize<PersistedPresetDocument>(File.ReadAllText(target), Json); }
+            catch { doc = null; }
+        }
+
+        var rawActiveId = string.IsNullOrWhiteSpace(doc?.ActivePresetId) ? "builtin-general" : doc!.ActivePresetId;
+        var customList = doc?.CustomPresets?.Where(c => !string.IsNullOrWhiteSpace(c.Id) && BuiltInPresets.All(b => b.Id != c.Id)).ToList() ?? [];
+        var activeId = BuiltInPresets.Any(b => b.Id == rawActiveId) || customList.Any(c => c.Id == rawActiveId)
+            ? rawActiveId
+            : "builtin-general";
+        var all = new List<AgentPresetInfo>();
+        foreach (var b in BuiltInPresets)
+            all.Add(b with { IsBuiltIn = true, IsActive = string.Equals(b.Id, activeId, StringComparison.Ordinal) });
+
+        foreach (var c in customList)
+            all.Add(c with { IsBuiltIn = false, IsActive = string.Equals(c.Id, activeId, StringComparison.Ordinal) });
+
+        return (all, activeId);
+    }
+
+    public static AgentPresetInfo? GetActive(string? path = null)
+    {
+        var (presets, activeId) = Load(path);
+        return presets.FirstOrDefault(p => string.Equals(p.Id, activeId, StringComparison.Ordinal));
+    }
+
+    public static (IReadOnlyList<AgentPresetInfo> Presets, string? ActiveId) SaveCustom(
+        AgentPresetInfo preset, string? path = null)
+    {
+        var (all, activeId) = Load(path);
+        var customs = all.Where(p => !p.IsBuiltIn).ToList();
+        var id = string.IsNullOrWhiteSpace(preset.Id) ? $"preset-{Guid.NewGuid():N}"[..15] : preset.Id.Trim();
+        var clean = preset with
+        {
+            Id = id,
+            Name = preset.Name.Trim(),
+            Description = preset.Description?.Trim() ?? string.Empty,
+            SystemPrompt = preset.SystemPrompt?.Trim() ?? string.Empty,
+            IsBuiltIn = false,
+            IsActive = false,
+        };
+        var idx = customs.FindIndex(c => string.Equals(c.Id, id, StringComparison.Ordinal));
+        if (idx >= 0) customs[idx] = clean;
+        else customs.Add(clean);
+
+        WriteDoc(new PersistedPresetDocument(activeId, customs), path);
+        return Load(path);
+    }
+
+    public static (IReadOnlyList<AgentPresetInfo> Presets, string? ActiveId) DeleteCustom(
+        string id, string? path = null)
+    {
+        var (all, activeId) = Load(path);
+        var customs = all.Where(p => !p.IsBuiltIn && !string.Equals(p.Id, id, StringComparison.Ordinal)).ToList();
+        var nextActive = string.Equals(activeId, id, StringComparison.Ordinal) ? "builtin-general" : activeId;
+        WriteDoc(new PersistedPresetDocument(nextActive, customs), path);
+        return Load(path);
+    }
+
+    public static (IReadOnlyList<AgentPresetInfo> Presets, string? ActiveId) Activate(
+        string? id, string? path = null)
+    {
+        var (all, _) = Load(path);
+        var customs = all.Where(p => !p.IsBuiltIn).ToList();
+        var targetId = string.IsNullOrWhiteSpace(id) ? "builtin-general" : id.Trim();
+        if (!all.Any(p => string.Equals(p.Id, targetId, StringComparison.Ordinal)))
+            targetId = "builtin-general";
+        WriteDoc(new PersistedPresetDocument(targetId, customs), path);
+        return Load(path);
+    }
+
+    private static void WriteDoc(PersistedPresetDocument doc, string? path)
+    {
+        var target = path ?? DefaultPath;
+        var dir = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var temp = target + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(doc, Json));
+        File.Move(temp, target, overwrite: true);
+    }
+}
+
+/// <summary>
+/// 磁盘会话索引与恢复投影：
+/// 在 <c>{SessionDirectory}/{sessionId}.jsonl</c> 旁维护轻量的 <c>.meta.json</c> 元数据
+/// （标题、工作区、更新时间、条目数），让重启或模型热切换后侧栏可列出并无损恢复历史会话。
+/// </summary>
+public static class SessionIndexStore
+{
+    public sealed record SessionMetadata(
+        string Id,
+        string Title,
+        string Workspace,
+        DateTimeOffset UpdatedAt,
+        int ItemCount);
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    public static string JsonlPath(string sessionDirectory, string sessionId) =>
+        Path.Combine(sessionDirectory, $"{sessionId}.jsonl");
+
+    public static string MetaPath(string sessionDirectory, string sessionId) =>
+        Path.Combine(sessionDirectory, $"{sessionId}.meta.json");
+
+    public static bool Exists(string sessionDirectory, string sessionId) =>
+        !string.IsNullOrWhiteSpace(sessionId)
+        && File.Exists(JsonlPath(sessionDirectory, sessionId));
+
+    public static void SaveMetadata(string sessionDirectory, SessionMetadata metadata)
+    {
+        try
+        {
+            Directory.CreateDirectory(sessionDirectory);
+            var path = MetaPath(sessionDirectory, metadata.Id);
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(metadata, Json));
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[framework] 写入会话元数据失败（{metadata.Id}）：{ex.Message}");
+        }
+    }
+
+    public static SessionMetadata? ReadMetadata(string sessionDirectory, string sessionId)
+    {
+        var path = MetaPath(sessionDirectory, sessionId);
+        if (!File.Exists(path)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<SessionMetadata>(File.ReadAllText(path), Json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void Rename(string sessionDirectory, string sessionId, string newTitle, string defaultWorkspace)
+    {
+        var existing = ReadMetadata(sessionDirectory, sessionId);
+        SaveMetadata(sessionDirectory, new SessionMetadata(
+            Id: sessionId,
+            Title: newTitle.Trim(),
+            Workspace: existing?.Workspace ?? defaultWorkspace,
+            UpdatedAt: DateTimeOffset.Now,
+            ItemCount: existing?.ItemCount ?? 0));
+    }
+
+    public static bool Delete(string sessionDirectory, string sessionId)
+    {
+        var removed = false;
+        var jsonl = JsonlPath(sessionDirectory, sessionId);
+        var meta = MetaPath(sessionDirectory, sessionId);
+        var cwd = JsonlWorkingDirectoryStore.PathFor(jsonl);
+
+        foreach (var path in new[] { jsonl, meta, cwd })
+        {
+            if (!File.Exists(path)) continue;
+            File.Delete(path);
+            removed = true;
+        }
+
+        return removed;
+    }
+
+    /// <summary>
+    /// 通过 SDK <see cref="SessionBranch.CreateAsync"/> 从指定会话复制出一条独立分支会话，
+    /// 并为其写入初始元数据。
+    /// </summary>
+    public static async Task<SessionMetadata> BranchAsync(
+        string sessionDirectory,
+        string sourceSessionId,
+        string newSessionId,
+        string? customTitle,
+        string defaultWorkspace,
+        CancellationToken cancellationToken = default)
+    {
+        var sourceJsonl = JsonlPath(sessionDirectory, sourceSessionId);
+        if (!File.Exists(sourceJsonl))
+            throw new FileNotFoundException($"找不到源会话记录：{sourceSessionId}", sourceJsonl);
+
+        var targetJsonl = JsonlPath(sessionDirectory, newSessionId);
+        await SessionBranch.CreateAsync(sourceJsonl, targetJsonl, newSessionId, null, cancellationToken)
+            .ConfigureAwait(false);
+
+        var sourceMeta = ReadMetadata(sessionDirectory, sourceSessionId);
+        var baseTitle = !string.IsNullOrWhiteSpace(sourceMeta?.Title) ? sourceMeta.Title : "历史会话";
+        var branchTitle = !string.IsNullOrWhiteSpace(customTitle)
+            ? customTitle.Trim()
+            : $"{baseTitle}（分支）";
+        var meta = new SessionMetadata(
+            Id: newSessionId,
+            Title: branchTitle,
+            Workspace: sourceMeta?.Workspace ?? defaultWorkspace,
+            UpdatedAt: DateTimeOffset.Now,
+            ItemCount: sourceMeta?.ItemCount ?? 0);
+        SaveMetadata(sessionDirectory, meta);
+        return meta;
+    }
+
+    /// <summary>
+    /// 扫描会话目录中的所有 <c>*.jsonl</c>，返回按更新时间倒序排列的会话摘要。
+    /// 优先采用内存活跃会话的实时状态；磁盘历史会话按 <c>.meta.json</c> 或 JSONL 首条用户输入推导标题。
+    /// </summary>
+    public static async Task<IReadOnlyList<SessionSummary>> ListAllAsync(
+        string sessionDirectory,
+        string defaultWorkspace,
+        IReadOnlyDictionary<string, SessionSummary>? activeSessions = null,
+        CancellationToken cancellationToken = default)
+    {
+        var merged = new Dictionary<string, SessionSummary>(StringComparer.Ordinal);
+
+        if (activeSessions is not null)
+        {
+            foreach (var (id, summary) in activeSessions)
+                merged[id] = summary;
+        }
+
+        if (Directory.Exists(sessionDirectory))
+        {
+            foreach (var jsonl in Directory.EnumerateFiles(sessionDirectory, "*.jsonl"))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var sessionId = Path.GetFileNameWithoutExtension(jsonl);
+                if (string.IsNullOrWhiteSpace(sessionId) || merged.ContainsKey(sessionId))
+                    continue;
+
+                var meta = ReadMetadata(sessionDirectory, sessionId);
+                string title;
+                string workspace;
+                DateTimeOffset updatedAt;
+                int itemCount;
+
+                if (meta is not null)
+                {
+                    title = string.IsNullOrWhiteSpace(meta.Title) ? "历史会话" : meta.Title;
+                    workspace = string.IsNullOrWhiteSpace(meta.Workspace) ? defaultWorkspace : meta.Workspace;
+                    updatedAt = meta.UpdatedAt;
+                    itemCount = meta.ItemCount;
+                }
+                else
+                {
+                    try
+                    {
+                        var derived = await SessionTitle.ReadAsync(jsonl, cancellationToken).ConfigureAwait(false);
+                        title = string.IsNullOrWhiteSpace(derived)
+                                || string.Equals(derived, SessionTitle.Empty, StringComparison.Ordinal)
+                                || string.Equals(derived, SessionTitle.Unreadable, StringComparison.Ordinal)
+                            ? "历史会话"
+                            : derived;
+                    }
+                    catch
+                    {
+                        title = "历史会话";
+                    }
+
+                    workspace = defaultWorkspace;
+                    updatedAt = new DateTimeOffset(File.GetLastWriteTimeUtc(jsonl), TimeSpan.Zero).ToLocalTime();
+                    itemCount = 0;
+                }
+
+                merged[sessionId] = new SessionSummary(
+                    Id: sessionId,
+                    Title: title,
+                    Workspace: workspace,
+                    UpdatedAt: updatedAt,
+                    ItemCount: itemCount,
+                    HasPendingApproval: false);
+            }
+        }
+
+        return [.. merged.Values.OrderByDescending(s => s.UpdatedAt)];
+    }
+
+    /// <summary>
+    /// 把 <see cref="SessionRecovery.ReplayAsync"/> 恢复出来的已提交消息序列投影回 UI 渲染用的 <see cref="TurnSnapshot"/> 列表。
+    /// 每个 <see cref="AgentRole.User"/> 开启一个新回合，后续的助手正文与工具调用/结果挂在同一个回合内。
+    /// </summary>
+    public static IReadOnlyList<TurnSnapshot> ReconstructTurns(
+        IReadOnlyList<AgentMessage> history,
+        DateTimeOffset fallbackTime)
+    {
+        if (history.Count == 0) return [];
+
+        var turns = new List<TurnSnapshot>();
+        List<ConversationItem>? currentItems = null;
+        Dictionary<string, int>? toolIndexByInvocation = null;
+        var turnNumber = 0;
+        var itemNumber = 0;
+
+        void StartTurn()
+        {
+            turnNumber++;
+            currentItems = [];
+            toolIndexByInvocation = new Dictionary<string, int>(StringComparer.Ordinal);
+            turns.Add(new TurnSnapshot(
+                Id: $"turn-r{turnNumber:D4}",
+                StartedAt: fallbackTime,
+                Status: TurnStatus.Completed,
+                Items: currentItems));
+        }
+
+        foreach (var msg in history)
+        {
+            switch (msg.Role)
+            {
+                case AgentRole.User:
+                    StartTurn();
+                    currentItems!.Add(new UserMessageItem
+                    {
+                        Id = $"item-r{++itemNumber:D5}",
+                        At = fallbackTime,
+                        Text = msg.Content ?? string.Empty,
+                    });
+                    break;
+
+                case AgentRole.Assistant:
+                    if (currentItems is null) StartTurn();
+
+                    if (!string.IsNullOrEmpty(msg.Content))
+                    {
+                        currentItems!.Add(new AssistantMessageItem
+                        {
+                            Id = $"item-r{++itemNumber:D5}",
+                            At = fallbackTime,
+                            Text = msg.Content,
+                            IsStreaming = false,
+                        });
+                    }
+
+                    if (msg.ToolCalls is { Count: > 0 } calls)
+                    {
+                        foreach (var call in calls)
+                        {
+                            var (rawCallId, toolId, arguments) = call;
+                            var invocationId = string.IsNullOrWhiteSpace(rawCallId)
+                                ? $"rec-{++itemNumber:D5}"
+                                : rawCallId;
+                            var argsJson = arguments.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                                ? "{}"
+                                : arguments.GetRawText();
+
+                            var idx = currentItems!.Count;
+                            currentItems.Add(new ToolCallItem
+                            {
+                                Id = EventProjection.ToolItemId(invocationId),
+                                At = fallbackTime,
+                                InvocationId = invocationId,
+                                ToolName = string.IsNullOrWhiteSpace(toolId) ? "tool" : toolId,
+                                ArgumentsJson = argsJson,
+                                Status = ToolCallStatus.Succeeded,
+                            });
+                            toolIndexByInvocation![invocationId] = idx;
+                        }
+                    }
+                    break;
+
+                case AgentRole.Tool:
+                    if (currentItems is null) StartTurn();
+
+                    var callId = msg.ToolCallId;
+                    if (!string.IsNullOrWhiteSpace(callId)
+                        && toolIndexByInvocation!.TryGetValue(callId, out var existingIdx)
+                        && currentItems![existingIdx] is ToolCallItem existingTool)
+                    {
+                        currentItems[existingIdx] = existingTool with
+                        {
+                            Status = ToolCallStatus.Succeeded,
+                            ResultText = msg.Content,
+                        };
+                    }
+                    else
+                    {
+                        var syntheticId = string.IsNullOrWhiteSpace(callId)
+                            ? $"rec-{++itemNumber:D5}"
+                            : callId;
+                        currentItems!.Add(new ToolCallItem
+                        {
+                            Id = EventProjection.ToolItemId(syntheticId),
+                            At = fallbackTime,
+                            InvocationId = syntheticId,
+                            ToolName = msg.ToolId ?? "tool",
+                            ArgumentsJson = "{}",
+                            ResultText = msg.Content,
+                            Status = ToolCallStatus.Succeeded,
+                        });
+                    }
+                    break;
+            }
+        }
+
+        return turns;
+    }
 }

@@ -62,6 +62,24 @@ public static class EventProjection
         /// <summary>工具调用的终态——需要按 InvocationId 找到对应条目。</summary>
         public sealed record ToolCompleted(ToolDispatchResult Result) : Projection;
 
+        /// <summary>本轮 provider 实测 Token 用量。</summary>
+        public sealed record Usage(
+            int? InputTokens,
+            int? OutputTokens,
+            int? CacheReadTokens,
+            int? CacheWriteTokens,
+            int? TotalTokens) : Projection;
+
+        /// <summary>请求前上下文窗口构成估算。</summary>
+        public sealed record ContextUsage(
+            int SystemPromptTokens,
+            int ToolDefinitionTokens,
+            int MessageTokens,
+            int? EstimatedTotalTokens,
+            int? VerifiedInputTokens,
+            int ContextWindowTokens,
+            double? WindowRatio) : Projection;
+
         /// <summary>这个事件不产生任何界面变化。</summary>
         public sealed record Ignored : Projection;
     }
@@ -124,6 +142,22 @@ public static class EventProjection
                    $"裁剪为 {truncated.KeptChars} / {truncated.OriginalChars} 字符。" +
                    "会话记录仍保留完整原文。",
         }),
+
+        AgentEvent.UsageReported usage => new Projection.Usage(
+            usage.InputTokens,
+            usage.OutputTokens,
+            usage.CacheReadTokens,
+            usage.CacheWriteTokens,
+            usage.TotalTokens),
+
+        AgentEvent.ContextUsageReported ctx => new Projection.ContextUsage(
+            ctx.SystemPromptTokens,
+            ctx.ToolDefinitionTokens,
+            ctx.MessageTokens,
+            ctx.EstimatedTotalTokens,
+            ctx.VerifiedInputTokens,
+            ctx.ContextWindowTokens,
+            ctx.WindowRatio),
 
         AgentEvent.RunFinished finished => new Projection.Signal(finished.Outcome, finished.Diagnostic),
 

@@ -179,11 +179,15 @@ internal static class DockChecks
         if (contextLine is null) return "没找到「上下文」tab 的声明";
         if (terminalLine is null) return "没找到「终端」tab 的声明";
 
-        // 上下文：未实现 → 必须标注 + 禁用
-        if (!contextLine.Contains("未实现", StringComparison.Ordinal))
-            return "「上下文」tab 的标题没写「未实现」——用户点进去才发现是空的";
-        if (!contextLine.Contains("false", StringComparison.Ordinal))
-            return "「上下文」tab 没有禁用（IsEnabled 应为 false）";
+        // 「上下文」：已接入 SDK UsageReported / ContextUsageReported，必须可点开、有 BuildContextTab 与 ApplyUsage，
+        // 且不得残留旧的「未实现」文案。
+        if (contextLine.Contains("未实现", StringComparison.Ordinal))
+            return "「上下文」tab 标着「未实现」，但 Token/上下文面板已接入——状态不准确";
+        if (contextLine.Contains("IsEnabled: false", StringComparison.Ordinal))
+            return "「上下文」tab 仍被禁用（IsEnabled 应为 true）";
+        if (!source.Contains("BuildContextTab", StringComparison.Ordinal)
+            || !source.Contains("ApplyUsage", StringComparison.Ordinal))
+            return "「上下文」tab 缺少 BuildContextTab / ApplyUsage 实现";
 
         // 终端：可点开，有面板构建方法，且右栏实现 IDisposable 回收子进程
         if (terminalLine.Contains("未实现", StringComparison.Ordinal))

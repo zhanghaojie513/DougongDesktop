@@ -57,6 +57,13 @@ public sealed class SessionRuntime : IAsyncDisposable
     private readonly Func<long> _nextSequence;
     private readonly SessionGoal _goal;
     private readonly JobRegistry _jobs;
+    private readonly IAgentStore? _store;
+    private readonly IAsyncDisposable? _owner;
+    private readonly Action<SessionRuntime>? _onMetadataChanged;
+    private int _cumulativeInputTokens;
+    private int _cumulativeOutputTokens;
+    private int _cumulativeCacheReadTokens;
+    private EventProjection.Projection.ContextUsage? _lastContextUsage;
 
     /// <param name="nextSequence">
     /// 序号分配器。**必须由宿主提供全局唯一计数器**——
@@ -71,7 +78,12 @@ public sealed class SessionRuntime : IAsyncDisposable
         string? modelName,
         Func<long> nextSequence,
         SessionGoal? goal = null,
-        JobRegistry? jobs = null)
+        JobRegistry? jobs = null,
+        IAgentStore? store = null,
+        IAsyncDisposable? owner = null,
+        IReadOnlyList<TurnSnapshot>? initialTurns = null,
+        DateTimeOffset? initialUpdatedAt = null,
+        Action<SessionRuntime>? onMetadataChanged = null)
     {
         SessionId = sessionId;
         Title = title;
@@ -81,6 +93,15 @@ public sealed class SessionRuntime : IAsyncDisposable
         _nextSequence = nextSequence;
         _goal = goal ?? new SessionGoal();
         _jobs = jobs ?? new JobRegistry(workspace);
+        _store = store;
+        _owner = owner;
+        _onMetadataChanged = onMetadataChanged;
+
+        if (initialTurns is { Count: > 0 })
+            _turns.AddRange(initialTurns);
+
+        if (initialUpdatedAt is { } ts)
+            UpdatedAt = ts;
     }
 
     /// <summary>本会话持有的后台任务注册表（与 job_start/job_output/job_stop/job_list 共用同一实例）。</summary>
@@ -196,6 +217,18 @@ public sealed class SessionRuntime : IAsyncDisposable
 
     public string Title { get; private set; }
 
+    /// <summary>重命名会话并触发元数据落盘。</summary>
+    public void Rename(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return;
+        lock (_sync)
+        {
+            Title = title.Trim();
+            UpdatedAt = DateTimeOffset.Now;
+        }
+        _onMetadataChanged?.Invoke(this);
+    }
+
     public string Workspace { get; }
 
     public string? ModelName { get; }
@@ -242,14 +275,27 @@ public sealed class SessionRuntime : IAsyncDisposable
         string userInput,
         Func<ServerEvent, Task> emit,
         CancellationToken cancellationToken,
-        string? userSkill = null)
+        string? userSkill = null,
+        IReadOnlyList<string>? attachments = null)
     {
+        var normalizedAttachments = attachments?
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Select(a => a.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
         var turnId = $"turn-{Guid.NewGuid():N}"[..13];
         var turn = new TurnSnapshot(turnId, DateTimeOffset.Now, TurnStatus.Running, []);
 
         lock (_sync)
         {
             _turns.Add(turn);
+            if (string.IsNullOrWhiteSpace(Title) || string.Equals(Title, "新会话", StringComparison.Ordinal))
+            {
+                var trimmed = userInput.Trim();
+                if (trimmed.Length > 0)
+                    Title = trimmed.Length > 24 ? trimmed[..24] : trimmed;
+            }
             UpdatedAt = DateTimeOffset.Now;
         }
 
@@ -281,14 +327,22 @@ public sealed class SessionRuntime : IAsyncDisposable
                 At = DateTimeOffset.Now,
                 Id = NextItemId(),
                 Text = userInput,
+                Attachments = normalizedAttachments is { Length: > 0 } ? normalizedAttachments : null,
             }, emit).ConfigureAwait(false);
 
-            // 历史从已提交的 turns 重建。SDK 要求调用方传历史，
-            // 但它只接受纯文本 + 工具配对，所以这里做有损投影——
-            // 工具调用必须保留配对，否则 provider 会拒掉整轮。
-            var history = BuildHistory();
+            // 优先从持久化 store 重放完整历史（含严格配对的 tool_calls / tool_call_id）；
+            // 无 store 的纯内存测试运行时回退到内存 turns 投影。
+            var history = await BuildHistoryAsync(_currentTurn.Token).ConfigureAwait(false);
 
             var modelInput = userInput;
+            if (normalizedAttachments is { Length: > 0 })
+            {
+                var attachmentContext = await BuildAttachmentContextAsync(
+                    Workspace, normalizedAttachments, _currentTurn.Token).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(attachmentContext))
+                    modelInput = $"{modelInput}\n\n{attachmentContext}";
+            }
+
             if (userSkill is not null)
             {
                 var definition = await SessionComposer.CreateSkillDiscovery(Workspace)
@@ -307,7 +361,7 @@ public sealed class SessionRuntime : IAsyncDisposable
                     Diagnostic = error,
                 }, emit).ConfigureAwait(false);
                 if (error is not null) throw new InvalidOperationException(error);
-                modelInput = $"{userInput}\n\n以下为用户选定的 Skill 说明：\n{definition!.Content}";
+                modelInput = $"{modelInput}\n\n以下为用户选定的 Skill 说明：\n{definition!.Content}";
             }
 
             var request = new AgentRunRequest(
@@ -339,6 +393,53 @@ public sealed class SessionRuntime : IAsyncDisposable
                         await UpdateToolCallAsync(turnId, completed.Result, emit).ConfigureAwait(false);
                         lastGoalFingerprint = await EmitGoalIfChangedAsync(lastGoalFingerprint, emit).ConfigureAwait(false);
                         lastJobsFingerprint = await EmitJobsIfChangedAsync(lastJobsFingerprint, emit).ConfigureAwait(false);
+                        break;
+
+                    case EventProjection.Projection.Usage usage:
+                        _cumulativeInputTokens += usage.InputTokens ?? 0;
+                        _cumulativeOutputTokens += usage.OutputTokens ?? 0;
+                        _cumulativeCacheReadTokens += usage.CacheReadTokens ?? 0;
+                        await emit(new UsageReportedEvent
+                        {
+                            Sequence = NextSequence(),
+                            SessionId = SessionId,
+                            TurnId = turnId,
+                            InputTokens = usage.InputTokens,
+                            OutputTokens = usage.OutputTokens,
+                            CacheReadTokens = usage.CacheReadTokens,
+                            CacheWriteTokens = usage.CacheWriteTokens,
+                            TotalTokens = usage.TotalTokens,
+                            CumulativeInputTokens = _cumulativeInputTokens,
+                            CumulativeOutputTokens = _cumulativeOutputTokens,
+                            CumulativeCacheReadTokens = _cumulativeCacheReadTokens,
+                            SystemPromptTokens = _lastContextUsage?.SystemPromptTokens,
+                            ToolDefinitionTokens = _lastContextUsage?.ToolDefinitionTokens,
+                            MessageTokens = _lastContextUsage?.MessageTokens,
+                            EstimatedContextTokens = _lastContextUsage?.EstimatedTotalTokens,
+                            VerifiedInputTokens = _lastContextUsage?.VerifiedInputTokens ?? usage.InputTokens,
+                            ContextWindowTokens = _lastContextUsage?.ContextWindowTokens,
+                            WindowRatio = _lastContextUsage?.WindowRatio,
+                        }).ConfigureAwait(false);
+                        break;
+
+                    case EventProjection.Projection.ContextUsage ctxUsage:
+                        _lastContextUsage = ctxUsage;
+                        await emit(new UsageReportedEvent
+                        {
+                            Sequence = NextSequence(),
+                            SessionId = SessionId,
+                            TurnId = turnId,
+                            CumulativeInputTokens = _cumulativeInputTokens,
+                            CumulativeOutputTokens = _cumulativeOutputTokens,
+                            CumulativeCacheReadTokens = _cumulativeCacheReadTokens,
+                            SystemPromptTokens = ctxUsage.SystemPromptTokens,
+                            ToolDefinitionTokens = ctxUsage.ToolDefinitionTokens,
+                            MessageTokens = ctxUsage.MessageTokens,
+                            EstimatedContextTokens = ctxUsage.EstimatedTotalTokens,
+                            VerifiedInputTokens = ctxUsage.VerifiedInputTokens,
+                            ContextWindowTokens = ctxUsage.ContextWindowTokens,
+                            WindowRatio = ctxUsage.WindowRatio,
+                        }).ConfigureAwait(false);
                         break;
 
                     case EventProjection.Projection.Signal signal:
@@ -407,6 +508,7 @@ public sealed class SessionRuntime : IAsyncDisposable
             _currentTurn?.Dispose();
             _currentTurn = null;
             UpdatedAt = DateTimeOffset.Now;
+            _onMetadataChanged?.Invoke(this);
         }
     }
 
@@ -422,11 +524,45 @@ public sealed class SessionRuntime : IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _currentTurn?.Dispose();
         _jobs.Dispose();
-        return ValueTask.CompletedTask;
+
+        if (_owner is not null)
+        {
+            try
+            {
+                await _owner.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // 释放内核宿主时忽略已释放异常
+            }
+        }
+
+        if (_store is IAsyncDisposable asyncStore)
+        {
+            try
+            {
+                await asyncStore.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // 忽略重复释放
+            }
+        }
+        else if (_store is IDisposable syncStore)
+        {
+            try
+            {
+                syncStore.Dispose();
+            }
+            catch
+            {
+                // 忽略重复释放
+            }
+        }
     }
 
     private string JobsFingerprint()
@@ -549,27 +685,10 @@ public sealed class SessionRuntime : IAsyncDisposable
     private async Task UpdateToolCallAsync(
         string turnId, ToolDispatchResult result, Func<ServerEvent, Task> emit)
     {
-        var itemId = $"tool-{result.InvocationId}";
-        var status = result.Outcome switch
-        {
-            ToolCallOutcome.Succeeded => ToolCallStatus.Succeeded,
-            ToolCallOutcome.Failed => ToolCallStatus.Failed,
-            ToolCallOutcome.RejectedNotApproved => ToolCallStatus.Rejected,
-            ToolCallOutcome.RejectedInvalidArguments => ToolCallStatus.Rejected,
-            ToolCallOutcome.RejectedDuplicateInvocation => ToolCallStatus.Rejected,
-            ToolCallOutcome.RejectedUnknownTool => ToolCallStatus.Rejected,
-            ToolCallOutcome.CancelledBeforeExecution => ToolCallStatus.Cancelled,
-            ToolCallOutcome.CancelledDuringExecution => ToolCallStatus.Cancelled,
-            ToolCallOutcome.OutcomeUnknown => ToolCallStatus.Unknown,
-            _ => ToolCallStatus.Failed,
-        };
-
-        var updated = UpdateItem<ToolCallItem>(turnId, itemId, existing => existing with
-        {
-            Status = status,
-            ResultText = result.Result?.Content.GetRawText() ?? result.Diagnostic,
-            Diagnostic = result.Diagnostic,
-        });
+        var itemId = EventProjection.ToolItemId(result.InvocationId);
+        // 统一走 EventProjection.ApplyToolResult，保留 ApprovalElapsed / ExecutionElapsed 与全部终态语义
+        var updated = UpdateItem<ToolCallItem>(
+            turnId, itemId, existing => EventProjection.ApplyToolResult(existing, result));
 
         if (updated is not null)
         {
@@ -664,6 +783,130 @@ public sealed class SessionRuntime : IAsyncDisposable
     /// 而这里的投影是给"新一轮对话"用的，不是完整的会话重放。
     /// 完整恢复走 <c>JsonlAgentStore</c>，那是另一条路径（Phase 2）。
     /// </remarks>
+    private async Task<IReadOnlyList<AgentMessage>> BuildHistoryAsync(CancellationToken cancellationToken)
+    {
+        if (_store is not null)
+        {
+            try
+            {
+                var recovered = await SessionRecovery.ReplayAsync(_store, cancellationToken)
+                    .ConfigureAwait(false);
+                if (recovered.HistoryForResume.Count > 0)
+                    return recovered.HistoryForResume;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[framework] 重放持久化会话历史失败，回退至内存投影：{ex.Message}");
+            }
+        }
+
+        return BuildHistory();
+    }
+
+    /// <summary>
+    /// 把用户显式附加的文件或 @ 引用的路径解析为模型可读的上下文块。
+    /// 文本文件按单文件 64 KB / 总计 192 KB 上限读取，目录或二进制文件附带元信息供模型按需调工具查看。
+    /// </summary>
+    private static async Task<string> BuildAttachmentContextAsync(
+        string workspace,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken)
+    {
+        const int maxPerFileBytes = 64 * 1024;
+        const int maxTotalChars = 192 * 1024;
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("以下为用户在本轮消息中附加或 @ 引用的上下文文件：");
+        var totalChars = 0;
+
+        foreach (var raw in paths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+
+            var resolved = Path.IsPathRooted(raw)
+                ? Path.GetFullPath(raw)
+                : Path.GetFullPath(Path.Combine(workspace, raw));
+
+            if (Directory.Exists(resolved))
+            {
+                var entries = new DirectoryInfo(resolved)
+                    .EnumerateFileSystemInfos()
+                    .OrderBy(e => e is DirectoryInfo ? 0 : 1)
+                    .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                    .Take(50)
+                    .Select(e => e is DirectoryInfo ? $"{e.Name}/" : e.Name);
+                sb.AppendLine($"[目录] {raw}");
+                sb.AppendLine(string.Join(", ", entries));
+                sb.AppendLine();
+                continue;
+            }
+
+            if (!File.Exists(resolved))
+            {
+                sb.AppendLine($"[未找到文件] {raw}");
+                sb.AppendLine();
+                continue;
+            }
+
+            try
+            {
+                var info = new FileInfo(resolved);
+                var toRead = (int)Math.Min(info.Length, maxPerFileBytes);
+                var buffer = new byte[toRead];
+                await using (var fs = File.OpenRead(resolved))
+                {
+                    var read = 0;
+                    while (read < toRead)
+                    {
+                        var n = await fs.ReadAsync(buffer.AsMemory(read, toRead - read), cancellationToken)
+                            .ConfigureAwait(false);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    if (read < toRead) Array.Resize(ref buffer, read);
+                }
+
+                var probeLen = Math.Min(buffer.Length, 4096);
+                var isBinary = Array.IndexOf(buffer, (byte)0, 0, probeLen) >= 0;
+                if (isBinary)
+                {
+                    sb.AppendLine($"[二进制/媒体附件] {raw}（{info.Length} 字节，路径：{resolved}）");
+                    sb.AppendLine();
+                    continue;
+                }
+
+                var text = System.Text.Encoding.UTF8.GetString(buffer);
+                var remaining = maxTotalChars - totalChars;
+                if (remaining <= 0)
+                {
+                    sb.AppendLine($"[已达本轮附件总预算，请用 read_file 读取] {raw}（{info.Length} 字节）");
+                    sb.AppendLine();
+                    continue;
+                }
+
+                var truncated = info.Length > maxPerFileBytes || text.Length > remaining;
+                if (text.Length > remaining)
+                    text = text[..remaining];
+                totalChars += text.Length;
+
+                sb.AppendLine($"<attached_file path=\"{raw}\">");
+                sb.AppendLine(text);
+                if (truncated)
+                    sb.AppendLine($"[内容已截断，完整大小 {info.Length} 字节，可用 read_file 继续读取]");
+                sb.AppendLine("</attached_file>");
+                sb.AppendLine();
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine($"[无法读取附件 {raw}：{ex.Message}]");
+                sb.AppendLine();
+            }
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
     private IReadOnlyList<AgentMessage> BuildHistory()
     {
         var messages = new List<AgentMessage>();

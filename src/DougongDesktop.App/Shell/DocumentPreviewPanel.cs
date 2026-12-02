@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using DougongDesktop.Ipc;
 using DougongDesktop.Ui.Core;
 using TKCode.Arc;
@@ -22,6 +23,8 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
     private readonly TextBlock _metaLabel;
     private readonly ArcButton _backButton;
     private readonly ArcButton _sourceToggleButton;
+    private readonly ArcButton _openExternalButton;
+    private readonly ArcButton _saveAsButton;
     private readonly CopyButton _copyButton;
     private readonly ContentControl _bodyHost;
 
@@ -32,6 +35,9 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
 
     /// <summary>用户点击「返回列表」关闭预览。</summary>
     public event Action? CloseRequested;
+
+    /// <summary>用户点击「外部打开」用系统默认应用打开当前文件（参数为相对工作区路径）。</summary>
+    public event Action<string>? OpenExternallyRequested;
 
     public DocumentPreviewPanel()
     {
@@ -90,6 +96,38 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
             RenderCurrent();
         };
 
+        _openExternalButton = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(5, 3),
+            IsVisible = false,
+            Content = new LucideIcon { Kind = LucideIconKind.ExternalLink, Size = 13 },
+        };
+        ToolTip.SetTip(_openExternalButton, "用外部默认应用打开");
+        AutomationProperties.SetName(_openExternalButton, "用外部默认应用打开");
+        _openExternalButton.Click += (_, _) =>
+        {
+            if (_current?.Path is { Length: > 0 } p)
+                OpenExternallyRequested?.Invoke(p);
+        };
+
+        _saveAsButton = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(5, 3),
+            IsVisible = false,
+            Content = new LucideIcon { Kind = LucideIconKind.Download, Size = 13 },
+        };
+        ToolTip.SetTip(_saveAsButton, "另存为…");
+        AutomationProperties.SetName(_saveAsButton, "另存为");
+        _saveAsButton.Click += (_, _) => _ = SaveCurrentAsAsync();
+
         _copyButton = new CopyButton
         {
             IsIconOnly = true,
@@ -133,7 +171,7 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
                             Orientation = Orientation.Horizontal,
                             Spacing = 4,
                             VerticalAlignment = VerticalAlignment.Center,
-                            Children = { _sourceToggleButton, _copyButton },
+                            Children = { _sourceToggleButton, _openExternalButton, _saveAsButton, _copyButton },
                         },
                         2),
                 },
@@ -195,6 +233,8 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
         ToolTip.SetTip(_pathLabel, path);
         _metaLabel.Text = string.Empty;
         _sourceToggleButton.IsVisible = false;
+        _openExternalButton.IsVisible = false;
+        _saveAsButton.IsVisible = false;
         _copyButton.IsVisible = false;
         _bodyHost.Content = Hint($"正在读取 {path}…");
         DisposeActiveBitmap();
@@ -220,10 +260,46 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
             : string.Empty;
 
         _sourceToggleButton.IsVisible = _currentKind == DocumentPreviewKind.Markdown;
+        _openExternalButton.IsVisible = _currentKind != DocumentPreviewKind.Error && !string.IsNullOrWhiteSpace(file.Path);
+        _saveAsButton.IsVisible = file.TextContent is { Length: > 0 } || file.Base64Content is { Length: > 0 };
         _copyButton.Value = file.TextContent ?? string.Empty;
         UpdateHeaderCopyVisibility();
 
         RenderCurrent();
+    }
+
+    private async Task SaveCurrentAsAsync()
+    {
+        if (_current is not { } file) return;
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel?.StorageProvider is not { } provider) return;
+
+        try
+        {
+            var suggestedName = Path.GetFileName(file.Path);
+            var target = await provider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "另存为",
+                SuggestedFileName = string.IsNullOrWhiteSpace(suggestedName) ? "document.txt" : suggestedName,
+            });
+            if (target is null) return;
+
+            await using var stream = await target.OpenWriteAsync();
+            if (file.Base64Content is { Length: > 0 } b64)
+            {
+                var bytes = Convert.FromBase64String(b64);
+                await stream.WriteAsync(bytes);
+            }
+            else if (file.TextContent is { } text)
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+                await stream.WriteAsync(bytes);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 另存为失败：{ex.Message}");
+        }
     }
 
     private void UpdateHeaderCopyVisibility()
