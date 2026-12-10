@@ -232,7 +232,6 @@ public sealed class BackgroundTasksBar : UserControl
             ? $"后台任务 · {running} 个运行中 / 共 {entries.Count} 个"
             : $"后台任务 · 共 {entries.Count} 个";
         _summaryText.Text = summary;
-        ToolTip.SetTip(_summaryText, summary);
 
         _toggleTrayButton.Content = _trayExpanded ? "收起" : "展开";
         _rowsHost.IsVisible = _trayExpanded;
@@ -469,7 +468,6 @@ public sealed class BackgroundTasksBar : UserControl
         handle.BadgeText.Foreground = DshTheme.Brush(stateColor);
 
         handle.CommandText.Text = info.Command;
-        ToolTip.SetTip(handle.CommandText, $"{info.Id}\n{info.Command}");
 
         handle.BytesText.Text = BackgroundJobStore.FormatBytes(info.TotalBytes);
         handle.OutputToggle.Content = entry.IsExpanded ? "收起输出" : "输出";

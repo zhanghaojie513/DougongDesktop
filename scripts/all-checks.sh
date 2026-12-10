@@ -15,6 +15,8 @@ cd "$ROOT"
 #
 # **跨平台**：Windows 走 tasklist/taskkill，macOS/Linux 走 pkill。
 # 只写 Windows 版的话，在 Mac 上这条会静默不生效，然后撞上它要防的那个坑。
+# 在已有实例运行时可选择保留进程；若平台锁定 DLL，构建会明确失败。
+if [ "${STOP_RUNNING_APPS:-1}" != "0" ]; then
 for name in DougongDesktop.App DougongDesktop.AgentHost; do
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
@@ -26,18 +28,38 @@ for name in DougongDesktop.App DougongDesktop.AgentHost; do
       ;;
   esac
 done
+fi
 
 echo "== 构建 =="
 # **必须显式判断退出码**。`set -e` 在这里不够：下面每个 dotnet run 都带
 # --no-build，构建失败时它们会拿旧产物跑，结果全是绿的——
 # 那就成了"构建坏了但检查全过"，比检查失败更危险。
 # 这条不是理论：给设置页加反证时，构建报 CS1061，而无头检查照样 PASS。
-if ! "$DOTNET" build DougongDesktop.slnx -c Release; then
+if ! "$DOTNET" build DougongDesktop.slnx -c Release --disable-build-servers -m:1 -p:UseSharedCompilation=false; then
   echo
   echo "FAIL：构建失败。检查不能基于旧产物运行——先修构建。"
   exit 1
 fi
 
+echo
+echo "== 按任务上下文检查 =="
+"$DOTNET" run --project tests/DougongDesktop.TaskContext.Checks -c Release --no-build
+echo
+echo "== 任务交接检查 =="
+"$DOTNET" run --project tests/DougongDesktop.TaskHandoff.Checks -c Release --no-build
+if "$DOTNET" run --project tests/DougongDesktop.TaskHandoff.Checks -c Release --no-build -- --break=review-token > /dev/null 2>&1; then
+  echo "FAIL：交接检查凭据反例未被发现"
+  exit 1
+fi
+echo "交接检查凭据反例通过"
+echo
+echo "== 项目决策记忆检查 =="
+"$DOTNET" run --project tests/DougongDesktop.ProjectMemory.Checks -c Release --no-build
+if "$DOTNET" run --project tests/DougongDesktop.ProjectMemory.Checks -c Release --no-build -- --break=revision > /dev/null 2>&1; then
+  echo "FAIL：项目决策版本冲突反例未被发现"
+  exit 1
+fi
+echo "项目决策版本冲突反例通过"
 echo
 echo "== 架构守卫（正向）=="
 # 留住输出：下面要用它核对"反证清单有没有漏项"。
@@ -82,7 +104,10 @@ for check in tool-categories-match-dsh-name-table group-title-matches-dsh-compos
              nuget-installer-unpacks-flat-container-and-guards-zipslip nuget-installer-hot-loads-real-plugin-from-nupkg \
              plugin-marketplace-searches-nuget-json-and-local-feeds plugins-view-marketplace-searches-validates-and-installs \
              browser-url-validator-and-history-guard-schemes browser-panel-navigates-blocks-unsafe-and-mounts-in-dock \
-             conversation-pagination-slices-and-compensates-anchor conversation-load-earlier-prepends-and-updates-rail; do
+             conversation-pagination-slices-and-compensates-anchor conversation-load-earlier-prepends-and-updates-rail \
+             dsh-popups-stretch-buttons-and-clean-tooltips settings-builtin-plugins-match-dsh-four-items \
+             columns-animate-sidebar-and-rightbar-collapse experimental-plugins-ui-and-ipc-wired \
+             dsh-market-and-bundles-ui-flow conversation-header-tabs-menu-and-stats-bar; do
   printf '%-42s ' "$check"
   if "$DOTNET" run --project tests/DougongDesktop.Ui.Headless.Checks \
         -c Release --no-build -- --break="$check" > /dev/null 2>&1; then
@@ -150,7 +175,7 @@ checks="$checks chat-colors-come-from-tokens chat-stopped-badge-needs-finished-t
 checks="$checks ui-fonts-work-on-macos titlebar-branches-for-macos"
 # M12：助手正文必须走 Arc 默认服务（代码块的语言标签/高亮/复制都是 Arc 给的）
 checks="$checks markdown-codeblock-uses-arc-defaults"
-checks="$checks sdk-files-stay-contained"
+checks="$checks sdk-files-stay-contained experimental-plugins-runtime-capabilities"
 # P8a 附带的三条行为检查。**曾经漏在这里**：它们一直在正向区 PASS，
 # 却从未进反证清单——脚本照样报 ALL CHECKS PASS，等于这三条从没被验证过。
 checks="$checks settings-store-is-swappable platform-calls-stay-in-adapters"

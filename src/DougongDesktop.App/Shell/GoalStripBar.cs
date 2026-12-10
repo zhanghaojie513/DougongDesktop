@@ -195,7 +195,6 @@ public sealed class GoalStripBar : UserControl
 
         _phaseText.Text = view.PhaseLabel;
         _objectiveText.Text = view.Objective;
-        ToolTip.SetTip(_objectiveText, view.Objective);
         _roundText.Text = view.RoundSummary;
         ApplyPhaseColors();
 

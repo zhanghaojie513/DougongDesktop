@@ -123,7 +123,6 @@ public sealed class BrowserPanel : UserControl, IDisposable
             Size = ControlSize.Small,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        ToolTip.SetTip(_goButton, "前往地址（Enter）");
         _goButton.Click += (_, _) => Navigate(_addressInput.Text);
 
         _openExternalButton = IconNavButton(LucideIconKind.ExternalLink, "在系统浏览器打开", OpenExternally);
@@ -456,7 +455,6 @@ public sealed class BrowserPanel : UserControl, IDisposable
     {
         if (!string.Equals(_statusText.Text, text, StringComparison.Ordinal))
             _statusText.Text = text;
-        ToolTip.SetTip(_statusText, text);
     }
 
     private void ShowAlert(AlertTone tone, string title, string content)

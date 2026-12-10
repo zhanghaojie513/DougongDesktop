@@ -1,0 +1,164 @@
+/* Dougong Desktop — DSH Web Client Host Theme Tokens (1:1 synced with DshTokens.g.cs) */
+:root {
+  color-scheme: light;
+  --spacing: 0.25rem;
+  --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ds-transition-duration: 150ms;
+  --dsh-content-font-delta: 0px;
+  --dsh-frame-top-clearance: 0px;
+  --dsh-scrollbar-width: 6px;
+  --dsw-radius-md: 8px;
+  --dsw-focus-ring-width: 2px;
+  --dsw-focus-ring-color: rgba(65, 118, 230, 0.45);
+  --ds-font-family-code: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --dsw-font-family-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  /* Tailwind palette variables referenced by DSH plugins */
+  --color-amber-500: #f59e0b;
+  --color-blue-500: #3b82f6;
+  --color-gray-400: #9ca3af;
+  --color-green-500: #22c55e;
+  --color-indigo-500: #6366f1;
+  --color-neutral-500: #737373;
+  --color-orange-500: #f97316;
+  --color-pink-500: #ec4899;
+  --color-purple-500: #a855f7;
+  --color-red-500: #ef4444;
+  --color-slate-400: #94a3b8;
+  --color-teal-500: #14b8a6;
+  --color-violet-500: #8b5cf6;
+
+  /* Light DSH semantic tokens */
+  --dsw-alias-bg-base: #ffffff;
+  --dsw-alias-bg-layer-1: #ffffff;
+  --dsw-alias-bg-layer-2: #ffffff;
+  --dsw-alias-bg-layer-3: #f5f7fa;
+  --dsw-alias-bg-mask-1: rgba(0, 0, 0, 0.24);
+  --dsw-alias-bg-module-platform: #f9fafb;
+  --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+  --dsw-alias-border-l2: rgba(0, 0, 0, 0.10);
+  --dsw-alias-border-l3: rgba(0, 0, 0, 0.12);
+  --dsw-alias-border-l4: rgba(0, 0, 0, 0.16);
+  --dsw-alias-brand-primary: #0f1115;
+  --dsw-alias-button-info-fill: #4176e6;
+  --dsw-alias-button-primary-fill: #0f1115;
+  --dsw-alias-interactive-bg-active: rgba(38, 49, 72, 0.10);
+  --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+  --dsw-alias-label-dimmed: #e1e5ee;
+  --dsw-alias-label-primary: #0f1115;
+  --dsw-alias-label-primary-foreground: #ffffff;
+  --dsw-alias-label-secondary: #61666b;
+  --dsw-alias-label-tertiary: #81858c;
+  --dsw-alias-state-business-primary: #4176e6;
+  --dsw-alias-state-error-primary: #dc2626;
+  --dsw-alias-state-success-primary: #16a34a;
+  --dsw-alias-state-warn-primary: #d97706;
+  --dsw-static-neutral-1000: #000000;
+  --dsw-static-neutral-bluish-75: #f5f7fa;
+  --dsw-shadow-lv1: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --dsw-shadow-lv1-blur: 0 1px 3px rgba(0, 0, 0, 0.06);
+  --dsw-shadow-lv2: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --dsw-shadow-lv3: 0 12px 28px rgba(0, 0, 0, 0.14);
+}
+
+body[data-ds-dark-theme] {
+  color-scheme: dark;
+  --dsw-alias-bg-base: #151517;
+  --dsw-alias-bg-layer-1: #1c1d21;
+  --dsw-alias-bg-layer-2: #222328;
+  --dsw-alias-bg-layer-3: #2a2c33;
+  --dsw-alias-bg-mask-1: rgba(0, 0, 0, 0.56);
+  --dsw-alias-bg-module-platform: #1b1c20;
+  --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+  --dsw-alias-border-l2: rgba(255, 255, 255, 0.10);
+  --dsw-alias-border-l3: rgba(255, 255, 255, 0.13);
+  --dsw-alias-border-l4: rgba(255, 255, 255, 0.18);
+  --dsw-alias-brand-primary: #f5f7fa;
+  --dsw-alias-button-info-fill: #5b8ff9;
+  --dsw-alias-button-primary-fill: #f5f7fa;
+  --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.12);
+  --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.07);
+  --dsw-alias-label-dimmed: #3a3d46;
+  --dsw-alias-label-primary: #f3f4f6;
+  --dsw-alias-label-primary-foreground: #111318;
+  --dsw-alias-label-secondary: #a1a6b0;
+  --dsw-alias-label-tertiary: #797f8c;
+  --dsw-alias-state-business-primary: #5b8ff9;
+  --dsw-alias-state-error-primary: #f87171;
+  --dsw-alias-state-success-primary: #4ade80;
+  --dsw-alias-state-warn-primary: #fbbf24;
+  --dsw-static-neutral-1000: #000000;
+  --dsw-static-neutral-bluish-75: #23252c;
+  --dsw-shadow-lv1: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --dsw-shadow-lv1-blur: 0 1px 4px rgba(0, 0, 0, 0.40);
+  --dsw-shadow-lv2: 0 6px 16px rgba(0, 0, 0, 0.45);
+  --dsw-shadow-lv3: 0 14px 32px rgba(0, 0, 0, 0.60);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Inter, system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--dsw-alias-border-l3);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.dsh-host-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  padding: 24px;
+  text-align: center;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh-host-error {
+  max-width: 640px;
+  padding: 16px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-2);
+  text-align: left;
+}
+.dsh-host-error pre {
+  margin: 8px 0 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-state-error-primary);
+  font-family: var(--dsw-font-family-mono);
+  font-size: 11.5px;
+  overflow: auto;
+  max-height: 240px;
+  white-space: pre-wrap;
+}

@@ -142,7 +142,6 @@ public sealed class ApprovalCard : UserControl
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        ToolTip.SetTip(title, titleText);
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         Grid.SetColumn(title, 0);

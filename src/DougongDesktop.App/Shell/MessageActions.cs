@@ -39,10 +39,11 @@ public sealed class MessageActions : UserControl
         _time = new TextBlock
         {
             Text = showTimestamp.ToLocalTime().ToString("HH:mm"),
-            FontSize = 11,
+            FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
         };
         DshTheme.Bind(_time, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+        DshMotion.AttachOpacityTransition(this, DshMotion.Fast);
 
         _copyButton = new CopyButton
         {

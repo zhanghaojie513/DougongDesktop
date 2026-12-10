@@ -25,22 +25,32 @@ public static class CommandPaletteModule
     public const string NewSession = "conv.new";
     public const string OpenSettings = "app.settings";
     public const string OpenPlugins = "app.plugins";
+    public const string OpenTasks = "app.tasks";
     public const string ToggleSidebar = "view.toggle-sidebar";
+    public const string ToggleRightbar = "view.toggle-rightbar";
+    public const string ThemeLight = "theme.light";
+    public const string ThemeDark = "theme.dark";
+    public const string ThemeSystem = "theme.system";
+    public const string ToggleReducedMotion = "a11y.toggle-reduced-motion";
+    public const string CopySessionMarkdown = "conv.copy-markdown";
+    public const string ExportSessionLog = "conv.export-log";
 
     /// <summary>
     /// 构建面板。
     /// </summary>
     /// <param name="sessions">会话列表；为 null 表示引擎没连上，只放全局命令。</param>
     /// <param name="onRun">命令执行回调，参数是命令 Id。</param>
+    /// <param name="workspaces">最近工作区目录列表（可选），支持在命令面板中一键切换工作区。</param>
     public static CommandPaletteDialog Build(
         IReadOnlyList<SessionSummary>? sessions,
-        Action<string> onRun)
+        Action<string> onRun,
+        IReadOnlyList<string>? workspaces = null)
     {
         var dialog = new CommandPaletteDialog
         {
-            PlaceholderText = "搜索命令或会话",
+            PlaceholderText = "搜索命令、工作区或会话",
             EmptyTitle = "没有匹配的命令",
-            EmptyDescription = "试试「新建」「设置」或会话标题的前几个字",
+            EmptyDescription = "试试「新建」「设置」「外观」「导出」或会话标题的前几个字",
             IsShortcutEnabled = true,      // Cmd+K / Ctrl+K 在任何位置都聚焦
             CloseOnSelect = true,
             CloseOnEscape = true,
@@ -62,6 +72,20 @@ public static class CommandPaletteModule
             },
             new()
             {
+                Id = CopySessionMarkdown,
+                Label = "复制当前会话为 Markdown",
+                Group = "会话",
+                Keywords = ["copy", "markdown", "md", "复制", "导出"],
+            },
+            new()
+            {
+                Id = ExportSessionLog,
+                Label = "下载当前 Session 日志",
+                Group = "会话",
+                Keywords = ["export", "log", "zip", "下载", "日志"],
+            },
+            new()
+            {
                 Id = OpenSettings,
                 Label = "打开设置",
                 Group = "导航",
@@ -77,13 +101,74 @@ public static class CommandPaletteModule
             },
             new()
             {
+                Id = OpenTasks,
+                Label = "打开自动化任务",
+                Group = "导航",
+                Keywords = ["tasks", "cron", "schedule", "定时", "自动"],
+            },
+            new()
+            {
                 Id = ToggleSidebar,
                 Label = "折叠/展开侧边栏",
                 Group = "视图",
                 Keywords = ["sidebar", "侧栏", "收起"],
                 Shortcut = $"{mod}B",
             },
+            new()
+            {
+                Id = ToggleRightbar,
+                Label = "折叠/展开右侧工作台",
+                Group = "视图",
+                Keywords = ["rightbar", "dock", "右栏", "文件", "终端"],
+                Shortcut = $"{mod}\\",
+            },
+            new()
+            {
+                Id = ThemeLight,
+                Label = "外观：浅色模式",
+                Group = "外观",
+                Keywords = ["theme", "light", "浅色", "亮色"],
+            },
+            new()
+            {
+                Id = ThemeDark,
+                Label = "外观：深色模式",
+                Group = "外观",
+                Keywords = ["theme", "dark", "深色", "暗黑"],
+            },
+            new()
+            {
+                Id = ThemeSystem,
+                Label = "外观：跟随系统",
+                Group = "外观",
+                Keywords = ["theme", "system", "auto", "系统"],
+            },
+            new()
+            {
+                Id = ToggleReducedMotion,
+                Label = DshMotion.ReducedMotion ? "恢复界面动效" : "开启减弱动效",
+                Group = "外观",
+                Keywords = ["motion", "animation", "reduced", "动效", "动画"],
+            },
         };
+
+        if (workspaces is { Count: > 0 })
+        {
+            foreach (var ws in workspaces)
+            {
+                if (string.IsNullOrWhiteSpace(ws)) continue;
+                var name = Path.GetFileName(ws.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (string.IsNullOrWhiteSpace(name)) name = ws;
+                items.Add(new CommandPaletteItem
+                {
+                    Id = "workspace:" + ws,
+                    Label = $"切换工作区：{name}",
+                    Description = ws,
+                    Group = "工作区",
+                    Keywords = ["workspace", "folder", "项目", "目录", name, ws],
+                });
+            }
+        }
 
         // 会话条目：切换会话是命令面板最常用的用途，
         // 不放进来用户就得回到侧边栏逐个找。

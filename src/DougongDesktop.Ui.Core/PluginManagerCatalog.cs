@@ -56,7 +56,7 @@ public static class PluginManagerCatalog
     [
         (ReservedSlots.Sidebar, "导航区组合包", "工作区切换、会话目录与底部入口（shell.leading）"),
         (ReservedSlots.Main, "主区面板组合包", "对话、插件管理与设置面板（main）"),
-        (ReservedSlots.RightBar, "右栏停靠组合包", "文件树、预览、改动、计划、终端与轨迹（shell.trailing）"),
+        (ReservedSlots.RightBar, "右栏停靠组合包", "文件树、预览、改动、计划与终端（shell.trailing）"),
         (ReservedSlots.Bottom, "底部扩展组合包", "底部扩展条（shell.bottom，默认空不占位）"),
     ];
 

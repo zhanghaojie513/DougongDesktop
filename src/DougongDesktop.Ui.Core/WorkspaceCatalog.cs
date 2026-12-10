@@ -2,14 +2,40 @@ using DougongDesktop.Ipc;
 
 namespace DougongDesktop.Ui.Core;
 
-/// <summary>侧栏会话列表的排列方式（P8d D1：分组 vs 扁平）。</summary>
+/// <summary>侧栏会话列表的分组方式（1:1 对齐 DSH <c>groupBy</c>：按工作区 / 按工作区树 / 单列表）。</summary>
 public enum SessionListMode
 {
-    /// <summary>按工作区分组，每组一个可折叠分区。</summary>
+    /// <summary>按工作区分组，每个工作区为一个可折叠文件夹。</summary>
     Grouped,
 
-    /// <summary>全部会话按最近活动时间倒序扁平展示。</summary>
+    /// <summary>按工作区树嵌套展示（子目录工作区归入已登记的最近父工作区节点下）。</summary>
+    WorkspaceTree,
+
+    /// <summary>全部会话单列表展示。</summary>
     Flat,
+}
+
+/// <summary>侧栏会话的排序方式（对齐 DSH <c>SessionOrderBy</c>）。</summary>
+public enum SessionOrderBy
+{
+    /// <summary>手动排序（置顶优先，其余按保存顺序 + 新会话按最近更新补充）。</summary>
+    Manual,
+
+    /// <summary>按最近更新时间倒序（置顶仍排在分区最前）。</summary>
+    Updated,
+}
+
+/// <summary>已归档会话筛选方式（对齐 DSH <c>ArchivedFilter</c>）。</summary>
+public enum ArchivedFilter
+{
+    /// <summary>隐藏已归档会话（默认）。</summary>
+    Default,
+
+    /// <summary>全部对话（显示已归档）。</summary>
+    Show,
+
+    /// <summary>仅显示已归档。</summary>
+    Only,
 }
 
 /// <summary>工作区选择器所处的界面表面（dsh rc.3：两个表面共用同一份 owner 状态）。</summary>
@@ -49,12 +75,64 @@ public sealed record WorkspaceSessionGroup(
     string DisplayName,
     IReadOnlyList<SessionSummary> Sessions);
 
+/// <summary>工作区树模式下的节点（支持父子工作区嵌套，对齐 DSH <c>owningParentFolder</c>）。</summary>
+public sealed record WorkspaceTreeNode(
+    string WorkspacePath,
+    string DisplayName,
+    IReadOnlyList<SessionSummary> Sessions,
+    IReadOnlyList<WorkspaceTreeNode> Children);
+
+/// <summary>合并本地元数据与 Host 全文检索后的扁平搜索结果项（对齐 DSH <c>SearchResultNode</c>）。</summary>
+public sealed record SessionSearchResult(
+    SessionSummary Session,
+    string WorkspaceLabel,
+    string? Snippet,
+    bool IsArchived);
+
+/// <summary>合并后的搜索结果集及是否截断提示（对齐 DSH <c>SearchResultSet</c>）。</summary>
+public sealed record SessionSearchResultSet(
+    IReadOnlyList<SessionSearchResult> Items,
+    bool HasMore);
+
 /// <summary>
 /// 工作区归一化、会话分组/扁平投影与 rc.3 选择器规则（纯逻辑，零 UI 依赖）。
 /// </summary>
 public static class WorkspaceCatalog
 {
     public const int MaxRecentWorkspaces = 12;
+
+    /// <summary>DSH 同款默认工作区目录末级名（语言无关，磁盘路径固定）。</summary>
+    public const string DefaultWorkspaceDirectoryName = "default-workspace";
+
+    /// <summary>默认工作区在中文界面中的展示名（对齐 DSH <c>workspaceDisplayTitle</c>）。</summary>
+    public const string DefaultWorkspaceDisplayName = "默认工作区";
+
+    /// <summary>返回桌面端默认工作区路径（<c>&lt;Documents&gt;/dougong-desktop/default-workspace</c>）。</summary>
+    public static string GetDefaultWorkspacePath()
+    {
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrWhiteSpace(docs))
+            docs = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(docs))
+            docs = Environment.CurrentDirectory;
+        return NormalizePath(Path.Combine(docs, "dougong-desktop", DefaultWorkspaceDirectoryName));
+    }
+
+    /// <summary>确保默认工作区目录存在于磁盘，并返回其规范化路径。</summary>
+    public static string EnsureDefaultWorkspacePath()
+    {
+        var path = GetDefaultWorkspacePath();
+        try
+        {
+            Directory.CreateDirectory(path);
+        }
+        catch
+        {
+            // 只读沙箱或受限环境下不阻塞启动
+        }
+
+        return path;
+    }
 
     public static StringComparer PathComparer => OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
@@ -64,6 +142,7 @@ public static class WorkspaceCatalog
     public static SessionListMode ParseMode(string? value) => value?.Trim().ToLowerInvariant() switch
     {
         "flat" => SessionListMode.Flat,
+        "workspace-tree" or "tree" => SessionListMode.WorkspaceTree,
         _ => SessionListMode.Grouped,
     };
 
@@ -71,8 +150,145 @@ public static class WorkspaceCatalog
     public static string FormatMode(SessionListMode mode) => mode switch
     {
         SessionListMode.Flat => "flat",
+        SessionListMode.WorkspaceTree => "workspace-tree",
         _ => "grouped",
     };
+
+    /// <summary>解析持久化的排序方式字符串（默认 <see cref="SessionOrderBy.Updated"/>）。</summary>
+    public static SessionOrderBy ParseOrderBy(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "manual" => SessionOrderBy.Manual,
+        _ => SessionOrderBy.Updated,
+    };
+
+    /// <summary>序列化排序方式字符串。</summary>
+    public static string FormatOrderBy(SessionOrderBy orderBy) => orderBy switch
+    {
+        SessionOrderBy.Manual => "manual",
+        _ => "updated",
+    };
+
+    /// <summary>解析持久化的已归档筛选方式（默认 <see cref="ArchivedFilter.Default"/>）。</summary>
+    public static ArchivedFilter ParseArchivedFilter(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "show" => ArchivedFilter.Show,
+        "only" => ArchivedFilter.Only,
+        _ => ArchivedFilter.Default,
+    };
+
+    /// <summary>序列化已归档筛选方式字符串。</summary>
+    public static string FormatArchivedFilter(ArchivedFilter filter) => filter switch
+    {
+        ArchivedFilter.Show => "show",
+        ArchivedFilter.Only => "only",
+        _ => "default",
+    };
+
+    /// <summary>判断会话在当前归档筛选条件下是否可见（对齐 DSH <c>sessionVisible</c>）。</summary>
+    public static bool IsSessionVisible(
+        string sessionId,
+        IReadOnlySet<string>? archivedIds,
+        ArchivedFilter filter)
+    {
+        var isArchived = archivedIds is not null && archivedIds.Contains(sessionId);
+        return filter switch
+        {
+            ArchivedFilter.Default => !isArchived,
+            ArchivedFilter.Show => true,
+            ArchivedFilter.Only => isArchived,
+            _ => !isArchived,
+        };
+    }
+
+    /// <summary>
+    /// 按 DSH 规则排序会话列表：置顶（非归档）优先，其余按手动顺序或最近更新倒序。
+    /// </summary>
+    public static IReadOnlyList<SessionSummary> OrderSessions(
+        IEnumerable<SessionSummary> sessions,
+        SessionOrderBy orderBy = SessionOrderBy.Updated,
+        IReadOnlySet<string>? pinnedIds = null,
+        IReadOnlySet<string>? archivedIds = null,
+        IReadOnlyList<string>? manualOrder = null)
+    {
+        var list = sessions.ToList();
+        if (list.Count <= 1) return list;
+
+        var manualRank = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (orderBy == SessionOrderBy.Manual && manualOrder is not null)
+        {
+            for (var i = 0; i < manualOrder.Count; i++)
+                manualRank.TryAdd(manualOrder[i], i);
+        }
+
+        var pinnedRank = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (pinnedIds is not null)
+        {
+            var idx = 0;
+            foreach (var id in pinnedIds)
+                pinnedRank.TryAdd(id, idx++);
+        }
+
+        bool IsPinnedActive(SessionSummary s) =>
+            pinnedIds is not null
+            && pinnedIds.Contains(s.Id)
+            && (archivedIds is null || !archivedIds.Contains(s.Id));
+
+        if (orderBy == SessionOrderBy.Manual)
+        {
+            return list
+                .OrderByDescending(IsPinnedActive)
+                .ThenBy(s => pinnedRank.TryGetValue(s.Id, out var pr) ? pr : int.MaxValue)
+                .ThenBy(s => manualRank.TryGetValue(s.Id, out var mr) ? mr : int.MaxValue)
+                .ThenByDescending(s => s.UpdatedAt)
+                .ThenBy(s => s.Id, StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        return list
+            .OrderByDescending(IsPinnedActive)
+            .ThenBy(s => pinnedRank.TryGetValue(s.Id, out var pr) ? pr : int.MaxValue)
+            .ThenByDescending(s => s.UpdatedAt)
+            .ThenBy(s => s.Id, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// 查找路径在已登记工作区集合中的最近祖先父目录（严格对齐 DSH <c>owningParentFolder</c>）。
+    /// </summary>
+    public static string? OwningParentFolder(string path, IEnumerable<string> candidateParents)
+    {
+        var child = NormalizeForPrefix(path);
+        if (child.Length == 0) return null;
+
+        string? owner = null;
+        var longest = -1;
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        foreach (var parent in candidateParents)
+        {
+            var root = NormalizeForPrefix(parent);
+            if (root.Length == 0 || root.Length <= longest) continue;
+            if (string.Equals(child, root, comparison)) continue;
+            var prefix = root.EndsWith('/') ? root : root + "/";
+            if (child.StartsWith(prefix, comparison))
+            {
+                owner = parent;
+                longest = root.Length;
+            }
+        }
+
+        return owner;
+    }
+
+    private static string NormalizeForPrefix(string? path)
+    {
+        var norm = NormalizePath(path);
+        if (norm.Length == 0) return string.Empty;
+        var slash = norm.Replace('\\', '/');
+        return slash.Length > 1 ? slash.TrimEnd('/') : slash;
+    }
 
     /// <summary>规范化工作区路径：去首尾空白与非根尾部路径分隔符。</summary>
     public static string NormalizePath(string? path)
@@ -87,14 +303,17 @@ public static class WorkspaceCatalog
         return trimmed.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
-    /// <summary>工作区显示名：取末级目录名，根目录回退为完整路径。</summary>
+    /// <summary>工作区显示名：默认工作区显示为「默认工作区」，其余取末级目录名，根目录回退为完整路径。</summary>
     public static string DisplayNameOf(string? path)
     {
         var normalized = NormalizePath(path);
         if (normalized.Length == 0) return "未分组";
 
         var leaf = Path.GetFileName(normalized);
-        return string.IsNullOrWhiteSpace(leaf) ? normalized : leaf;
+        if (string.IsNullOrWhiteSpace(leaf)) return normalized;
+        if (string.Equals(leaf, DefaultWorkspaceDirectoryName, StringComparison.OrdinalIgnoreCase))
+            return DefaultWorkspaceDisplayName;
+        return leaf;
     }
 
     /// <summary>
@@ -161,44 +380,207 @@ public static class WorkspaceCatalog
             .ToArray();
     }
 
-    /// <summary>按工作区分组会话：组内按最近更新倒序，组间按活动工作区与最新会话倒序。</summary>
+    /// <summary>按工作区分组会话：组内按排序策略排列，组间按活动工作区与最新会话倒序，并保留已登记的空工作区。</summary>
     public static IReadOnlyList<WorkspaceSessionGroup> GroupSessions(
         IReadOnlyList<SessionSummary> sessions,
-        string? activeWorkspace = null)
+        string? activeWorkspace = null,
+        IEnumerable<string>? knownWorkspaces = null,
+        SessionOrderBy orderBy = SessionOrderBy.Updated,
+        ArchivedFilter archivedFilter = ArchivedFilter.Default,
+        IReadOnlySet<string>? pinnedIds = null,
+        IReadOnlySet<string>? archivedIds = null,
+        IReadOnlyList<string>? manualOrder = null)
     {
-        if (sessions.Count == 0) return [];
-
         var cmp = PathComparer;
         var active = NormalizePath(activeWorkspace);
         var buckets = new Dictionary<string, List<SessionSummary>>(cmp);
+        var registerOrder = new Dictionary<string, int>(cmp);
+        var orderCounter = 0;
+
+        void EnsureBucket(string rawPath)
+        {
+            var norm = NormalizePath(rawPath);
+            if (norm.Length == 0) return;
+            if (!buckets.ContainsKey(norm))
+            {
+                buckets[norm] = [];
+                registerOrder[norm] = orderCounter++;
+            }
+        }
+
+        if (archivedFilter != ArchivedFilter.Only && knownWorkspaces is not null)
+        {
+            foreach (var ws in knownWorkspaces)
+                EnsureBucket(ws);
+        }
 
         foreach (var s in sessions)
         {
+            if (!IsSessionVisible(s.Id, archivedIds, archivedFilter))
+                continue;
+
             var key = NormalizePath(s.Workspace);
             if (!buckets.TryGetValue(key, out var list))
+            {
                 buckets[key] = list = [];
+                registerOrder[key] = orderCounter++;
+            }
             list.Add(s);
         }
 
+        if (buckets.Count == 0) return [];
+
         return buckets
+            .Where(kv => archivedFilter != ArchivedFilter.Only || kv.Value.Count > 0)
             .Select(kv =>
             {
-                var sorted = kv.Value
-                    .OrderByDescending(x => x.UpdatedAt)
-                    .ToArray();
+                var sorted = OrderSessions(kv.Value, orderBy, pinnedIds, archivedIds, manualOrder);
                 return new WorkspaceSessionGroup(
                     WorkspacePath: kv.Key,
                     DisplayName: DisplayNameOf(kv.Key),
                     Sessions: sorted);
             })
             .OrderByDescending(g => active.Length > 0 && cmp.Equals(g.WorkspacePath, active))
-            .ThenByDescending(g => g.Sessions[0].UpdatedAt)
+            .ThenBy(g => g.WorkspacePath.Length == 0 ? 1 : 0) // 未分组放最后，对齐 DSH UNGROUPED_KEY
+            .ThenByDescending(g => g.Sessions.Count > 0 ? g.Sessions[0].UpdatedAt : DateTimeOffset.MinValue)
+            .ThenBy(g => registerOrder.TryGetValue(g.WorkspacePath, out var r) ? r : int.MaxValue)
             .ToArray();
     }
 
-    /// <summary>扁平会话列表：按最近更新倒序排列。</summary>
-    public static IReadOnlyList<SessionSummary> FlattenSessions(IReadOnlyList<SessionSummary> sessions) =>
-        sessions.OrderByDescending(s => s.UpdatedAt).ToArray();
+    /// <summary>
+    /// 按工作区树（<see cref="SessionListMode.WorkspaceTree"/>）构建父子嵌套工作区列表（对齐 DSH <c>owningParentFolder</c>）。
+    /// </summary>
+    public static IReadOnlyList<WorkspaceTreeNode> BuildWorkspaceTree(
+        IReadOnlyList<SessionSummary> sessions,
+        string? activeWorkspace = null,
+        IEnumerable<string>? knownWorkspaces = null,
+        SessionOrderBy orderBy = SessionOrderBy.Updated,
+        ArchivedFilter archivedFilter = ArchivedFilter.Default,
+        IReadOnlySet<string>? pinnedIds = null,
+        IReadOnlySet<string>? archivedIds = null,
+        IReadOnlyList<string>? manualOrder = null)
+    {
+        var groups = GroupSessions(
+            sessions, activeWorkspace, knownWorkspaces, orderBy, archivedFilter, pinnedIds, archivedIds, manualOrder);
+        if (groups.Count == 0) return [];
+
+        var cmp = PathComparer;
+        var allPaths = groups
+            .Select(g => g.WorkspacePath)
+            .Where(p => p.Length > 0)
+            .ToArray();
+        var byPath = groups.ToDictionary(g => g.WorkspacePath, cmp);
+        var childrenMap = new Dictionary<string, List<WorkspaceSessionGroup>>(cmp);
+        var roots = new List<WorkspaceSessionGroup>();
+
+        foreach (var group in groups)
+        {
+            if (group.WorkspacePath.Length == 0)
+            {
+                roots.Add(group);
+                continue;
+            }
+
+            var parent = OwningParentFolder(group.WorkspacePath, allPaths);
+            if (parent is not null && byPath.ContainsKey(parent))
+            {
+                if (!childrenMap.TryGetValue(parent, out var list))
+                    childrenMap[parent] = list = [];
+                list.Add(group);
+            }
+            else
+            {
+                roots.Add(group);
+            }
+        }
+
+        WorkspaceTreeNode ToNode(WorkspaceSessionGroup g)
+        {
+            var kids = childrenMap.TryGetValue(g.WorkspacePath, out var childGroups)
+                ? childGroups.Select(ToNode).ToArray()
+                : [];
+            return new WorkspaceTreeNode(g.WorkspacePath, g.DisplayName, g.Sessions, kids);
+        }
+
+        return roots.Select(ToNode).ToArray();
+    }
+
+    /// <summary>扁平会话列表：应用归档筛选与排序规则。</summary>
+    public static IReadOnlyList<SessionSummary> FlattenSessions(
+        IReadOnlyList<SessionSummary> sessions,
+        SessionOrderBy orderBy = SessionOrderBy.Updated,
+        ArchivedFilter archivedFilter = ArchivedFilter.Default,
+        IReadOnlySet<string>? pinnedIds = null,
+        IReadOnlySet<string>? archivedIds = null,
+        IReadOnlyList<string>? manualOrder = null) =>
+        OrderSessions(
+            sessions.Where(s => IsSessionVisible(s.Id, archivedIds, archivedFilter)),
+            orderBy, pinnedIds, archivedIds, manualOrder);
+
+    /// <summary>
+    /// 合并本地会话元数据匹配（标题/工作区/ID，按最近更新倒序）与 Host 全文内容匹配结果，
+    /// 去重并附加匹配摘要（1:1 对齐 DSH <c>deriveSearchResults</c>）。
+    /// </summary>
+    public static SessionSearchResultSet MergeSearchResults(
+        IReadOnlyList<SessionSummary> sessions,
+        string query,
+        IReadOnlyList<SessionSearchHit>? contentHits,
+        bool contentHasMore,
+        ArchivedFilter archivedFilter = ArchivedFilter.Default,
+        IReadOnlySet<string>? archivedIds = null,
+        int limit = 20)
+    {
+        var q = query?.Trim() ?? string.Empty;
+        if (q.Length == 0) return new SessionSearchResultSet([], false);
+
+        var byId = sessions.ToDictionary(s => s.Id, StringComparer.Ordinal);
+        var snippetBySession = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (contentHits is not null)
+        {
+            foreach (var hit in contentHits)
+                snippetBySession.TryAdd(hit.SessionId, hit.Snippet);
+        }
+
+        var localMatches = sessions
+            .Where(s => IsSessionVisible(s.Id, archivedIds, archivedFilter))
+            .Where(s =>
+                (s.Title?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+                || DisplayNameOf(s.Workspace).Contains(q, StringComparison.OrdinalIgnoreCase)
+                || s.Id.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(s => s.UpdatedAt)
+            .ThenBy(s => s.Id, StringComparer.Ordinal)
+            .ToList();
+
+        var ordered = new List<SessionSummary>(localMatches.Count + (contentHits?.Count ?? 0));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var s in localMatches)
+        {
+            if (seen.Add(s.Id)) ordered.Add(s);
+        }
+
+        if (contentHits is not null)
+        {
+            foreach (var hit in contentHits)
+            {
+                if (!byId.TryGetValue(hit.SessionId, out var summary)) continue;
+                if (!IsSessionVisible(summary.Id, archivedIds, archivedFilter)) continue;
+                if (seen.Add(summary.Id)) ordered.Add(summary);
+            }
+        }
+
+        var maxRows = Math.Max(1, limit);
+        var hasMore = contentHasMore || ordered.Count > maxRows;
+        var items = ordered
+            .Take(maxRows)
+            .Select(s => new SessionSearchResult(
+                Session: s,
+                WorkspaceLabel: DisplayNameOf(s.Workspace),
+                Snippet: snippetBySession.GetValueOrDefault(s.Id),
+                IsArchived: archivedIds is not null && archivedIds.Contains(s.Id)))
+            .ToArray();
+
+        return new SessionSearchResultSet(items, hasMore);
+    }
 }
 
 /// <summary>
@@ -241,6 +623,9 @@ public static class WorkspacePickerPolicy
 public sealed class WorkspacePickerOwner
 {
     private readonly List<string> _recent = [];
+    private readonly List<string> _pinnedSessionIds = [];
+    private readonly List<string> _archivedSessionIds = [];
+    private readonly List<string> _manualSessionOrder = [];
     private IReadOnlyList<SessionSummary>? _sessions;
     private IReadOnlyList<WorkspaceEntry> _entries = [];
 
@@ -250,8 +635,29 @@ public sealed class WorkspacePickerOwner
     /// <summary>工作区/会话列表是否已就绪（决定 0 工作区时是否直接开目录流）。</summary>
     public bool IsReady { get; private set; }
 
-    /// <summary>当前侧栏会话排列模式（分组 / 扁平）。</summary>
+    /// <summary>当前侧栏会话分组模式（按工作区 / 按工作区树 / 单列表）。</summary>
     public SessionListMode ListMode { get; private set; } = SessionListMode.Grouped;
+
+    /// <summary>当前侧栏会话排序方式（手动排序 / 最近更新）。</summary>
+    public SessionOrderBy OrderBy { get; private set; } = SessionOrderBy.Updated;
+
+    /// <summary>当前侧栏归档筛选方式（隐藏已归档 / 全部对话 / 仅显示已归档）。</summary>
+    public ArchivedFilter ArchivedFilter { get; private set; } = ArchivedFilter.Default;
+
+    /// <summary>已置顶会话 ID 列表。</summary>
+    public IReadOnlyList<string> PinnedSessionIds => _pinnedSessionIds;
+
+    /// <summary>已归档会话 ID 列表。</summary>
+    public IReadOnlyList<string> ArchivedSessionIds => _archivedSessionIds;
+
+    /// <summary>手动排序保存的会话 ID 顺序。</summary>
+    public IReadOnlyList<string> ManualSessionOrder => _manualSessionOrder;
+
+    /// <summary>已置顶会话只读集合。</summary>
+    public IReadOnlySet<string> PinnedSet => new HashSet<string>(_pinnedSessionIds, StringComparer.Ordinal);
+
+    /// <summary>已归档会话只读集合。</summary>
+    public IReadOnlySet<string> ArchivedSet => new HashSet<string>(_archivedSessionIds, StringComparer.Ordinal);
 
     /// <summary>当前合并排序后的可选工作区列表。</summary>
     public IReadOnlyList<WorkspaceEntry> Entries => _entries;
@@ -270,8 +676,11 @@ public sealed class WorkspacePickerOwner
     /// <summary>当前工作区切换为新路径时触发（参数为规范化路径）。</summary>
     public event Action<string>? WorkspaceChanged;
 
-    /// <summary>侧栏分组/扁平模式切换时触发。</summary>
+    /// <summary>侧栏分组/树/扁平模式切换时触发。</summary>
     public event Action<SessionListMode>? ListModeChanged;
+
+    /// <summary>排序方式、归档筛选、置顶或归档集合变化时触发。</summary>
+    public event Action? ViewPreferencesChanged;
 
     /// <summary>
     /// <c>workspace.picker.directoryFlow</c> 洞：请求打开系统目录选择器。
@@ -284,7 +693,12 @@ public sealed class WorkspacePickerOwner
         string? activeWorkspace,
         IEnumerable<string>? recentWorkspaces,
         SessionListMode listMode,
-        bool isReady = false)
+        bool isReady = false,
+        SessionOrderBy orderBy = SessionOrderBy.Updated,
+        ArchivedFilter archivedFilter = ArchivedFilter.Default,
+        IEnumerable<string>? pinnedSessionIds = null,
+        IEnumerable<string>? archivedSessionIds = null,
+        IEnumerable<string>? manualSessionOrder = null)
     {
         _recent.Clear();
         if (recentWorkspaces is not null)
@@ -299,6 +713,30 @@ public sealed class WorkspacePickerOwner
             PromoteRecentInternal(ActiveWorkspace);
 
         ListMode = listMode;
+        OrderBy = orderBy;
+        ArchivedFilter = archivedFilter;
+
+        _pinnedSessionIds.Clear();
+        if (pinnedSessionIds is not null)
+        {
+            foreach (var id in pinnedSessionIds.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal))
+                _pinnedSessionIds.Add(id);
+        }
+
+        _archivedSessionIds.Clear();
+        if (archivedSessionIds is not null)
+        {
+            foreach (var id in archivedSessionIds.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal))
+                _archivedSessionIds.Add(id);
+        }
+
+        _manualSessionOrder.Clear();
+        if (manualSessionOrder is not null)
+        {
+            foreach (var id in manualSessionOrder.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal))
+                _manualSessionOrder.Add(id);
+        }
+
         IsReady = isReady;
         RebuildEntries();
         StateChanged?.Invoke();
@@ -348,13 +786,111 @@ public sealed class WorkspacePickerOwner
         StateChanged?.Invoke();
     }
 
-    /// <summary>切换侧栏会话排列模式（分组 ↔ 扁平）。</summary>
+    /// <summary>切换侧栏会话分组模式（按工作区 / 按工作区树 / 单列表）。</summary>
     public void SetListMode(SessionListMode mode)
     {
         if (ListMode == mode) return;
         ListMode = mode;
         StateChanged?.Invoke();
         ListModeChanged?.Invoke(mode);
+        ViewPreferencesChanged?.Invoke();
+    }
+
+    /// <summary>切换侧栏会话排序方式（手动排序 / 最近更新）。</summary>
+    public void SetOrderBy(SessionOrderBy orderBy)
+    {
+        if (OrderBy == orderBy) return;
+        OrderBy = orderBy;
+        if (orderBy == SessionOrderBy.Manual && _manualSessionOrder.Count == 0 && _sessions is { Count: > 0 })
+        {
+            foreach (var s in _sessions.OrderByDescending(x => x.UpdatedAt))
+                _manualSessionOrder.Add(s.Id);
+        }
+        StateChanged?.Invoke();
+        ViewPreferencesChanged?.Invoke();
+    }
+
+    /// <summary>切换已归档会话筛选方式。</summary>
+    public void SetArchivedFilter(ArchivedFilter filter)
+    {
+        if (ArchivedFilter == filter) return;
+        ArchivedFilter = filter;
+        StateChanged?.Invoke();
+        ViewPreferencesChanged?.Invoke();
+    }
+
+    /// <summary>查询会话是否已置顶。</summary>
+    public bool IsPinned(string sessionId) =>
+        _pinnedSessionIds.Contains(sessionId, StringComparer.Ordinal);
+
+    /// <summary>查询会话是否已归档。</summary>
+    public bool IsArchived(string sessionId) =>
+        _archivedSessionIds.Contains(sessionId, StringComparer.Ordinal);
+
+    /// <summary>置顶或取消置顶指定会话。</summary>
+    public bool TogglePinSession(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return false;
+        var idx = _pinnedSessionIds.IndexOf(sessionId);
+        bool nowPinned;
+        if (idx >= 0)
+        {
+            _pinnedSessionIds.RemoveAt(idx);
+            nowPinned = false;
+        }
+        else
+        {
+            _pinnedSessionIds.Insert(0, sessionId);
+            nowPinned = true;
+        }
+        StateChanged?.Invoke();
+        ViewPreferencesChanged?.Invoke();
+        return nowPinned;
+    }
+
+    /// <summary>设置指定会话的归档状态（归档时保留其位置槽位，取消归档可恢复）。</summary>
+    public bool SetArchived(string sessionId, bool archived)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return false;
+        var exists = _archivedSessionIds.Contains(sessionId, StringComparer.Ordinal);
+        if (archived == exists) return false;
+        if (archived)
+        {
+            _archivedSessionIds.Add(sessionId);
+            _pinnedSessionIds.Remove(sessionId);
+        }
+        else
+        {
+            _archivedSessionIds.Remove(sessionId);
+        }
+        StateChanged?.Invoke();
+        ViewPreferencesChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>手动排序中将指定会话上移或下移一位。</summary>
+    public bool MoveSessionInManualOrder(string sessionId, int delta, IReadOnlyList<SessionSummary>? allSessions = null)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || delta == 0) return false;
+        var source = allSessions ?? _sessions;
+        if (source is not null)
+        {
+            foreach (var s in source.OrderByDescending(x => x.UpdatedAt))
+            {
+                if (!_manualSessionOrder.Contains(s.Id, StringComparer.Ordinal))
+                    _manualSessionOrder.Add(s.Id);
+            }
+        }
+        var idx = _manualSessionOrder.IndexOf(sessionId);
+        if (idx < 0) return false;
+        var next = Math.Clamp(idx + delta, 0, _manualSessionOrder.Count - 1);
+        if (next == idx) return false;
+        _manualSessionOrder.RemoveAt(idx);
+        _manualSessionOrder.Insert(next, sessionId);
+        OrderBy = SessionOrderBy.Manual;
+        StateChanged?.Invoke();
+        ViewPreferencesChanged?.Invoke();
+        return true;
     }
 
     /// <summary>

@@ -31,9 +31,13 @@ namespace DougongDesktop.App.Shell;
 /// </remarks>
 public sealed class RunStatusLine : UserControl
 {
+    private readonly LucideIcon _icon;
     private readonly TextBlock _text;
+    private readonly TextBlock _dots;
     private readonly DispatcherTimer _timer;
+    private readonly DispatcherTimer _pulseTimer;
     private DateTimeOffset _startedAt;
+    private int _pulseStep;
     private bool _active;
 
     public RunStatusLine()
@@ -45,26 +49,40 @@ public sealed class RunStatusLine : UserControl
         };
         DshTheme.Bind(_text, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
-        var icon = new LucideIcon
+        _dots = new TextBlock
+        {
+            Text = "···",
+            FontSize = 12,
+            FontFamily = DshTheme.MonoFont,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(-2, 0, 0, 0),
+        };
+        DshTheme.Bind(_dots, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+
+        _icon = new LucideIcon
         {
             Kind = LucideIconKind.Sparkles,
             Size = 13,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        DshTheme.Bind(icon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+        DshTheme.Bind(_icon, LucideIcon.ForegroundProperty, () => DshTheme.Accent);
+        DshMotion.AttachOpacityTransition(_icon, TimeSpan.FromMilliseconds(220));
 
         var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            Children = { icon, _text },
+            Children = { _icon, _text, _dots },
         };
 
         Content = row;
 
-        // 1 秒刷新——与 dsh 的 LIVE_RUN_CLOCK_INTERVAL_MS 一致；随视觉树自动启停避免卸载泄漏
+        // 1 秒刷新耗时文案；轻量 240ms 呼吸脉动仅在运行且未开启减弱动效时运转
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => Update();
+
+        _pulseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
+        _pulseTimer.Tick += (_, _) => TickPulse();
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -74,12 +92,15 @@ public sealed class RunStatusLine : UserControl
         {
             Update();
             _timer.Start();
+            if (!DshMotion.ReducedMotion)
+                _pulseTimer.Start();
         }
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _timer.Stop();
+        _pulseTimer.Stop();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -88,9 +109,16 @@ public sealed class RunStatusLine : UserControl
     {
         _active = true;
         _startedAt = now;
+        _pulseStep = 0;
+        _icon.Opacity = 1;
+        _dots.Text = "·";
         IsVisible = true;
         Update();
         _timer.Start();
+        if (!DshMotion.ReducedMotion)
+            _pulseTimer.Start();
+        else
+            _dots.Text = "···";
     }
 
     /// <summary>停止计时并隐藏。</summary>
@@ -98,7 +126,31 @@ public sealed class RunStatusLine : UserControl
     {
         _active = false;
         _timer.Stop();
+        _pulseTimer.Stop();
+        _icon.Opacity = 1;
         IsVisible = false;
+    }
+
+    private void TickPulse()
+    {
+        if (!_active || DshMotion.ReducedMotion)
+        {
+            _pulseTimer.Stop();
+            _icon.Opacity = 1;
+            _dots.Text = "···";
+            return;
+        }
+        _pulseStep = (_pulseStep + 1) % 8;
+        // 平滑正弦呼吸（0.42 ↔ 1.0）+ 柔和三点递进
+        var phase = _pulseStep / 8.0 * Math.PI * 2.0;
+        _icon.Opacity = 0.71 + 0.29 * Math.Cos(phase);
+        _dots.Text = (_pulseStep / 2) switch
+        {
+            0 => "·  ",
+            1 => "·· ",
+            2 => "···",
+            _ => "·· ",
+        };
     }
 
     /// <summary>当前显示的文本（供诊断）。</summary>

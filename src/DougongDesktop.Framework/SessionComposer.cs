@@ -50,11 +50,11 @@ public sealed record EngineOptions
     /// </remarks>
     public int ContextWindowTokens { get; init; }
 
-    /// <summary>子智能体最大委派深度（1..5，默认 3）。</summary>
-    public int SubagentMaxDepth { get; init; } = 3;
+    /// <summary>子智能体最大委派深度（>= 0，默认对齐 dsh 为 1；0 表示禁用子智能体）。</summary>
+    public int SubagentMaxDepth { get; init; } = BuiltInPluginsConfigStore.DefaultSubagentMaxDepth;
 
-    /// <summary>子智能体最大并行数（1..8，默认 4）。</summary>
-    public int SubagentMaxConcurrency { get; init; } = 4;
+    /// <summary>子智能体最大并行数（>= 1，默认对齐 dsh 为 8）。</summary>
+    public int SubagentMaxConcurrency { get; init; } = BuiltInPluginsConfigStore.DefaultSubagentMaxActive;
 
     /// <summary>API Key 来源标识（"local" / "env" / "none"）。</summary>
     public string ApiKeySource { get; init; } = "none";
@@ -289,8 +289,11 @@ public sealed record EngineOptions
             keySource = "none";
         }
 
-        var depth = Math.Clamp(saved.SubagentMaxDepth ?? 3, 1, 5);
-        var conc = Math.Clamp(saved.SubagentMaxConcurrency ?? 4, 1, 8);
+        var pluginCfg = BuiltInPluginsConfigStore.Load();
+        var depth = pluginCfg.SubagentMaxDepth ?? saved.SubagentMaxDepth ?? BuiltInPluginsConfigStore.DefaultSubagentMaxDepth;
+        depth = Math.Max(0, depth);
+        var conc = pluginCfg.SubagentMaxActive ?? saved.SubagentMaxConcurrency ?? BuiltInPluginsConfigStore.DefaultSubagentMaxActive;
+        conc = Math.Max(1, conc);
 
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(model))
         {
@@ -718,8 +721,39 @@ public sealed class SessionComposer : IDisposable
     private readonly SemaphoreSlim _memoryGate = new(1, 1);
     private EngineOptions _options;
     private IChatClient? _client;
+    private DshSidecarBridge? _dshSidecar;
+    private DshPluginManager? _dshPluginManager;
+    private DshMarketService? _dshMarketService;
+
+    /// <summary>挂载 L2 DSH Cordis Sidecar 桥接实例，使已启用的 DSH 插件工具/Skill/Prompt 自动进入每个会话。</summary>
+    public void AttachDshSidecar(DshSidecarBridge bridge) => _dshSidecar = bridge;
+
+    /// <summary>挂载 DSH 插件管理与市场索引服务，使内置的 <c>plugin_manager</c> / <c>plugin_market</c> 工具真实可用。</summary>
+    public void AttachDshPluginServices(DshPluginManager pluginManager, DshMarketService marketService)
+    {
+        _dshPluginManager = pluginManager;
+        _dshMarketService = marketService;
+    }
+
+    private ComputerUseService? _computerUse;
+    private Action? _onAgentPresetsChanged;
+
+    /// <summary>挂载进程唯一的 macOS Computer Use 服务，使插件页撤销授权在活跃会话即时生效。</summary>
+    public void AttachComputerUseService(ComputerUseService service) => _computerUse = service;
+
+    /// <summary>挂载预设变更回调，供创造模式 <c>agent_preset</c> 工具修改或激活预设后即时推送 UI 并刷新空闲会话。</summary>
+    public void AttachAgentPresetChangedCallback(Action callback) => _onAgentPresetsChanged = callback;
     private MemoryStore? _memoryStore;
     private IMemoryInjector? _memoryInjector;
+    private readonly ProjectDecisionService _projectDecisions;
+    private readonly TaskHandoffService _handoffs;
+    public Task<TaskHandoffsEvent> ExecuteHandoffAsync(TaskHandoffCommand command, CancellationToken ct) =>
+        _handoffs.ExecuteAsync(command, ct);
+    public Task<HandoffResumePlan> BuildHandoffResumeAsync(TaskHandoffCommand command, CancellationToken ct) =>
+        _handoffs.BuildResumePlanAsync(command, ct);
+
+    public Task<ProjectMemoriesEvent> ExecuteProjectMemoryAsync(ProjectMemoryCommand command, CancellationToken ct) =>
+        _projectDecisions.ExecuteAsync(command, ct);
 
     public static string DefaultMemoryPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -851,10 +885,15 @@ public sealed class SessionComposer : IDisposable
         return await ListMemoriesAsync(workspace, cancellationToken).ConfigureAwait(false);
     }
 
-    public SessionComposer(EngineOptions options)
+    public SessionComposer(EngineOptions options) : this(options, null, null) { }
+
+    /// <summary>Allows independent hosts and checks to own journals without touching the default user state.</summary>
+    public SessionComposer(EngineOptions options, string? projectDecisionPath, string? handoffPath)
     {
         _options = options;
         _client = CreateClient(options);
+        _projectDecisions = new ProjectDecisionService(projectDecisionPath);
+        _handoffs = new TaskHandoffService(_projectDecisions, options.SessionDirectory, handoffPath);
     }
 
     private static IChatClient? CreateClient(EngineOptions options)
@@ -878,8 +917,57 @@ public sealed class SessionComposer : IDisposable
             MessagesPath = options.MessagesPath,
         };
 
-        // 必须走"显式传密钥"的重载。
-        return ChatClientFactory.Create(config, options.ApiKey);
+        // 必须走"显式传密钥"的重载，并包装多模态截图附件注入器与推理等级透传器（均对每轮请求实时热生效）。
+        return new ReasoningEffortChatClient(
+            new MultimodalScreenshotChatClient(ChatClientFactory.Create(config, options.ApiKey)));
+    }
+
+    /// <summary>
+    /// 按路由（<c>providerId/modelId</c> 或纯 <c>modelId</c>）从已保存提供商档案构造专用 <see cref="IChatClient"/>，
+    /// 供内置插件「子智能体」默认模型或模型选择能力真实路由调用。找不到可用档案时返回 null（调用方回退父 Agent 模型）。
+    /// </summary>
+    public static IChatClient? CreateClientForRoute(string? route)
+    {
+        if (string.IsNullOrWhiteSpace(route)) return null;
+        var trimmed = route.Trim();
+        var slash = trimmed.IndexOf('/');
+        var providerId = slash > 0 ? trimmed[..slash].Trim() : null;
+        var modelId = slash > 0 ? trimmed[(slash + 1)..].Trim() : trimmed;
+        if (string.IsNullOrWhiteSpace(modelId)) return null;
+
+        var saved = ProviderConfigStore.Load();
+        if (saved?.Profiles is { Count: > 0 } profiles)
+        {
+            ProviderConfigStore.PersistedProviderProfile? match = null;
+            if (!string.IsNullOrWhiteSpace(providerId))
+            {
+                profiles.TryGetValue(providerId, out match);
+            }
+            else
+            {
+                match = profiles.Values.FirstOrDefault(p =>
+                    !string.IsNullOrWhiteSpace(p.BaseUrl) && !string.IsNullOrWhiteSpace(p.ApiKey));
+            }
+
+            if (match is not null
+                && !string.IsNullOrWhiteSpace(match.BaseUrl)
+                && !string.IsNullOrWhiteSpace(match.ApiKey))
+            {
+                var proto = EngineOptions.ParseProtocol(match.Protocol);
+                var cfg = new ChatProviderConfig
+                {
+                    Name = $"dougong-subagent-{providerId ?? "default"}",
+                    BaseUrl = match.BaseUrl.Trim(),
+                    Model = modelId,
+                    Protocol = proto,
+                    MessagesPath = match.MessagesPath,
+                };
+                return new ReasoningEffortChatClient(
+                    new MultimodalScreenshotChatClient(ChatClientFactory.Create(cfg, match.ApiKey.Trim())));
+            }
+        }
+
+        return null;
     }
 
     /// <summary>当前生效的引擎配置。</summary>
@@ -939,7 +1027,8 @@ public sealed class SessionComposer : IDisposable
         int requestOutputReserve,
         SubagentRegistry subagents,
         CancellationToken cancellationToken = default,
-        Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>>? askUserQuestion = null)
+        Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>>? askUserQuestion = null,
+        string? handoffInput = null)
     {
         IChatClient? client;
         EngineOptions currentOptions;
@@ -1023,7 +1112,9 @@ public sealed class SessionComposer : IDisposable
         IDispatcherAccessor? dispatcherAccessorRef = null;
         var sessionGoal = new SessionGoal();
         var sessionJobs = new JobRegistry(workspace);
-        var skillDiscovery = CreateSkillDiscovery(workspace);
+        var activePreset = AgentPresetStore.GetActive();
+        var activePresetId = activePreset?.Id ?? "builtin-general";
+        var skillDiscovery = CreateSkillDiscovery(workspace, activePresetId);
         var workingDirectory = new WorkingDirectory(workspace, workspace);
         IMemoryInjector? memoryInjector = null;
         try
@@ -1035,89 +1126,186 @@ public sealed class SessionComposer : IDisposable
         {
             Console.Error.WriteLine($"[framework] 初始化 MemoryStore 失败（不阻塞会话创建）：{ex.Message}");
         }
+        var planMode = new PlanModeState();
         var promptBuilder = new SystemPromptBuilder();
         promptBuilder.Add(new WorkspaceSection());
         promptBuilder.Add(new WorkspaceInstructionsSection());
         promptBuilder.Add(new FileToolPolicySection());
-        if (AgentPresetStore.GetActive() is { SystemPrompt: { Length: > 0 } } activePreset)
+        promptBuilder.Add(new TimeContextPromptSection());
+        promptBuilder.Add(new PlanModePromptSection(planMode));
+        if (activePreset is { SystemPrompt: { Length: > 0 } })
             promptBuilder.Add(new AgentPresetPromptSection(activePreset.Name, activePreset.SystemPrompt));
+        var activePlugins = BuiltInPluginsConfigStore.Current;
+        if (activePlugins.SubagentAllowModelSelection && activePlugins.SubagentAllowedModels is { Count: > 0 })
+            promptBuilder.Add(new SubagentModelPolicyPromptSection(activePlugins.SubagentDefaultModel, activePlugins.SubagentAllowedModels));
+        var isMinimalPreset = string.Equals(activePresetId, "builtin-minimal", StringComparison.OrdinalIgnoreCase);
+        promptBuilder.Add(new AgentTeamPromptSection(
+            subagentAvailableProvider: () =>
+                !isMinimalPreset
+                && (BuiltInPluginsConfigStore.Current.SubagentMaxDepth ?? BuiltInPluginsConfigStore.DefaultSubagentMaxDepth) > 0));
+        promptBuilder.Add(new ExperimentalPluginsPromptSection());
+        if (_dshSidecar is not null)
+            promptBuilder.Add(new DshSidecarPromptSection(_dshSidecar, sessionId, workspace));
 
-        var kernelHost = await KernelAgentHost.CreateAsync(
-            store,
-            createDispatcher: (resolvedApprover, resolvedStore, ct) =>
-            {
-                // dispatcher 是唯一执行入口，工具只在这里注册。
-                var dispatcher = new ToolDispatcher(
-                    approver: resolvedApprover,
-                    workspace: workspace);
+        // 实验性插件「自动授权审查」：在审批链外层挂载安全审查包装器（关闭时直通原审批器，开启时高风险仍回退人工审批）
+        IToolApprover effectiveApprover = new AutoReviewToolApprover(
+            approver,
+            () => BuiltInPluginsConfigStore.IsExperimentalEnabled("auto-review"));
 
-                RegisterBuiltInTools(
-                    dispatcher, workspace, resolvedStore, subagents, sessionId,
-                    // 子运行时工厂：**与主对话独立、但共享底层 client 与 store**。
-                    // 独立是必须的——共用运行时会让子 agent 的中间消息进入
-                    // 主上下文，正好抵消了这个能力（SDK 明确要求）。
-                    request =>
+        PersistentShell? persistentShell = null;
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("persistent-terminal"))
+        {
+            var timeoutMs = activePlugins.ShellTimeoutMs ?? BuiltInPluginsConfigStore.DefaultShellTimeoutMs;
+            var maxOut = activePlugins.ShellMaxOutputBytes ?? BuiltInPluginsConfigStore.DefaultShellMaxOutputBytes;
+            persistentShell = new PersistentShell(workspace, TimeSpan.FromMilliseconds(timeoutMs), maxOut);
+        }
+
+        var savedContextPolicy = existingMeta is not null && string.Equals(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(existingMeta.Workspace)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+            ? existingMeta.ContextPolicy : null;
+        var taskContext = new TaskContextSession(workspace, _projectDecisions, _handoffs, savedContextPolicy);
+
+        // 连接已启用的外部 MCP 服务（stdio / Streamable HTTP & SSE），故障隔离不阻塞会话创建
+        var mcpServers = McpServerConfigStore.Load();
+        McpSessionBridge? mcpBridge = null;
+        if (mcpServers.Any(s => s.Enabled))
+        {
+            mcpBridge = await McpSessionBridge.ConnectAsync(mcpServers, workspace, ct: cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        KernelAgentHost kernelHost;
+        PtcExecutorSession? ptcSession = null;
+        try
+        {
+            kernelHost = await KernelAgentHost.CreateAsync(
+                store,
+                createDispatcher: async (resolvedApprover, resolvedStore, ct) =>
+                {
+                    // dispatcher 是唯一执行入口，外层套 Agent 循环并发闸门 + 工具结果精简器（对齐 dsh tool-result-pruner）。
+                    var innerDispatcher = new ToolDispatcher(
+                        approver: resolvedApprover,
+                        workspace: workspace,
+                        pathGuard: new WorkspacePathGuard(workspace));
+                    var cappedDispatcher = new ConcurrencyCappedDispatcher(
+                        innerDispatcher,
+                        () => string.Equals(activePresetId, "builtin-ptc", StringComparison.OrdinalIgnoreCase)
+                            ? Math.Max(BuiltInPluginsConfigStore.GetEffectiveMaxParallel(), 4)
+                            : BuiltInPluginsConfigStore.GetEffectiveMaxParallel());
+                    IToolDispatcher dispatcher = new ToolResultPrunerDispatcher(cappedDispatcher);
+
+                    if (string.Equals(activePresetId, "builtin-ptc", StringComparison.OrdinalIgnoreCase))
+                        ptcSession = new PtcExecutorSession(cappedDispatcher, workspace);
+
+                    RegisterBuiltInTools(
+                        dispatcher, workspace, resolvedStore, subagents, sessionId,
+                        // 子运行时工厂：**与主对话独立、可按「子智能体默认模型」独立路由，但共享 store**。
+                        request =>
+                        {
+                            var latestPlugins = BuiltInPluginsConfigStore.Current;
+                            var subClient = CreateClientForRoute(latestPlugins.SubagentDefaultModel) ?? client!;
+                            var subLoop = new LoopAgentRuntime(
+                                subClient,
+                                dispatcherAccessorRef!,
+                                resolvedStore)
+                            {
+                                PromptBuilder = promptBuilder,
+                                Directory = workingDirectory,
+                                Skills = skillDiscovery,
+                                Spill = new SpillStore(workspace),
+                            };
+                            return subLoop;
+                        },
+                        askUserQuestion,
+                        sessionGoal,
+                        sessionJobs,
+                        skillDiscovery,
+                        sessionDirectory: currentOptions.SessionDirectory,
+                        modelName: currentOptions.Model,
+                        contextWindowTokens: contextWindowTokens,
+                        persistentShell: persistentShell,
+                        dshSidecar: _dshSidecar,
+                        planMode: planMode,
+                        dshPluginManager: _dshPluginManager,
+                        dshMarketService: _dshMarketService,
+                        mcpBridge: mcpBridge,
+                        computerUse: _computerUse,
+                        activePresetId: activePresetId,
+                        onAgentPresetsChanged: _onAgentPresetsChanged,
+                        ptcSession: ptcSession);
+                    if (!isMinimalPreset)
                     {
-                        var subLoop = new LoopAgentRuntime(
-                            client!,
-                            dispatcherAccessorRef!,
-                            resolvedStore)
+                        try
+                        {
+                            await _projectDecisions.RegisterToolsAsync(dispatcher, workspace, ct);
+                        }
+                        catch (Exception) when (!ct.IsCancellationRequested)
+                        {
+                            await emitEngineEvent(new EngineStatusEvent
+                            {
+                                Sequence = nextSequence(), State = EngineState.Ready,
+                                Detail = "项目决策记忆暂不可用，请在设置中检查存储状态。当前会话继续运行。",
+                            });
+                        }
+                    }
+                    return dispatcher;
+                },
+                createRuntime: (dispatcherAccessor, resolvedStore) =>
+                {
+                    // 给子 agent 工厂用（见上面 dispatcherAccessorRef 的注释）
+                    dispatcherAccessorRef = dispatcherAccessor;
+
+                    // 三个压缩参数必须一起传。SDK 的 host-layering-decision.md §4.4
+                    // 把这件事列为"装配容易漏"的实例：缺一个就**静默不压缩**。
+                    return contextWindowTokens is not > 0
+                        ? new LoopAgentRuntime(client, dispatcherAccessor, resolvedStore)
                         {
                             PromptBuilder = promptBuilder,
                             Directory = workingDirectory,
                             Skills = skillDiscovery,
+                            Goal = sessionGoal,
                             Spill = new SpillStore(workspace),
-                        };
-                        return subLoop;
-                    },
-                    askUserQuestion,
-                    sessionGoal,
-                    sessionJobs,
-                    skillDiscovery);
-                return Task.FromResult<IToolDispatcher>(dispatcher);
-            },
-            createRuntime: (dispatcherAccessor, resolvedStore) =>
-            {
-                // 给子 agent 工厂用（见上面 dispatcherAccessorRef 的注释）
-                dispatcherAccessorRef = dispatcherAccessor;
-
-                // 三个压缩参数必须一起传。SDK 的 host-layering-decision.md §4.4
-                // 把这件事列为"装配容易漏"的实例：缺一个就**静默不压缩**。
-                return contextWindowTokens is not > 0
-                    ? new LoopAgentRuntime(client, dispatcherAccessor, resolvedStore)
-                    {
-                        PromptBuilder = promptBuilder,
-                        Directory = workingDirectory,
-                        Skills = skillDiscovery,
-                        Goal = sessionGoal,
-                        Spill = new SpillStore(workspace),
-                        Memory = memoryInjector,
-                        MemoryWorkspace = workspace,
-                    }
-                    : new LoopAgentRuntime(
-                        client,
-                        dispatcherAccessor,
-                        resolvedStore,
-                        new ContextLimits
+                            Memory = memoryInjector,
+                            MemoryWorkspace = workspace,
+                            UserContext = taskContext.BuildForRunAsync,
+                        }
+                        : new LoopAgentRuntime(
+                            client,
+                            dispatcherAccessor,
+                            resolvedStore,
+                            new ContextLimits
+                            {
+                                ContextWindowTokens = contextWindowTokens,
+                                RequestOutputReserve = requestOutputReserve,
+                            },
+                            new SlidingWindowCompactor(preservedHead: 2, preservedTail: 6),
+                            (transcript, ct) => SummarizeAsync(client, transcript, ct))
                         {
-                            ContextWindowTokens = contextWindowTokens,
-                            RequestOutputReserve = requestOutputReserve,
-                        },
-                        new SlidingWindowCompactor(preservedHead: 2, preservedTail: 6),
-                        (transcript, ct) => SummarizeAsync(client, transcript, ct))
-                    {
-                        PromptBuilder = promptBuilder,
-                        Directory = workingDirectory,
-                        Skills = skillDiscovery,
-                        Goal = sessionGoal,
-                        Spill = new SpillStore(workspace),
-                        Memory = memoryInjector,
-                        MemoryWorkspace = workspace,
-                    };
-            },
-            approver: approver,
-            diagnostics: Console.Error,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+                            PromptBuilder = promptBuilder,
+                            Directory = workingDirectory,
+                            Skills = skillDiscovery,
+                            Goal = sessionGoal,
+                            Spill = new SpillStore(workspace),
+                            Memory = memoryInjector,
+                            MemoryWorkspace = workspace,
+                            UserContext = taskContext.BuildForRunAsync,
+                        };
+                },
+                approver: effectiveApprover,
+                diagnostics: Console.Error,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        }
+        catch
+        {
+            persistentShell?.Dispose();
+            if (ptcSession is not null) await ptcSession.DisposeAsync().ConfigureAwait(false);
+            if (mcpBridge is not null) await mcpBridge.DisposeAsync().ConfigureAwait(false);
+            await store.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
 
         var runtime = kernelHost.ResolveRuntime();
         var sessionDir = currentOptions.SessionDirectory;
@@ -1130,9 +1318,16 @@ public sealed class SessionComposer : IDisposable
                 Title: summary.Title,
                 Workspace: summary.Workspace,
                 UpdatedAt: summary.UpdatedAt,
-                ItemCount: summary.ItemCount));
+                ItemCount: summary.ItemCount,
+                HandoffInput: handoffInput ?? existingMeta?.HandoffInput)
+            {
+                ContextPolicy = taskContext.Policy,
+                LatestUsage = sr.LatestUsageSnapshot() ?? existingMeta?.LatestUsage,
+                TurnUsages = sr.TurnUsagesSnapshot() is { Count: > 0 } tu ? tu : existingMeta?.TurnUsages,
+            });
         }
 
+        var compositeOwner = new CompositeAsyncDisposable(kernelHost as IAsyncDisposable, persistentShell, mcpBridge, ptcSession);
         var sessionRuntime = new SessionRuntime(
             sessionId,
             title,
@@ -1143,10 +1338,15 @@ public sealed class SessionComposer : IDisposable
             sessionGoal,
             sessionJobs,
             store: store,
-            owner: kernelHost as IAsyncDisposable,
+            owner: compositeOwner,
             initialTurns: recoveredTurns,
             initialUpdatedAt: fallbackTime,
-            onMetadataChanged: PersistMetadata);
+            onMetadataChanged: PersistMetadata,
+            summarizer: (transcript, ct) => SummarizeAsync(client, transcript, ct),
+            contextWindowTokens: contextWindowTokens,
+            requestOutputReserve: requestOutputReserve,
+            initialUsage: existingMeta?.LatestUsage,
+            initialTurnUsages: existingMeta?.TurnUsages) { TaskContext = taskContext };
 
         PersistMetadata(sessionRuntime);
         return sessionRuntime;
@@ -1197,17 +1397,85 @@ public sealed class SessionComposer : IDisposable
         Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse?>>? askUserQuestion = null,
         SessionGoal? sessionGoal = null,
         JobRegistry? sessionJobs = null,
-        SkillDiscovery? skillDiscovery = null)
+        SkillDiscovery? skillDiscovery = null,
+        string? sessionDirectory = null,
+        string? modelName = null,
+        int contextWindowTokens = 0,
+        PersistentShell? persistentShell = null,
+        DshSidecarBridge? dshSidecar = null,
+        PlanModeState? planMode = null,
+        DshPluginManager? dshPluginManager = null,
+        DshMarketService? dshMarketService = null,
+        McpSessionBridge? mcpBridge = null,
+        ComputerUseService? computerUse = null,
+        string? activePresetId = null,
+        Action? onAgentPresetsChanged = null,
+        PtcExecutorSession? ptcSession = null)
     {
+        var pluginConfig = BuiltInPluginsConfigStore.Current;
+        var shellTimeoutMs = pluginConfig.ShellTimeoutMs ?? BuiltInPluginsConfigStore.DefaultShellTimeoutMs;
+        var shellMaxOutputBytes = pluginConfig.ShellMaxOutputBytes ?? BuiltInPluginsConfigStore.DefaultShellMaxOutputBytes;
+        var searchProvider = (pluginConfig.WebSearchProvider ?? "auto").Trim().ToLowerInvariant();
+        var fetchProvider = (pluginConfig.WebFetchProvider ?? "http").Trim().ToLowerInvariant();
+        var isMinimalPreset = string.Equals(activePresetId, "builtin-minimal", StringComparison.OrdinalIgnoreCase);
+        var isCreatorPreset = string.Equals(activePresetId, "builtin-creator", StringComparison.OrdinalIgnoreCase);
+        var isPtcPreset = string.Equals(activePresetId, "builtin-ptc", StringComparison.OrdinalIgnoreCase);
+
         var fs = new LocalFileSystem(workspace);
         dispatcher.Register(new Dougong.Agent.ReadFileTool(fs));
+        dispatcher.Register(new ListDirectoryTool(workspace));
+        dispatcher.Register(new WorkingDirectoryTool(workspace));
+        dispatcher.Register(new ShellTool(workspace, TimeSpan.FromMilliseconds(shellTimeoutMs), shellMaxOutputBytes));
+        dispatcher.Register(new SkillTool(skillDiscovery ?? CreateSkillDiscovery(workspace, activePresetId)));
+        if (askUserQuestion is not null)
+            dispatcher.Register(new AskUserQuestionTool(askUserQuestion, sessionId));
+
+        // 极简模式（builtin-minimal）：对齐 DSH，仅保留终端、基础文件/目录读取、Skill 与显式 Ralph，不挂载编辑/检索/工作流/网页/子智能体/CUA 工具。
+        if (isMinimalPreset)
+        {
+            if (BuiltInPluginsConfigStore.IsExperimentalEnabled("ralph-loop"))
+                dispatcher.Register(new RalphLoopTool(subagentRuntimeFactory, workspace));
+            return;
+        }
+
         dispatcher.Register(new WriteFileTool(fs));
         dispatcher.Register(new EditFileTool(fs));
         dispatcher.Register(new GlobTool(fs));
         dispatcher.Register(new GrepTool(fs));
-        dispatcher.Register(new ListDirectoryTool(workspace));
-        dispatcher.Register(new ShellTool(workspace));
-        dispatcher.Register(new WebFetchTool(SharedWebFetchClient));
+        dispatcher.Register(new ScheduleTaskTool(workspace));
+        dispatcher.Register(new PresentFileTool(workspace));
+        dispatcher.Register(new WorkflowRunTool(workspace));
+        // PTC 模式专属程序化工具调用执行器（对齐 DSH @deepseek-ai/dsh-tool-executor-ptc）
+        if (isPtcPreset && ptcSession is not null)
+            dispatcher.Register(new PtcExecutorTool(ptcSession));
+        // 对齐 DSH presets/cordis.patch.yml vs standard.patch.yml：创造模式不挂 office_document，改为挂载 cordis_inspect + agent_preset
+        if (!isCreatorPreset)
+            dispatcher.Register(new OfficeDocumentTool(workspace));
+        if (isCreatorPreset)
+        {
+            dispatcher.Register(new CordisInspectTool(dshPluginManager));
+            dispatcher.Register(new AgentPresetManageTool(onPresetsChanged: onAgentPresetsChanged));
+        }
+        if (planMode is not null)
+        {
+            dispatcher.Register(new EnterPlanModeTool(planMode));
+            dispatcher.Register(new ExitPlanModeTool(planMode));
+        }
+        if (dshPluginManager is not null)
+        {
+            dispatcher.Register(new PluginManagerAgentTool(dshPluginManager));
+            if (dshMarketService is not null)
+                dispatcher.Register(new PluginMarketAgentTool(dshMarketService, dshPluginManager));
+        }
+
+        if (searchProvider != "disabled")
+            dispatcher.Register(new WebSearchTool(SharedWebFetchClient, BuiltInPluginsConfigStore.GetWebRuntimeSettings));
+
+        if (fetchProvider == "http")
+            dispatcher.Register(new WebFetchTool(SharedWebFetchClient));
+        else if (fetchProvider != "disabled")
+            dispatcher.Register(new ConfiguredWebFetchTool(SharedWebFetchClient, BuiltInPluginsConfigStore.GetWebRuntimeSettings));
+
         dispatcher.Register(PlanTools.Create());
 
         if (sessionGoal is not null)
@@ -1225,20 +1493,124 @@ public sealed class SessionComposer : IDisposable
             dispatcher.Register(new JobListTool(sessionJobs, sessionId));
         }
 
-        dispatcher.Register(new SkillTool(skillDiscovery ?? CreateSkillDiscovery(workspace)));
+        // 子 agent 控制与派发套件：最大递归深度为 0 时按 dsh 语义禁用子智能体派发
+        var effectiveMaxDepth = pluginConfig.SubagentMaxDepth ?? BuiltInPluginsConfigStore.DefaultSubagentMaxDepth;
+        if (effectiveMaxDepth > 0)
+        {
+            dispatcher.Register(new SubagentTool(registry, subagentRuntimeFactory, sessionId, ""));
+            dispatcher.Register(new SubagentListTool(registry));
+            dispatcher.Register(new SubagentResultTool(registry));
+            dispatcher.Register(new SubagentControlTool(registry));
+        }
 
-        if (askUserQuestion is not null)
-            dispatcher.Register(new AskUserQuestionTool(askUserQuestion, sessionId));
+        // ── 实验性插件真实工具按开关动态注册 ───────────────────────
+        if (persistentShell is not null)
+            dispatcher.Register(new PersistentShellTool(persistentShell));
 
-        // 子 agent 三件套，全部共用**同一个** registry 实例。
-        // parentTurnId 传空串：由运行时按当前回合填，不是固定值。
-        dispatcher.Register(new SubagentTool(registry, subagentRuntimeFactory, sessionId, ""));
-        dispatcher.Register(new SubagentListTool(registry));
-        dispatcher.Register(new SubagentResultTool(registry));
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("session-search") && !string.IsNullOrWhiteSpace(sessionDirectory))
+            dispatcher.Register(new SessionSearchTool(sessionDirectory));
+
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("forge-worktree"))
+            dispatcher.Register(new GitForgeWorktreeTool(workspace));
+
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("timeline"))
+            dispatcher.Register(new TimelineTaskTreeTool());
+
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("ralph-loop"))
+            dispatcher.Register(new RalphLoopTool(subagentRuntimeFactory, workspace));
+
+        if (OperatingSystem.IsMacOS()
+            && computerUse is not null
+            && BuiltInPluginsConfigStore.IsExperimentalEnabled("cua-bundle"))
+        {
+            dispatcher.Register(new ComputerUseTool(computerUse, sessionId, workspace, askUserQuestion));
+        }
+
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("inspector-profile") && !string.IsNullOrWhiteSpace(sessionDirectory))
+        {
+            dispatcher.Register(new SessionDiagnosticsTool(
+                workspace,
+                sessionDirectory,
+                sessionId,
+                modelName ?? "(未配置)",
+                contextWindowTokens,
+                () => dispatcher.Tools.Select(t => t.Id).ToArray()));
+        }
+
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("subagent-codex"))
+        {
+            dispatcher.Register(new ExternalCliSubagentTool(
+                "codex_subagent",
+                "codex",
+                "使用本机 Codex CLI 委派单个开发或审查任务。",
+                workspace,
+                () => BuiltInPluginsConfigStore.Current.ShellTimeoutMs ?? BuiltInPluginsConfigStore.DefaultShellTimeoutMs,
+                () => BuiltInPluginsConfigStore.Current.ShellMaxOutputBytes ?? BuiltInPluginsConfigStore.DefaultShellMaxOutputBytes));
+        }
+
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("subagent-claude-code"))
+        {
+            dispatcher.Register(new ExternalCliSubagentTool(
+                "claude_code_subagent",
+                "claude",
+                "使用本机 Claude Code CLI 委派单个开发或审查任务。",
+                workspace,
+                () => BuiltInPluginsConfigStore.Current.ShellTimeoutMs ?? BuiltInPluginsConfigStore.DefaultShellTimeoutMs,
+                () => BuiltInPluginsConfigStore.Current.ShellMaxOutputBytes ?? BuiltInPluginsConfigStore.DefaultShellMaxOutputBytes));
+        }
+
+        // L2：动态挂载 Node Cordis Sidecar 中由第三方 DSH 组合包注册的工具（不允许覆盖已有内置工具 ID）
+        var existingIds = new HashSet<string>(dispatcher.Tools.Select(t => t.Id), StringComparer.Ordinal);
+        if (dshSidecar is not null)
+        {
+            foreach (var dshTool in dshSidecar.GetRegisteredTools())
+            {
+                if (existingIds.Add(dshTool.Name))
+                    dispatcher.Register(new DshSidecarTool(dshTool, dshSidecar, sessionId, workspace));
+            }
+        }
+
+        // 外部 MCP 工具桥接：注册已连接 MCP 服务通过 tools/list 发现的全部工具
+        if (mcpBridge is not null)
+        {
+            foreach (var mcpTool in mcpBridge.Tools)
+            {
+                if (existingIds.Add(mcpTool.ToolId))
+                    dispatcher.Register(new McpBridgeTool(mcpTool));
+            }
+        }
+    }
+
+    /// <summary>按指定 Agent 预设构造工具分发器并返回已注册工具 ID 列表（供回归测试校验不同预设的工具裁剪）。</summary>
+    public static IReadOnlyList<string> InspectRegisteredToolIdsForPreset(string presetId, string workspace)
+    {
+        var dispatcher = new ToolDispatcher(approver: null, workspace: workspace, pathGuard: new WorkspacePathGuard(workspace));
+        var registry = SubagentProjection.CreateRegistry(maxDepth: 2, maxConcurrent: 4);
+        PtcExecutorSession? probePtc = string.Equals(presetId, "builtin-ptc", StringComparison.OrdinalIgnoreCase)
+            ? new PtcExecutorSession(dispatcher, workspace)
+            : null;
+        try
+        {
+            RegisterBuiltInTools(
+                dispatcher,
+                workspace,
+                store: null,
+                registry: registry,
+                sessionId: "preset-probe",
+                subagentRuntimeFactory: _ => throw new NotSupportedException(),
+                activePresetId: presetId,
+                ptcSession: probePtc);
+            return [.. dispatcher.Tools.Select(t => t.Id)];
+        }
+        finally
+        {
+            if (probePtc is not null)
+                probePtc.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
     }
 
     /// <summary>按优先级构建当前工作区与用户目录的 SDK <see cref="SkillDiscovery"/>。</summary>
-    public static SkillDiscovery CreateSkillDiscovery(string workspace)
+    public static SkillDiscovery CreateSkillDiscovery(string workspace, string? activePresetId = null)
     {
         var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var roots = new List<SkillRoot>();
@@ -1256,28 +1628,102 @@ public sealed class SessionComposer : IDisposable
             roots.Add(new SkillRoot(4, "user-agents", Path.Combine(userHome, ".agents", "skills")));
         }
 
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("badge-skill"))
+        {
+            try
+            {
+                roots.Add(new SkillRoot(5, "builtin:badge-skill", BuiltInBadgeSkill.EnsureMaterializedRoot()));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[framework] 准备内置 dsh-badge 技能目录失败：{ex.Message}");
+            }
+        }
+
+        var resolvedPresetId = activePresetId ?? AgentPresetStore.GetActive()?.Id;
+        if (string.Equals(resolvedPresetId, "builtin-creator", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                roots.Add(new SkillRoot(6, "builtin:creator-doc", BuiltInCreatorDocSkill.EnsureMaterializedRoot()));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[framework] 准备创造模式内置 dsh-doc 技能目录失败：{ex.Message}");
+            }
+        }
+
         return new SkillDiscovery(roots);
     }
 
-    /// <summary>扫描当前工作区与用户目录的 Skill 清单并投影为 IPC <see cref="SkillInfo"/>。</summary>
-    public static IReadOnlyList<SkillInfo> DiscoverSkills(string workspace)
+    /// <summary>使用当前已配置模型作为思考过程翻译的可选兜底通道（仅在用户或自动策略需要时调用）。</summary>
+    public async Task<string?> TranslateWithActiveModelAsync(
+        string text, string targetLanguage, CancellationToken cancellationToken = default)
+    {
+        var currentOptions = _options;
+        var chatClient = CreateClient(currentOptions) ?? CreateClientForRoute(currentOptions.Model);
+        if (chatClient is null) return null;
+
+        try
+        {
+            var messages = new List<ChatMessage>
+            {
+                new(ChatRole.System,
+                    $"You are a precise translator. Translate the user's reasoning text faithfully into {targetLanguage}. "
+                    + "Preserve technical terms, code identifiers, and line structure. Output ONLY the translated text."),
+                new(ChatRole.User, text),
+            };
+            var sb = new System.Text.StringBuilder();
+            await foreach (var update in chatClient.GetStreamingResponseAsync(messages, cancellationToken: cancellationToken)
+                .ConfigureAwait(false))
+            {
+                if (update.Text is { Length: > 0 } chunk) sb.Append(chunk);
+            }
+            return sb.ToString().Trim();
+        }
+        finally
+        {
+            if (chatClient is IDisposable d) d.Dispose();
+        }
+    }
+
+    /// <summary>扫描当前工作区、用户目录及 L2 DSH Sidecar 插件提供的 Skill 清单并投影为 IPC <see cref="SkillInfo"/>。</summary>
+    public static IReadOnlyList<SkillInfo> DiscoverSkills(string workspace, DshSidecarBridge? dshSidecar = null)
     {
         var catalog = CreateSkillDiscovery(workspace).Discover();
-        return
-        [
-            .. catalog.Skills.Select(s => new SkillInfo(
-                Name: s.Name,
-                Description: s.Description,
-                WhenToUse: string.IsNullOrWhiteSpace(s.WhenToUse) ? null : s.WhenToUse,
-                Source: s.Source,
-                UserInvocable: s.UserInvocable,
-                ModelInvocable: s.ModelInvocable,
-                Path: s.Path)),
-        ];
+        var list = catalog.Skills.Select(s => new SkillInfo(
+            Name: s.Name,
+            Description: s.Description,
+            WhenToUse: string.IsNullOrWhiteSpace(s.WhenToUse) ? null : s.WhenToUse,
+            Source: s.Source,
+            UserInvocable: s.UserInvocable,
+            ModelInvocable: s.ModelInvocable,
+            Path: s.Path)).ToList();
+
+        if (dshSidecar is not null)
+        {
+            var seen = new HashSet<string>(list.Select(s => s.Name), StringComparer.OrdinalIgnoreCase);
+            foreach (var dshSkill in dshSidecar.GetRegisteredSkills())
+            {
+                if (!seen.Add(dshSkill.Name)) continue;
+                list.Add(new SkillInfo(
+                    Name: dshSkill.Name,
+                    Description: dshSkill.Description,
+                    WhenToUse: null,
+                    Source: $"dsh:{dshSkill.BundleName}",
+                    UserInvocable: dshSkill.UserInvocable,
+                    ModelInvocable: dshSkill.ModelInvocable,
+                    Path: $"dsh-sidecar://{dshSkill.Provider}/{dshSkill.Name}"));
+            }
+        }
+
+        return list;
     }
 
     public void Dispose()
     {
+        _handoffs.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _projectDecisions.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _client?.Dispose();
         if (_memoryStore is not null)
         {
@@ -1308,7 +1754,15 @@ public static class McpServerConfigStore
         if (!File.Exists(target)) return [];
         try
         {
-            return JsonSerializer.Deserialize<List<McpServerConfig>>(File.ReadAllText(target), Json) ?? [];
+            // Do not deserialize a removed integration into a generic, enabled MCP entry.
+            using var document = JsonDocument.Parse(File.ReadAllText(target));
+            return document.RootElement.EnumerateArray()
+                .Where(entry => !entry.EnumerateObject().Any(property =>
+                    string.Equals(property.Name, "integration", StringComparison.OrdinalIgnoreCase)
+                    && property.Value.ValueKind == JsonValueKind.String
+                    && string.Equals(property.Value.GetString(), "powercontext", StringComparison.OrdinalIgnoreCase)))
+                .Select(entry => entry.Deserialize<McpServerConfig>(Json)!)
+                .Where(entry => entry is not null).ToArray();
         }
         catch
         {
@@ -1401,7 +1855,7 @@ public static class AgentPresetStore
             Id: "builtin-ptc",
             Name: "PTC 模式",
             Description: "包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。",
-            SystemPrompt: "你运行在 PTC 批量工具协作模式。优先并行或批量调用检索、读取与脚本工具，对多源结果先完成筛选、去重、统计与结构化汇总，再输出结论。",
+            SystemPrompt: "你运行在 PTC（Programmatic Tool Calling）程序化工具调用模式。面对需要批量读取文件、多路检索、筛选、去重或聚合统计的任务时，优先使用 `ptc_execute` 编写异步 JavaScript，通过 `await tools.<toolName>(args)`（支持 `Promise.all` 并行）在脚本内直接回调宿主工具并聚合后再 `return` 精简结论；跨调用中间结果可保存在 `state` 对象中。",
             IsBuiltIn: true),
         new(
             Id: "builtin-minimal",
@@ -1413,7 +1867,7 @@ public static class AgentPresetStore
             Id: "builtin-creator",
             Name: "创造模式",
             Description: "用对话定制工作台：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。",
-            SystemPrompt: "你运行在创造模式。帮助用户设计、编写与验证插件、工作流、自定义工具组合和 Agent 预设模式。",
+            SystemPrompt: "你运行在创造模式，专门帮助用户定制斗拱桌面端（DeepSeek Harness）本身：编写/安装/验证 DSH 组合包插件、扩展前端界面槽位，或组合工具与提示词创建自定义模式。编写插件前，优先调用 `skill` 加载 `dsh-doc` 并使用 `cordis_inspect` 只读查询当前宿主服务、前端槽位和已安装插件目录；创建或修改自定义模式请使用 `agent_preset` 工具。",
             IsBuiltIn: true),
     ];
 
@@ -1520,7 +1974,13 @@ public static class SessionIndexStore
         string Title,
         string Workspace,
         DateTimeOffset UpdatedAt,
-        int ItemCount);
+        int ItemCount,
+        string? HandoffInput = null)
+    {
+        public TaskContextPolicyInfo? ContextPolicy { get; init; }
+        public UsageReportedEvent? LatestUsage { get; init; }
+        public IReadOnlyList<TurnUsageInfo>? TurnUsages { get; init; }
+    }
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -1576,7 +2036,11 @@ public static class SessionIndexStore
             Title: newTitle.Trim(),
             Workspace: existing?.Workspace ?? defaultWorkspace,
             UpdatedAt: DateTimeOffset.Now,
-            ItemCount: existing?.ItemCount ?? 0));
+            ItemCount: existing?.ItemCount ?? 0, HandoffInput: existing?.HandoffInput)
+        {
+            ContextPolicy = existing?.ContextPolicy,
+            LatestUsage = existing?.LatestUsage,
+        });
     }
 
     public static bool Delete(string sessionDirectory, string sessionId)
@@ -1626,7 +2090,11 @@ public static class SessionIndexStore
             Title: branchTitle,
             Workspace: sourceMeta?.Workspace ?? defaultWorkspace,
             UpdatedAt: DateTimeOffset.Now,
-            ItemCount: sourceMeta?.ItemCount ?? 0);
+            ItemCount: sourceMeta?.ItemCount ?? 0)
+        {
+            LatestUsage = sourceMeta?.LatestUsage is { } lu ? lu with { SessionId = newSessionId } : null,
+            TurnUsages = sourceMeta?.TurnUsages,
+        };
         SaveMetadata(sessionDirectory, meta);
         return meta;
     }
@@ -1703,6 +2171,282 @@ public static class SessionIndexStore
         }
 
         return [.. merged.Values.OrderByDescending(s => s.UpdatedAt)];
+    }
+
+    /// <summary>
+    /// 在磁盘历史会话 JSONL 中做全文检索并提取匹配片段（对齐 DSH <c>session.search</c>）。
+    /// 按最近修改时间倒序扫描，跳过超大二进制/损坏行，避免阻塞活动会话写锁。
+    /// </summary>
+    public static async Task<(IReadOnlyList<DougongDesktop.Ipc.SessionSearchHit> Hits, bool HasMore)> SearchContentAsync(
+        string sessionDirectory,
+        string query,
+        int limit = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var q = query?.Trim() ?? string.Empty;
+        if (q.Length == 0 || !Directory.Exists(sessionDirectory))
+            return ([], false);
+
+        var maxHits = Math.Clamp(limit, 1, 100);
+        var hits = new List<DougongDesktop.Ipc.SessionSearchHit>(Math.Min(maxHits, 24));
+        var hasMore = false;
+
+        IEnumerable<string> files;
+        try
+        {
+            files = Directory.EnumerateFiles(sessionDirectory, "*.jsonl")
+                .OrderByDescending(File.GetLastWriteTimeUtc);
+        }
+        catch
+        {
+            return ([], false);
+        }
+
+        foreach (var jsonl in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var sessionId = Path.GetFileNameWithoutExtension(jsonl);
+            if (string.IsNullOrWhiteSpace(sessionId)) continue;
+
+            var snippet = await FindSnippetInJsonlAsync(jsonl, q, cancellationToken).ConfigureAwait(false);
+            if (snippet is null) continue;
+
+            if (hits.Count >= maxHits)
+            {
+                hasMore = true;
+                break;
+            }
+            hits.Add(new DougongDesktop.Ipc.SessionSearchHit(sessionId, snippet));
+        }
+
+        return (hits, hasMore);
+    }
+
+    private static async Task<string?> FindSnippetInJsonlAsync(
+        string jsonlPath,
+        string query,
+        CancellationToken ct)
+    {
+        try
+        {
+            await using var fs = new FileStream(jsonlPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(fs, System.Text.Encoding.UTF8);
+            string? line;
+            var hasNonAscii = query.Any(ch => ch > 0x7F);
+            while ((line = await reader.ReadLineAsync(ct).ConfigureAwait(false)) is not null)
+            {
+                if (line.Length == 0) continue;
+                // System.Text.Json 默认把非 ASCII（含中文）转义为 \uXXXX，因此仅在纯 ASCII 查询或不含 \u 转义时做快速跳过
+                if (line.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0
+                    && (!hasNonAscii || !line.Contains("\\u", StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                var candidate = ExtractReadableTextFromJsonlLine(line, query);
+                if (candidate is null) continue;
+                var idx = candidate.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) continue;
+
+                var start = Math.Max(0, idx - 36);
+                var len = Math.Min(candidate.Length - start, query.Length + 96);
+                var raw = candidate.Substring(start, len).Replace('\r', ' ').Replace('\n', ' ').Trim();
+                if (start > 0) raw = "…" + raw;
+                if (start + len < candidate.Length) raw += "…";
+                return raw;
+            }
+        }
+        catch
+        {
+            // 忽略单文件读取失败，保证搜索整体健壮
+        }
+
+        return null;
+    }
+
+    private static string? ExtractReadableTextFromJsonlLine(string line, string query)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            var matched = FindMatchingString(doc.RootElement, query);
+            if (!string.IsNullOrWhiteSpace(matched))
+                return matched;
+        }
+        catch
+        {
+            // 非合法 JSON 行按纯文本回退
+        }
+
+        return line;
+    }
+
+    private static string? FindMatchingString(JsonElement element, string query)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                var s = element.GetString();
+                if (!string.IsNullOrWhiteSpace(s) && s.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return s;
+                return null;
+
+            case JsonValueKind.Object:
+                // 优先读取常见正文属性（text / content / result / summary / prompt / title）
+                foreach (var propName in new[] { "text", "content", "result", "summary", "prompt", "title", "message" })
+                {
+                    if (element.TryGetProperty(propName, out var preferred))
+                    {
+                        var found = FindMatchingString(preferred, query);
+                        if (found is not null) return found;
+                    }
+                }
+                foreach (var prop in element.EnumerateObject())
+                {
+                    if (prop.Name is "id" or "sessionId" or "callId" or "invocationId" or "timestamp" or "sequence")
+                        continue;
+                    var found = FindMatchingString(prop.Value, query);
+                    if (found is not null) return found;
+                }
+                return null;
+
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    var found = FindMatchingString(item, query);
+                    if (found is not null) return found;
+                }
+                return null;
+
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// 将指定会话的 JSONL 日志、关联子智能体会话日志及元数据打包为 ZIP 字节（对齐 DSH <c>dsh-session-log-export/src/archive.ts</c>）。
+    /// </summary>
+    public static async Task<(byte[] ZipBytes, int EntryCount, string MainJsonl)> ExportSessionZipAsync(
+        string sessionDirectory,
+        string sessionId,
+        CancellationToken ct = default)
+    {
+        var mainPath = JsonlPath(sessionDirectory, sessionId);
+        if (!File.Exists(mainPath))
+            throw new FileNotFoundException("当前会话尚未写入磁盘日志文件。", mainPath);
+
+        string mainJsonl;
+        await using (var fs = new FileStream(mainPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var reader = new StreamReader(fs, System.Text.Encoding.UTF8))
+            mainJsonl = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+
+        using var ms = new MemoryStream();
+        var entryCount = 0;
+        using (var archive = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var mainEntry = archive.CreateEntry("session.jsonl", System.IO.Compression.CompressionLevel.Optimal);
+            await using (var es = mainEntry.Open())
+            await using (var sw = new StreamWriter(es, new System.Text.UTF8Encoding(false)))
+                await sw.WriteAsync(mainJsonl).ConfigureAwait(false);
+            entryCount++;
+
+            var metaPath = MetaPath(sessionDirectory, sessionId);
+            if (File.Exists(metaPath))
+            {
+                var metaText = await File.ReadAllTextAsync(metaPath, System.Text.Encoding.UTF8, ct).ConfigureAwait(false);
+                var metaEntry = archive.CreateEntry("session.meta.json", System.IO.Compression.CompressionLevel.Optimal);
+                await using var es = metaEntry.Open();
+                await using var sw = new StreamWriter(es, new System.Text.UTF8Encoding(false));
+                await sw.WriteAsync(metaText).ConfigureAwait(false);
+                entryCount++;
+            }
+
+            // 若磁盘存在同会话子智能体日志目录（subagents/<sessionId>/*.jsonl），一并打入 subagents/<id>/session.jsonl
+            var subDir = Path.Combine(sessionDirectory, "subagents", sessionId);
+            if (Directory.Exists(subDir))
+            {
+                foreach (var subJsonl in Directory.EnumerateFiles(subDir, "*.jsonl"))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var subId = Path.GetFileNameWithoutExtension(subJsonl);
+                    if (string.IsNullOrWhiteSpace(subId)) continue;
+                    await using var sfs = new FileStream(subJsonl, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    var subEntry = archive.CreateEntry($"subagents/{subId}/session.jsonl", System.IO.Compression.CompressionLevel.Optimal);
+                    await using var ses = subEntry.Open();
+                    await sfs.CopyToAsync(ses, ct).ConfigureAwait(false);
+                    entryCount++;
+                }
+            }
+        }
+
+        return (ms.ToArray(), entryCount, mainJsonl);
+    }
+
+    /// <summary>从活动会话内存回合快照构造 JSONL 与 ZIP 压缩包（当磁盘 JSONL 被单写者句柄独占锁定时回退使用）。</summary>
+    public static async Task<(byte[] ZipBytes, int EntryCount, string MainJsonl)> ExportLiveTurnsZipAsync(
+        string sessionDirectory,
+        string sessionId,
+        IReadOnlyList<TurnSnapshot> turns,
+        CancellationToken ct = default)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("#dougong-session-format:1");
+        long seq = 0;
+        foreach (var turn in turns)
+        {
+            foreach (var item in turn.Items)
+            {
+                ct.ThrowIfCancellationRequested();
+                var line = item switch
+                {
+                    UserMessageItem u => JsonSerializer.Serialize(new { Sequence = ++seq, Kind = "UserInput", Payload = u.Text }),
+                    AssistantMessageItem a => JsonSerializer.Serialize(new { Sequence = ++seq, Kind = "ModelResponse", Payload = new { text = a.Text } }),
+                    DougongDesktop.Ipc.ToolCallItem t => JsonSerializer.Serialize(new { Sequence = ++seq, Kind = "ToolCall", Payload = new { tool = t.ToolName, arguments = t.ArgumentsJson, status = t.Status.ToString(), result = t.ResultText } }),
+                    _ => null,
+                };
+                if (line is not null)
+                    sb.AppendLine(line);
+            }
+        }
+        var mainJsonl = sb.ToString();
+
+        using var ms = new MemoryStream();
+        var entryCount = 0;
+        using (var archive = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var mainEntry = archive.CreateEntry("session.jsonl", System.IO.Compression.CompressionLevel.Optimal);
+            await using (var es = mainEntry.Open())
+            await using (var sw = new StreamWriter(es, new System.Text.UTF8Encoding(false)))
+                await sw.WriteAsync(mainJsonl).ConfigureAwait(false);
+            entryCount++;
+
+            var metaPath = MetaPath(sessionDirectory, sessionId);
+            if (File.Exists(metaPath))
+            {
+                var metaText = await File.ReadAllTextAsync(metaPath, System.Text.Encoding.UTF8, ct).ConfigureAwait(false);
+                var metaEntry = archive.CreateEntry("session.meta.json", System.IO.Compression.CompressionLevel.Optimal);
+                await using var es = metaEntry.Open();
+                await using var sw = new StreamWriter(es, new System.Text.UTF8Encoding(false));
+                await sw.WriteAsync(metaText).ConfigureAwait(false);
+                entryCount++;
+            }
+        }
+
+        return (ms.ToArray(), entryCount, mainJsonl);
+    }
+
+    /// <summary>在给定文本中查找匹配关键字并截取约 120 字符的上下文摘要。</summary>
+    public static string? ExtractContextSnippet(string? text, string query)
+    {
+        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(query)) return null;
+        var idx = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return null;
+        var start = Math.Max(0, idx - 36);
+        var len = Math.Min(text.Length - start, query.Length + 96);
+        var raw = text.Substring(start, len).Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (start > 0) raw = "…" + raw;
+        if (start + len < text.Length) raw += "…";
+        return raw;
     }
 
     /// <summary>
@@ -1823,5 +2567,676 @@ public static class SessionIndexStore
         }
 
         return turns;
+    }
+}
+
+/// <summary>
+/// 注入内置插件「子智能体」的模型选择授权说明（仅在用户开启允许 Agent 为子智能体选模型时挂载）。
+/// </summary>
+internal sealed class SubagentModelPolicyPromptSection(string? defaultModel, IReadOnlyList<string> allowedModels)
+    : ISystemPromptSection
+{
+    public string Name => "subagent-model-policy";
+    public int Order => 160;
+
+    public ValueTask<string?> BuildAsync(SystemPromptContext context, CancellationToken cancellationToken = default)
+    {
+        if (allowedModels.Count == 0) return ValueTask.FromResult<string?>(null);
+        var defaultDesc = string.IsNullOrWhiteSpace(defaultModel) ? "与父 Agent 相同" : defaultModel;
+        return ValueTask.FromResult<string?>(
+            $"## 子智能体模型策略\n默认子智能体模型：{defaultDesc}。\n已授权给子智能体使用的模型路由：{string.Join(", ", allowedModels)}。");
+    }
+}
+
+/// <summary>
+/// 四项内置插件配置持久化（<c>~/.dougong-desktop/builtin-plugins.json</c>，Unix 下严格 0600 权限）。
+/// 对应 dsh 官方四大内置插件：子智能体、网页搜索与获取、Agent 循环、终端。
+/// </summary>
+public static class BuiltInPluginsConfigStore
+{
+    public const int DefaultSubagentMaxDepth = 1;
+    public const int DefaultSubagentMaxActive = 8;
+    public const int DefaultSearchCount = 10;
+    public const int DefaultMaxParallelToolCalls = 10;
+    public const int DefaultShellTimeoutMs = 120_000;
+    public const int DefaultShellMaxOutputBytes = 64_000;
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    private static readonly object CacheGate = new();
+    private static PersistedBuiltInPluginsConfig? _cached;
+
+    public sealed class PersistedBuiltInPluginsConfig
+    {
+        // 1. 子智能体（null 表示未覆盖，沿用部署默认值）
+        public int? SubagentMaxDepth { get; init; }
+        public int? SubagentMaxActive { get; init; }
+        public string? SubagentDefaultModel { get; init; }
+        public bool SubagentAllowModelSelection { get; init; }
+        public List<string>? SubagentAllowedModels { get; init; }
+
+        // 2. 网页搜索与获取
+        public string? WebSearchProvider { get; init; }
+        public int? WebSearchCount { get; init; }
+        public string? WebSearchBaseUrl { get; init; }
+        public string? WebSearchApiKey { get; init; }
+        public string? WebFetchProvider { get; init; }
+        public string? WebFetchBaseUrl { get; init; }
+        public string? WebFetchApiKey { get; init; }
+
+        // 3. Agent 循环
+        public int? MaxParallelToolCalls { get; init; }
+
+        // 4. 终端执行器
+        public int? ShellTimeoutMs { get; init; }
+        public int? ShellMaxOutputBytes { get; init; }
+
+        // 5. 实验性插件开关表
+        public Dictionary<string, bool>? ExperimentalFlags { get; init; }
+
+        // 6. 推理等级（low / medium / high / xhigh / max）与智能体团队协作模式
+        public string? ReasoningEffort { get; init; }
+        public bool? AgentTeamEnabled { get; init; }
+    }
+
+    public static string? NormalizeReasoningEffort(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "low" => "low",
+            "medium" or "med" => "medium",
+            "high" => "high",
+            "xhigh" or "extra_high" or "extra-high" or "extra high" => "xhigh",
+            "max" => "max",
+            _ => null,
+        };
+    }
+
+    public static bool IsExperimentalEnabled(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        return Current.ExperimentalFlags is { } flags
+            && flags.TryGetValue(id.Trim(), out var on)
+            && on;
+    }
+
+    public static string DefaultPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".dougong-desktop", "builtin-plugins.json");
+
+    /// <summary>当前进程内缓存的最新配置（保存时原子刷新，供工具与并发闸门实时读取）。</summary>
+    public static PersistedBuiltInPluginsConfig Current
+    {
+        get
+        {
+            lock (CacheGate)
+                return _cached ??= Load();
+        }
+    }
+
+    public static int GetEffectiveMaxParallel() =>
+        Math.Max(1, Current.MaxParallelToolCalls ?? DefaultMaxParallelToolCalls);
+
+    public static WebPluginRuntimeSettings GetWebRuntimeSettings()
+    {
+        var c = Current;
+        return new WebPluginRuntimeSettings(
+            SearchProvider: string.IsNullOrWhiteSpace(c.WebSearchProvider) ? "auto" : c.WebSearchProvider!,
+            SearchCount: Math.Clamp(c.WebSearchCount ?? DefaultSearchCount, 1, 50),
+            SearchBaseUrl: c.WebSearchBaseUrl,
+            SearchApiKey: c.WebSearchApiKey,
+            FetchProvider: string.IsNullOrWhiteSpace(c.WebFetchProvider) ? "http" : c.WebFetchProvider!,
+            FetchBaseUrl: c.WebFetchBaseUrl,
+            FetchApiKey: c.WebFetchApiKey);
+    }
+
+    public static PersistedBuiltInPluginsConfig Load(string? path = null)
+    {
+        var target = path ?? DefaultPath;
+        if (!File.Exists(target)) return new PersistedBuiltInPluginsConfig();
+        try
+        {
+            return JsonSerializer.Deserialize<PersistedBuiltInPluginsConfig>(File.ReadAllText(target), Json)
+                ?? new PersistedBuiltInPluginsConfig();
+        }
+        catch
+        {
+            return new PersistedBuiltInPluginsConfig();
+        }
+    }
+
+    public static void Save(PersistedBuiltInPluginsConfig config, string? path = null)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var target = path ?? DefaultPath;
+        var dir = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var temp = target + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(config, Json));
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.Move(temp, target, overwrite: true);
+
+        if (path is null)
+        {
+            lock (CacheGate)
+                _cached = config;
+        }
+    }
+
+    /// <summary>
+    /// 校验并应用一次内置插件配置更新；返回更新后的持久化对象或面向用户的中文校验错误。
+    /// </summary>
+    public static (PersistedBuiltInPluginsConfig? Updated, string? Error) ApplyUpdate(
+        PersistedBuiltInPluginsConfig current,
+        UpdateBuiltInPluginsConfigCommand cmd)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(cmd);
+
+        var nextMaxDepth = current.SubagentMaxDepth;
+        var nextMaxActive = current.SubagentMaxActive;
+        var nextDefaultModel = current.SubagentDefaultModel;
+        var nextAllowModelSelection = current.SubagentAllowModelSelection;
+        var nextAllowedModels = current.SubagentAllowedModels is { } am ? new List<string>(am) : new List<string>();
+
+        if (cmd.Subagent is { } sub)
+        {
+            if (sub.ResetMaxDepth)
+            {
+                nextMaxDepth = null;
+            }
+            else if (sub.MaxDepth.HasValue)
+            {
+                if (sub.MaxDepth.Value < 0)
+                    return (null, "最大递归深度必须是不小于 0 的整数。");
+                nextMaxDepth = sub.MaxDepth.Value == DefaultSubagentMaxDepth ? null : sub.MaxDepth.Value;
+            }
+
+            if (sub.ResetMaxActive)
+            {
+                nextMaxActive = null;
+            }
+            else if (sub.MaxActive.HasValue)
+            {
+                if (sub.MaxActive.Value < 1)
+                    return (null, "子智能体并行数量上限必须是不小于 1 的整数。");
+                nextMaxActive = sub.MaxActive.Value == DefaultSubagentMaxActive ? null : sub.MaxActive.Value;
+            }
+
+            if (sub.ClearDefaultModel)
+                nextDefaultModel = null;
+            else if (sub.DefaultModel is not null)
+                nextDefaultModel = string.IsNullOrWhiteSpace(sub.DefaultModel) ? null : sub.DefaultModel.Trim();
+
+            if (sub.AllowedModels is not null)
+            {
+                nextAllowedModels = sub.AllowedModels
+                    .Where(m => !string.IsNullOrWhiteSpace(m))
+                    .Select(m => m.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            if (sub.AllowModelSelection.HasValue)
+                nextAllowModelSelection = sub.AllowModelSelection.Value;
+
+            if (nextAllowModelSelection && nextAllowedModels.Count == 0)
+                return (null, "开启「允许 Agent 为子智能体选择模型」时，保存前请至少选择一个模型。");
+        }
+
+        var nextSearchProvider = current.WebSearchProvider;
+        var nextSearchCount = current.WebSearchCount;
+        var nextSearchBaseUrl = current.WebSearchBaseUrl;
+        var nextSearchApiKey = current.WebSearchApiKey;
+        var nextFetchProvider = current.WebFetchProvider;
+        var nextFetchBaseUrl = current.WebFetchBaseUrl;
+        var nextFetchApiKey = current.WebFetchApiKey;
+
+        if (cmd.WebSearch is { } web)
+        {
+            if (web.SearchProvider is not null)
+            {
+                var p = web.SearchProvider.Trim().ToLowerInvariant();
+                if (p is not ("auto" or "duckduckgo" or "tavily" or "brave" or "custom" or "disabled"))
+                    return (null, $"不支持的网页搜索提供方：{web.SearchProvider}");
+                nextSearchProvider = p == "auto" ? null : p;
+            }
+
+            if (web.ResetSearchCount)
+            {
+                nextSearchCount = null;
+            }
+            else if (web.SearchCount.HasValue)
+            {
+                if (web.SearchCount.Value is < 1 or > 50)
+                    return (null, "每次搜索结果数须为 1–50 的整数。");
+                nextSearchCount = web.SearchCount.Value == DefaultSearchCount ? null : web.SearchCount.Value;
+            }
+
+            if (web.ClearSearchBaseUrl)
+                nextSearchBaseUrl = null;
+            else if (web.SearchBaseUrl is not null)
+                nextSearchBaseUrl = string.IsNullOrWhiteSpace(web.SearchBaseUrl) ? null : web.SearchBaseUrl.Trim();
+
+            if (web.ClearSearchApiKey)
+                nextSearchApiKey = null;
+            else if (!string.IsNullOrWhiteSpace(web.SearchApiKey))
+                nextSearchApiKey = web.SearchApiKey.Trim();
+
+            if (web.FetchProvider is not null)
+            {
+                var p = web.FetchProvider.Trim().ToLowerInvariant();
+                if (p is not ("http" or "jina" or "custom" or "disabled"))
+                    return (null, $"不支持的网页获取提供方：{web.FetchProvider}");
+                nextFetchProvider = p == "http" ? null : p;
+            }
+
+            if (web.ClearFetchBaseUrl)
+                nextFetchBaseUrl = null;
+            else if (web.FetchBaseUrl is not null)
+                nextFetchBaseUrl = string.IsNullOrWhiteSpace(web.FetchBaseUrl) ? null : web.FetchBaseUrl.Trim();
+
+            if (web.ClearFetchApiKey)
+                nextFetchApiKey = null;
+            else if (!string.IsNullOrWhiteSpace(web.FetchApiKey))
+                nextFetchApiKey = web.FetchApiKey.Trim();
+        }
+
+        var nextMaxParallel = current.MaxParallelToolCalls;
+        if (cmd.AgentLoop is { } loop)
+        {
+            if (loop.ResetMaxParallelToolCalls)
+            {
+                nextMaxParallel = null;
+            }
+            else if (loop.MaxParallelToolCalls.HasValue)
+            {
+                if (loop.MaxParallelToolCalls.Value < 1)
+                    return (null, "并行工具调用数必须是不小于 1 的整数。");
+                nextMaxParallel = loop.MaxParallelToolCalls.Value == DefaultMaxParallelToolCalls
+                    ? null
+                    : loop.MaxParallelToolCalls.Value;
+            }
+        }
+
+        var nextShellTimeout = current.ShellTimeoutMs;
+        var nextShellMaxOutput = current.ShellMaxOutputBytes;
+        if (cmd.Shell is { } shell)
+        {
+            if (shell.ResetTimeoutMs)
+            {
+                nextShellTimeout = null;
+            }
+            else if (shell.TimeoutMs.HasValue)
+            {
+                if (shell.TimeoutMs.Value < 1_000)
+                    return (null, "命令超时（毫秒）须为不小于 1000 的整数。");
+                nextShellTimeout = shell.TimeoutMs.Value == DefaultShellTimeoutMs
+                    ? null
+                    : shell.TimeoutMs.Value;
+            }
+
+            if (shell.ResetMaxOutputBytes)
+            {
+                nextShellMaxOutput = null;
+            }
+            else if (shell.MaxOutputBytes.HasValue)
+            {
+                if (shell.MaxOutputBytes.Value < 1_024)
+                    return (null, "单流输出上限（字节）须为不小于 1024 的整数。");
+                nextShellMaxOutput = shell.MaxOutputBytes.Value == DefaultShellMaxOutputBytes
+                    ? null
+                    : shell.MaxOutputBytes.Value;
+            }
+        }
+
+        var nextExperimental = current.ExperimentalFlags is { Count: > 0 } ef
+            ? new Dictionary<string, bool>(ef, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        if (cmd.ExperimentalFlags is { Count: > 0 } patchFlags)
+        {
+            foreach (var (k, v) in patchFlags)
+            {
+                if (!string.IsNullOrWhiteSpace(k))
+                    nextExperimental[k.Trim()] = v;
+            }
+        }
+
+        var nextReasoningEffort = current.ReasoningEffort;
+        if (cmd.ReasoningEffort is not null)
+        {
+            nextReasoningEffort = string.IsNullOrWhiteSpace(cmd.ReasoningEffort)
+                ? null
+                : NormalizeReasoningEffort(cmd.ReasoningEffort);
+            if (!string.IsNullOrWhiteSpace(cmd.ReasoningEffort) && nextReasoningEffort is null)
+                return (null, $"不支持的推理等级：{cmd.ReasoningEffort}");
+        }
+
+        var nextAgentTeam = cmd.AgentTeamEnabled ?? current.AgentTeamEnabled;
+
+        return (new PersistedBuiltInPluginsConfig
+        {
+            SubagentMaxDepth = nextMaxDepth,
+            SubagentMaxActive = nextMaxActive,
+            SubagentDefaultModel = nextDefaultModel,
+            SubagentAllowModelSelection = nextAllowModelSelection,
+            SubagentAllowedModels = nextAllowedModels.Count > 0 ? nextAllowedModels : null,
+            WebSearchProvider = nextSearchProvider,
+            WebSearchCount = nextSearchCount,
+            WebSearchBaseUrl = nextSearchBaseUrl,
+            WebSearchApiKey = nextSearchApiKey,
+            WebFetchProvider = nextFetchProvider,
+            WebFetchBaseUrl = nextFetchBaseUrl,
+            WebFetchApiKey = nextFetchApiKey,
+            MaxParallelToolCalls = nextMaxParallel,
+            ShellTimeoutMs = nextShellTimeout,
+            ShellMaxOutputBytes = nextShellMaxOutput,
+            ExperimentalFlags = nextExperimental.Count > 0 ? nextExperimental : null,
+            ReasoningEffort = nextReasoningEffort,
+            AgentTeamEnabled = nextAgentTeam,
+        }, null);
+    }
+
+    /// <summary>投影为不含任何密钥明文的 IPC 快照。</summary>
+    public static BuiltInPluginsConfigSnapshot ToSnapshot(PersistedBuiltInPluginsConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(cfg);
+        return new BuiltInPluginsConfigSnapshot(
+            Subagent: new SubagentPluginConfig(
+                MaxDepth: cfg.SubagentMaxDepth ?? DefaultSubagentMaxDepth,
+                DefaultMaxDepth: DefaultSubagentMaxDepth,
+                MaxDepthOverridden: cfg.SubagentMaxDepth.HasValue,
+                MaxActive: cfg.SubagentMaxActive ?? DefaultSubagentMaxActive,
+                DefaultMaxActive: DefaultSubagentMaxActive,
+                MaxActiveOverridden: cfg.SubagentMaxActive.HasValue,
+                DefaultModel: cfg.SubagentDefaultModel,
+                AllowModelSelection: cfg.SubagentAllowModelSelection,
+                AllowedModels: cfg.SubagentAllowedModels is { Count: > 0 } m ? [.. m] : []),
+            WebSearch: new WebSearchPluginConfig(
+                SearchProvider: string.IsNullOrWhiteSpace(cfg.WebSearchProvider) ? "auto" : cfg.WebSearchProvider!,
+                SearchCount: cfg.WebSearchCount ?? DefaultSearchCount,
+                DefaultSearchCount: DefaultSearchCount,
+                SearchCountOverridden: cfg.WebSearchCount.HasValue,
+                SearchBaseUrl: cfg.WebSearchBaseUrl,
+                HasSearchApiKey: !string.IsNullOrWhiteSpace(cfg.WebSearchApiKey),
+                FetchProvider: string.IsNullOrWhiteSpace(cfg.WebFetchProvider) ? "http" : cfg.WebFetchProvider!,
+                FetchBaseUrl: cfg.WebFetchBaseUrl,
+                HasFetchApiKey: !string.IsNullOrWhiteSpace(cfg.WebFetchApiKey)),
+            AgentLoop: new AgentLoopPluginConfig(
+                MaxParallelToolCalls: cfg.MaxParallelToolCalls ?? DefaultMaxParallelToolCalls,
+                DefaultMaxParallelToolCalls: DefaultMaxParallelToolCalls,
+                MaxParallelOverridden: cfg.MaxParallelToolCalls.HasValue),
+            Shell: new ShellPluginConfig(
+                TimeoutMs: cfg.ShellTimeoutMs ?? DefaultShellTimeoutMs,
+                DefaultTimeoutMs: DefaultShellTimeoutMs,
+                TimeoutMsOverridden: cfg.ShellTimeoutMs.HasValue,
+                MaxOutputBytes: cfg.ShellMaxOutputBytes ?? DefaultShellMaxOutputBytes,
+                DefaultMaxOutputBytes: DefaultShellMaxOutputBytes,
+                MaxOutputBytesOverridden: cfg.ShellMaxOutputBytes.HasValue),
+            ExperimentalFlags: cfg.ExperimentalFlags is { Count: > 0 } flags
+                ? new Dictionary<string, bool>(flags, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase),
+            ReasoningEffort: cfg.ReasoningEffort,
+            AgentTeamEnabled: cfg.AgentTeamEnabled);
+    }
+}
+
+/// <summary>组合异步释放器，确保会话销毁时同时回收 <c>KernelAgentHost</c>、<c>PersistentShell</c>、<c>McpSessionBridge</c> 与 <c>PtcExecutorSession</c>。</summary>
+internal sealed class CompositeAsyncDisposable(
+    IAsyncDisposable? first,
+    IDisposable? second,
+    IAsyncDisposable? third = null,
+    IAsyncDisposable? fourth = null) : IAsyncDisposable
+{
+    public async ValueTask DisposeAsync()
+    {
+        try { second?.Dispose(); }
+        finally
+        {
+            if (fourth is not null)
+            {
+                try { await fourth.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+            if (third is not null)
+            {
+                try { await third.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+            if (first is not null) await first.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+}
+
+/// <summary>按实时实验性插件开关动态注入系统提示词片段（Ralph 循环 / 徽章技能 / 思考翻译 / 时间线 / 已启用的 MCP 连接器）。</summary>
+internal sealed class ExperimentalPluginsPromptSection : ISystemPromptSection
+{
+    public string Name => "experimental-plugins";
+    public int Order => 165;
+
+    public ValueTask<string?> BuildAsync(SystemPromptContext context, CancellationToken cancellationToken = default)
+    {
+        var lines = new List<string>();
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("ralph-loop"))
+        {
+            lines.Add("- **Ralph 循环已开启**：已注册 `ralph({ objective, maxRounds? })` 全局工具。仅当用户明确要求使用 Ralph 循环或全新子智能体轮次迭代时调用 `ralph`；普通长期任务优先使用 `create_goal`/`update_goal`，普通并行委派优先使用 `subagent`。");
+        }
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("badge-skill"))
+        {
+            lines.Add("- **徽章技能已开启**：内置 `dsh-badge` 技能已可用；当用户要求给文档、README 或 PR 添加项目徽章时，调用 `skill` 加载 `dsh-badge` 并按其中规范输出。");
+        }
+        if (OperatingSystem.IsMacOS() && BuiltInPluginsConfigStore.IsExperimentalEnabled("cua-bundle"))
+        {
+            lines.Add("- **自动电脑操作（Computer Use）已开启**：已注册 `computer_use` 工具。操作外部应用前请先 `list_apps` → `list_windows` 锁定显式窗口，再使用 `accessibility_tree` 或 `screenshot` 观察界面状态，最后基于最新窗口/元素坐标执行点击或键入；每次操作后重新观察验证结果。");
+        }
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("timeline"))
+        {
+            lines.Add("- **时间线已开启**：长程多步骤任务请使用 `timeline_update` 维护结构化任务树与进度百分比。");
+        }
+        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("connectors"))
+        {
+            var enabledMcp = McpServerConfigStore.Load().Where(m => m.Enabled).Select(m => $"{m.Name}({m.Transport})").ToArray();
+            if (enabledMcp.Length > 0)
+                lines.Add("- 外部连接器的可用操作以当前工具清单为准。历史记忆须核对来源与工作区现状；只在用户要求保存或交接时持久化。");
+        }
+
+        if (lines.Count == 0) return ValueTask.FromResult<string?>(null);
+        return ValueTask.FromResult<string?>("## 已启用的实验性插件能力\n" + string.Join("\n", lines));
+    }
+}
+
+/// <summary>把 L2 DSH Sidecar 插件通过 <c>ctx.systemPrompt.register(...)</c> 贡献的系统提示词片段注入会话。</summary>
+internal sealed class DshSidecarPromptSection(
+    DshSidecarBridge sidecar,
+    string sessionId,
+    string workspace) : ISystemPromptSection
+{
+    public string Name => "dsh-sidecar-plugins";
+    public int Order => 168;
+
+    public async ValueTask<string?> BuildAsync(SystemPromptContext context, CancellationToken cancellationToken = default)
+    {
+        var sections = await sidecar.AssembleSystemPromptsAsync(sessionId, workspace, cancellationToken)
+            .ConfigureAwait(false);
+        if (sections.Count == 0) return null;
+        return "## 已启用的 DSH 插件扩展指令\n" + string.Join("\n\n", sections);
+    }
+}
+
+/// <summary>
+/// 多模态截图注入客户端：当 <c>computer_use</c> 工具结果 JSON 中携带 <c>cuaScreenshotPath</c> 时，
+/// 自动读取该 PNG 并紧随工具结果追加一条含 <see cref="DataContent"/>（<c>image/png</c>）的用户消息块，
+/// 让支持视觉的模型直接看到窗口截图并精确定位坐标（不影响非截图对话或纯文本工具）。
+/// </summary>
+public sealed class MultimodalScreenshotChatClient(IChatClient innerClient) : DelegatingChatClient(innerClient)
+{
+    private const long MaxImageBytes = 8 * 1024 * 1024;
+
+    public override Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        base.GetResponseAsync(ExpandScreenshotMessages(messages), options, cancellationToken);
+
+    public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        base.GetStreamingResponseAsync(ExpandScreenshotMessages(messages), options, cancellationToken);
+
+    public static IReadOnlyList<ChatMessage> ExpandScreenshotMessages(IEnumerable<ChatMessage> messages)
+    {
+        var input = messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
+        List<ChatMessage>? expanded = null;
+
+        for (var i = 0; i < input.Count; i++)
+        {
+            var msg = input[i];
+            expanded?.Add(msg);
+
+            if (msg.Role != ChatRole.Tool || msg.Contents is not { Count: > 0 })
+                continue;
+
+            List<string>? paths = null;
+            foreach (var content in msg.Contents)
+            {
+                if (content is not FunctionResultContent frc || frc.Result is null) continue;
+                var raw = frc.Result is string s ? s : frc.Result.ToString();
+                if (string.IsNullOrWhiteSpace(raw) || !raw.Contains("cuaScreenshotPath", StringComparison.Ordinal))
+                    continue;
+
+                var shotPath = TryExtractScreenshotPath(raw);
+                if (!string.IsNullOrWhiteSpace(shotPath) && File.Exists(shotPath))
+                {
+                    paths ??= [];
+                    paths.Add(shotPath);
+                }
+            }
+
+            if (paths is null) continue;
+
+            if (expanded is null)
+            {
+                expanded = new List<ChatMessage>(input.Count + paths.Count);
+                for (var j = 0; j <= i; j++) expanded.Add(input[j]);
+            }
+
+            foreach (var p in paths)
+            {
+                try
+                {
+                    var fi = new FileInfo(p);
+                    if (!fi.Exists || fi.Length == 0 || fi.Length > MaxImageBytes) continue;
+                    var bytes = File.ReadAllBytes(p);
+                    expanded.Add(new ChatMessage(ChatRole.User,
+                    [
+                        new TextContent($"[Computer Use 窗口截图附件：{Path.GetFileName(p)}]"),
+                        new DataContent(bytes, "image/png"),
+                    ]));
+                }
+                catch { }
+            }
+        }
+
+        return expanded ?? input;
+    }
+
+    private static string? TryExtractScreenshotPath(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("cuaScreenshotPath", out var p)
+                && p.ValueKind == JsonValueKind.String)
+            {
+                return p.GetString();
+            }
+        }
+        catch { }
+        return null;
+    }
+}
+
+/// <summary>
+/// 智能体团队协作模式系统提示词分节：
+/// 当用户在模型菜单开启「启用智能体团队协作」时，指导主控智能体将复杂多模块任务并行拆分给子智能体协作执行并汇总；
+/// 关闭时保持单主控直接执行偏好（仅在用户明确要求委派时使用子智能体）。
+/// </summary>
+public sealed class AgentTeamPromptSection(
+    Func<bool?>? enabledProvider = null,
+    Func<bool>? subagentAvailableProvider = null) : ISystemPromptSection
+{
+    public string Name => "agent-team-mode";
+    public int Order => 158;
+
+    public ValueTask<string?> BuildAsync(SystemPromptContext context, CancellationToken cancellationToken = default)
+    {
+        if (subagentAvailableProvider is not null && !subagentAvailableProvider())
+            return ValueTask.FromResult<string?>(null);
+
+        var enabled = (enabledProvider ?? (() => BuiltInPluginsConfigStore.Current.AgentTeamEnabled))();
+        if (enabled == true)
+        {
+            return ValueTask.FromResult<string?>(
+                "## 智能体团队协作模式（已启用）\n"
+                + "- 面对跨模块调研、多文件并行修改或独立验证任务时，主动使用 `subagent` 拆分清晰职责的子智能体并行推进。\n"
+                + "- 使用 `subagent_list` / `subagent_result` / `subagent_control` 跟踪成员状态，收集全部结果后由你统一交叉校验并汇总结论。");
+        }
+        if (enabled == false)
+        {
+            return ValueTask.FromResult<string?>(
+                "## 单智能体执行偏好\n"
+                + "- 智能体团队协作开关当前关闭：默认由你直接独立完成任务，除非用户明确要求并行拆队或委派子智能体。");
+        }
+        return ValueTask.FromResult<string?>(null);
+    }
+}
+
+/// <summary>
+/// 推理等级透传客户端：在每次 LLM 请求发送前，将当前生效的推理等级（<c>low / medium / high / xhigh / max</c>）
+/// 注入 <see cref="ChatOptions.AdditionalProperties"/>（<c>reasoning_effort</c>），确保 UI 切换推理等级后立即热生效。
+/// </summary>
+public sealed class ReasoningEffortChatClient(
+    IChatClient innerClient,
+    Func<string?>? effortProvider = null) : DelegatingChatClient(innerClient)
+{
+    private readonly Func<string?> _effortProvider = effortProvider ?? (() => BuiltInPluginsConfigStore.Current.ReasoningEffort);
+
+    public override Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        base.GetResponseAsync(messages, ApplyReasoningEffort(options, _effortProvider()), cancellationToken);
+
+    public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        base.GetStreamingResponseAsync(messages, ApplyReasoningEffort(options, _effortProvider()), cancellationToken);
+
+    public static ChatOptions? ApplyReasoningEffort(ChatOptions? existing, string? rawEffort)
+    {
+        var normalized = BuiltInPluginsConfigStore.NormalizeReasoningEffort(rawEffort);
+        if (normalized is null) return existing;
+
+        var wireEffort = normalized switch
+        {
+            "low" => "low",
+            "medium" => "medium",
+            "high" => "high",
+            "xhigh" or "max" => "high",
+            _ => "high",
+        };
+
+        var cloned = existing?.Clone() ?? new ChatOptions();
+        cloned.AdditionalProperties ??= [];
+        cloned.AdditionalProperties["reasoning_effort"] = wireEffort;
+        cloned.AdditionalProperties["dougong_reasoning_effort"] = normalized;
+        return cloned;
     }
 }

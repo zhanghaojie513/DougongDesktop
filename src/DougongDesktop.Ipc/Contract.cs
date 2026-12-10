@@ -316,9 +316,17 @@ public enum NoticeLevel
 [JsonDerivedType(typeof(SaveAgentPresetCommand), "agent-preset/save")]
 [JsonDerivedType(typeof(DeleteAgentPresetCommand), "agent-preset/delete")]
 [JsonDerivedType(typeof(ActivateAgentPresetCommand), "agent-preset/activate")]
+[JsonDerivedType(typeof(GetBuiltInPluginsConfigCommand), "builtin-plugins/get")]
+[JsonDerivedType(typeof(UpdateBuiltInPluginsConfigCommand), "builtin-plugins/update")]
+[JsonDerivedType(typeof(ImportSessionsCommand), "session/import")]
+[JsonDerivedType(typeof(ExportSessionLogCommand), "session/export-log")]
+[JsonDerivedType(typeof(SearchSessionsCommand), "session/search")]
 [JsonDerivedType(typeof(RenameSessionCommand), "session/rename")]
 [JsonDerivedType(typeof(DeleteSessionCommand), "session/delete")]
 [JsonDerivedType(typeof(BranchSessionCommand), "session/branch")]
+[JsonDerivedType(typeof(TaskContextCommand), "context/configure")]
+[JsonDerivedType(typeof(TaskHandoffCommand), "handoff/command")]
+[JsonDerivedType(typeof(ProjectMemoryCommand), "project-memory/command")]
 [JsonDerivedType(typeof(ListMemoriesCommand), "memory/list")]
 [JsonDerivedType(typeof(SaveMemoryCommand), "memory/save")]
 [JsonDerivedType(typeof(DeleteMemoryCommand), "memory/delete")]
@@ -329,6 +337,30 @@ public enum NoticeLevel
 [JsonDerivedType(typeof(SaveScheduledTaskCommand), "task/save")]
 [JsonDerivedType(typeof(DeleteScheduledTaskCommand), "task/delete")]
 [JsonDerivedType(typeof(RunScheduledTaskCommand), "task/run")]
+// DSH 插件市场与包管理
+[JsonDerivedType(typeof(ListDshMarketIndexesCommand), "dsh-market/list-indexes")]
+[JsonDerivedType(typeof(SetDshMarketIndexesCommand), "dsh-market/set-indexes")]
+[JsonDerivedType(typeof(SearchDshMarketCommand), "dsh-market/search")]
+[JsonDerivedType(typeof(ReadDshMarketDetailCommand), "dsh-market/read-detail")]
+[JsonDerivedType(typeof(ListDshBundlesCommand), "dsh-plugin/list")]
+[JsonDerivedType(typeof(InspectDshBundleCommand), "dsh-plugin/inspect")]
+[JsonDerivedType(typeof(InstallDshBundleCommand), "dsh-plugin/install")]
+[JsonDerivedType(typeof(CancelDshInstallCommand), "dsh-plugin/cancel-install")]
+[JsonDerivedType(typeof(ToggleDshBundleCommand), "dsh-plugin/toggle")]
+[JsonDerivedType(typeof(RemoveDshBundleCommand), "dsh-plugin/remove")]
+[JsonDerivedType(typeof(SetDshVersionExemptionCommand), "dsh-plugin/set-exemption")]
+[JsonDerivedType(typeof(InvokeDshRouteCommand), "dsh-plugin/invoke-route")]
+[JsonDerivedType(typeof(CheckDshBundleVersionsCommand), "dsh-plugin/versions-check")]
+[JsonDerivedType(typeof(CompactSessionCommand), "session/compact")]
+[JsonDerivedType(typeof(TranslateTextCommand), "cot/translate")]
+[JsonDerivedType(typeof(GetVoiceStatusCommand), "voice/status")]
+[JsonDerivedType(typeof(UpdateVoiceConfigCommand), "voice/config")]
+[JsonDerivedType(typeof(PrepareVoiceModelCommand), "voice/prepare")]
+[JsonDerivedType(typeof(CancelVoicePrepareCommand), "voice/cancel-prepare")]
+[JsonDerivedType(typeof(TranscribeVoiceCommand), "voice/transcribe")]
+[JsonDerivedType(typeof(GetCuaStatusCommand), "cua/status")]
+[JsonDerivedType(typeof(OpenCuaPrivacySettingsCommand), "cua/open-privacy")]
+[JsonDerivedType(typeof(SetCuaAppAuthorizationCommand), "cua/set-app-auth")]
 public abstract record ClientCommand
 {
     /// <summary>请求 Id。响应里原样带回，客户端据此配对。</summary>
@@ -477,10 +509,32 @@ public sealed record CancelSubagentCommand : ClientCommand
 [JsonDerivedType(typeof(ProviderConfigEvent), "provider/config")]
 [JsonDerivedType(typeof(ProviderModelsFetchedEvent), "provider/models-fetched")]
 [JsonDerivedType(typeof(UsageReportedEvent), "usage/reported")]
+[JsonDerivedType(typeof(TaskContextEvent), "context/assembled")]
+[JsonDerivedType(typeof(TaskHandoffsEvent), "handoff/result")]
+[JsonDerivedType(typeof(ProjectMemoriesEvent), "project-memory/result")]
 [JsonDerivedType(typeof(MemoriesListedEvent), "memory/listed")]
 [JsonDerivedType(typeof(McpServersListedEvent), "mcp/listed")]
 [JsonDerivedType(typeof(ScheduledTasksListedEvent), "task/listed")]
 [JsonDerivedType(typeof(AgentPresetsListedEvent), "agent-preset/listed")]
+[JsonDerivedType(typeof(BuiltInPluginsConfigEvent), "builtin-plugins/config")]
+[JsonDerivedType(typeof(SessionsImportedEvent), "session/imported")]
+[JsonDerivedType(typeof(SessionLogExportedEvent), "session/log-exported")]
+[JsonDerivedType(typeof(SessionsSearchedEvent), "session/searched")]
+// DSH 插件市场与包管理
+[JsonDerivedType(typeof(DshMarketIndexesListedEvent), "dsh-market/indexes-listed")]
+[JsonDerivedType(typeof(DshMarketSearchResultEvent), "dsh-market/search-result")]
+[JsonDerivedType(typeof(DshMarketDetailEvent), "dsh-market/detail")]
+[JsonDerivedType(typeof(DshBundlesListedEvent), "dsh-plugin/listed")]
+[JsonDerivedType(typeof(DshBundleInspectedEvent), "dsh-plugin/inspected")]
+[JsonDerivedType(typeof(DshInstallProgressEvent), "dsh-plugin/install-progress")]
+[JsonDerivedType(typeof(DshBundleChangedEvent), "dsh-plugin/changed")]
+[JsonDerivedType(typeof(DshRouteResponseEvent), "dsh-plugin/route-response")]
+[JsonDerivedType(typeof(DshBundleVersionsEvent), "dsh-plugin/versions")]
+[JsonDerivedType(typeof(SessionCompactedEvent), "session/compacted")]
+[JsonDerivedType(typeof(TextTranslatedEvent), "cot/translated")]
+[JsonDerivedType(typeof(VoiceStatusEvent), "voice/status-changed")]
+[JsonDerivedType(typeof(VoiceTranscribedEvent), "voice/transcribed")]
+[JsonDerivedType(typeof(CuaStatusEvent), "cua/status-changed")]
 public abstract record ServerEvent
 {
     /// <summary>连接内全局单调序号。客户端据此检测缺口。</summary>
@@ -504,6 +558,12 @@ public sealed record SessionListedEvent : ServerEvent
 public sealed record SessionOpenedEvent : ServerEvent
 {
     public required SessionSnapshot Snapshot { get; init; }
+    /// <summary>Validated historical handoff context for the first user turn of a newly continued session.</summary>
+    public string? HandoffInput { get; init; }
+    /// <summary>该会话最近一次累计/估算用量遥测快照（供输入框底部统计栏与右侧上下文卡片无损恢复）。</summary>
+    public UsageReportedEvent? LatestUsage { get; init; }
+    /// <summary>各已完成轮次的实测 Token 用量明细（供助手消息尾行 TurnUsagePanel 无损恢复）。</summary>
+    public IReadOnlyList<TurnUsageInfo>? TurnUsages { get; init; }
 }
 
 /// <summary>回合开始。</summary>

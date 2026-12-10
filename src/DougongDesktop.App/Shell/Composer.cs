@@ -1,7 +1,11 @@
 using Avalonia;
+using Avalonia.Animation;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -33,10 +37,16 @@ public sealed class Composer : UserControl
     private readonly LucideIcon _lockIcon;
     private readonly TextBlock _lockHint;
 
+    // ── DSH 左侧「+」命令菜单触发器（对齐 InputBar.tsx:506-517 & InputBar.module.css .add） ──
+    private readonly ArcButton _plusTrigger;
+    private Flyout? _plusMenuFlyout;
+    private DateTimeOffset _plusMenuClosedAtUtc = DateTimeOffset.MinValue;
+
     // ── DSH PermissionSelect（输入框左下角 + 右侧） ─────────────
     private readonly ArcButton _permissionTrigger;
     private readonly LucideIcon _permissionIcon;
     private readonly TextBlock _permissionLabel;
+    private readonly RotateTransform _permissionChevronRotate;
     private PermissionPresetState? _permissionState;
 
     // ── DSH ModelSelect（输入框右下角 ↑ 发送键左侧） ───────────
@@ -44,6 +54,21 @@ public sealed class Composer : UserControl
     private readonly TextBlock _modelNameLabel;
     private readonly TextBlock _modelEffortLabel;
     private readonly LucideIcon _modelChevron;
+    private readonly RotateTransform _modelChevronRotate;
+
+    // 语音输入三态控件（仅在实验性插件 voice-input 开启时可见，位于模型选择器与发送按钮之间，对齐 DSH VoiceInput.tsx）
+    public enum VoiceInputUiState { Idle, Recording, Transcribing }
+    private readonly StackPanel _rightControlsHost;
+    private readonly StackPanel _voiceHost;
+    private readonly ArcButton _voiceRecordBtn;
+    private readonly Border _voiceRecordingPill;
+    private readonly Border[] _voiceWaveBars;
+    private readonly TextBlock _voiceTimerLabel;
+    private readonly ArcButton _voiceCancelBtn;
+    private readonly ArcButton _voiceStopBtn;
+    private readonly Border _voiceTranscribingPill;
+    private bool _voiceInputEnabled;
+    private VoiceInputUiState _voiceState = VoiceInputUiState.Idle;
     private readonly List<AiModel> _models = [];
     private readonly List<AiModelProvider> _providers = [];
     private AiModel? _selectedModel;
@@ -92,6 +117,18 @@ public sealed class Composer : UserControl
     /// <summary>同步「启用智能体团队协作」开关状态。</summary>
     public void SetAgentTeamMode(bool enabled) => _agentTeamEnabled = enabled;
 
+    /// <summary>用户在「+」命令菜单点击「文件」时触发（未订阅时由 Composer 直接打开系统文件选择器）。</summary>
+    public event Action? PickFilesRequested;
+
+    /// <summary>通过「+ → 文件」成功选择并附加本地文件后触发（参数为新增文件数量）。</summary>
+    public event Action<int>? FilesPicked;
+
+    /// <summary>用户在「+」命令菜单点击「反馈」或输入 /feedback 时触发。</summary>
+    public event Action? FeedbackCommandRequested;
+
+    /// <summary>用户在「+」命令菜单点击「下载日志」或输入 /export 时触发。</summary>
+    public event Action? ExportLogCommandRequested;
+
     /// <summary>用户从 "/" 列表选中并发送了一条命令。</summary>
     public event Action<string>? CommandInvoked;
 
@@ -103,6 +140,15 @@ public sealed class Composer : UserControl
 
     /// <summary>用户在目标条带上点击编辑动作。</summary>
     public event Action<SessionGoalSnapshot?>? GoalEditRequested;
+
+    /// <summary>用户点击麦克风开始语音录音。</summary>
+    public event Action? VoiceStartRequested;
+
+    /// <summary>用户点击停止录音并开始转写。</summary>
+    public event Action? VoiceStopRequested;
+
+    /// <summary>用户取消当前语音录音。</summary>
+    public event Action? VoiceCancelRequested;
 
     public Composer()
     {
@@ -133,6 +179,68 @@ public sealed class Composer : UserControl
             IsGenerating = false,
         };
 
+        // ── 0. 构建 DSH 左侧「+」命令菜单触发器（InputBar.module.css .add：28×28 圆形，14px Plus，Layer2 实底）
+        var plusIcon = new LucideIcon
+        {
+            Kind = LucideIconKind.Plus,
+            Size = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        DshTheme.Bind(plusIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        _plusTrigger = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Width = 28,
+            Height = 28,
+            MinWidth = 28,
+            MinHeight = 28,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(14),
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Content = plusIcon,
+            Template = new FuncControlTemplate<ArcButton>((btn, _) =>
+                new Border
+                {
+                    [!Border.BackgroundProperty] = btn[!TemplatedControl.BackgroundProperty],
+                    [!Border.CornerRadiusProperty] = btn[!TemplatedControl.CornerRadiusProperty],
+                    Child = new ContentPresenter
+                    {
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        [!ContentPresenter.ContentProperty] = btn[!ContentControl.ContentProperty],
+                    },
+                }),
+        };
+        DshMotion.AttachHoverSurfaceTransition(_plusTrigger);
+        var plusHovered = false;
+        void RefreshPlusSurface()
+        {
+            _plusTrigger.Opacity = _plusTrigger.IsEnabled ? 1.0 : 0.5;
+            _plusTrigger.Background = !_plusTrigger.IsEnabled
+                ? DshTheme.Brush(DshTheme.Layer2)
+                : (_plusMenuFlyout?.IsOpen == true || plusHovered
+                    ? DshTheme.Brush(DshTheme.InteractiveHover)
+                    : DshTheme.Brush(DshTheme.Layer2));
+        }
+        DshTheme.Bind(_plusTrigger, RefreshPlusSurface);
+        _plusTrigger.PointerEntered += (_, _) => { plusHovered = true; RefreshPlusSurface(); };
+        _plusTrigger.PointerExited += (_, _) => { plusHovered = false; RefreshPlusSurface(); };
+        _plusTrigger.PropertyChanged += (_, ev) =>
+        {
+            if (ev.Property == IsEnabledProperty) RefreshPlusSurface();
+        };
+        ToolTip.SetTip(_plusTrigger, "添加文件或调用指令");
+        AutomationProperties.SetAutomationId(_plusTrigger, "DshComposerPlusButton");
+        AutomationProperties.SetName(_plusTrigger, "添加文件或调用指令");
+        _plusTrigger.Click += (_, _) => ToggleCommandMenu();
+
         // ── 1. 构建 DSH PermissionSelect 触发器（PermissionSelect.module.css: 28px 高、透明底、13/20 medium、16px 图标 + 12px 箭头）
         _permissionIcon = new LucideIcon
         {
@@ -160,6 +268,7 @@ public sealed class Composer : UserControl
             VerticalAlignment = VerticalAlignment.Center,
         };
         DshTheme.Bind(permChevron, LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
+        _permissionChevronRotate = DshMotion.AttachChevronRotation(permChevron, 0);
 
         _permissionTrigger = new ArcButton
         {
@@ -213,6 +322,7 @@ public sealed class Composer : UserControl
             VerticalAlignment = VerticalAlignment.Center,
         };
         DshTheme.Bind(_modelChevron, LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
+        _modelChevronRotate = DshMotion.AttachChevronRotation(_modelChevron, 0);
 
         _modelTrigger = new ArcButton
         {
@@ -243,6 +353,164 @@ public sealed class Composer : UserControl
                 return;
             }
             ShowModelSelectMenu(_modelTrigger);
+        };
+
+        // 语音输入三态工具条（待机麦克风 / 录音中电平+计时+取消+停止 / 转写中）
+        var micIcon = new LucideIcon
+        {
+            Kind = LucideIconKind.Mic,
+            Size = 15,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(micIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+        _voiceRecordBtn = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Height = 28,
+            Width = 28,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(7),
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = micIcon,
+        };
+        AutomationProperties.SetAutomationId(_voiceRecordBtn, "DshComposerVoiceButton");
+        AutomationProperties.SetName(_voiceRecordBtn, "语音输入");
+        ToolTip.SetTip(_voiceRecordBtn, "点击开始语音输入");
+        _voiceRecordBtn.Click += (_, _) => VoiceStartRequested?.Invoke();
+
+        _voiceWaveBars = Enumerable.Range(0, 5).Select(_ =>
+        {
+            var bar = new Border
+            {
+                Width = 2.5,
+                Height = 5,
+                CornerRadius = new CornerRadius(1.25),
+                VerticalAlignment = VerticalAlignment.Center,
+                Transitions =
+                [
+                    new DoubleTransition
+                    {
+                        Property = Layoutable.HeightProperty,
+                        Duration = TimeSpan.FromMilliseconds(75),
+                        Easing = DshMotion.EaseOut(),
+                    },
+                ],
+            };
+            DshTheme.Bind(bar, Border.BackgroundProperty, () => DshTheme.Accent);
+            return bar;
+        }).ToArray();
+
+        var waveRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        foreach (var bar in _voiceWaveBars) waveRow.Children.Add(bar);
+
+        _voiceTimerLabel = new TextBlock
+        {
+            Text = "0:00",
+            FontSize = 11.5,
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 2, 0),
+        };
+        DshTheme.Bind(_voiceTimerLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        _voiceCancelBtn = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Height = 22,
+            Width = 22,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(5),
+            Content = new LucideIcon { Kind = LucideIconKind.X, Size = 12 },
+        };
+        AutomationProperties.SetAutomationId(_voiceCancelBtn, "DshComposerVoiceCancelButton");
+        AutomationProperties.SetName(_voiceCancelBtn, "取消录音");
+        ToolTip.SetTip(_voiceCancelBtn, "取消录音");
+        _voiceCancelBtn.Click += (_, _) => VoiceCancelRequested?.Invoke();
+
+        var stopIcon = new LucideIcon { Kind = LucideIconKind.Square, Size = 10 };
+        DshTheme.Bind(stopIcon, LucideIcon.ForegroundProperty, () => DshTheme.Accent);
+        _voiceStopBtn = new ArcButton
+        {
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            Height = 22,
+            Padding = new Thickness(6, 0),
+            CornerRadius = new CornerRadius(5),
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { stopIcon, new TextBlock { Text = "转写", FontSize = 11, VerticalAlignment = VerticalAlignment.Center } },
+            },
+        };
+        AutomationProperties.SetAutomationId(_voiceStopBtn, "DshComposerVoiceStopButton");
+        AutomationProperties.SetName(_voiceStopBtn, "停止录音并转写");
+        ToolTip.SetTip(_voiceStopBtn, "停止录音并插入文字");
+        _voiceStopBtn.Click += (_, _) => VoiceStopRequested?.Invoke();
+
+        _voiceRecordingPill = new Border
+        {
+            Height = 28,
+            Padding = new Thickness(8, 0, 4, 0),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { waveRow, _voiceTimerLabel, _voiceCancelBtn, _voiceStopBtn },
+            },
+        };
+        DshTheme.Bind(_voiceRecordingPill, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(_voiceRecordingPill, Border.BorderBrushProperty, () => DshTheme.Accent);
+
+        var transcribingText = new TextBlock
+        {
+            Text = "转写中…",
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(transcribingText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        _voiceTranscribingPill = new Border
+        {
+            Height = 28,
+            Padding = new Thickness(8, 0),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+            Child = transcribingText,
+        };
+        AutomationProperties.SetAutomationId(_voiceTranscribingPill, "DshComposerVoiceTranscribingPill");
+        DshTheme.Bind(_voiceTranscribingPill, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(_voiceTranscribingPill, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+
+        _voiceHost = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+            Children = { _voiceRecordBtn, _voiceRecordingPill, _voiceTranscribingPill },
+        };
+
+        _rightControlsHost = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _modelTrigger, _voiceHost },
         };
 
         // 模板挂载完成后将 DSH 权限选择器与两级模型选择器原生嵌入 AiComposer 底部工具栏
@@ -313,29 +581,45 @@ public sealed class Composer : UserControl
 
     private void OnComposerTemplateApplied(object? sender, TemplateAppliedEventArgs e)
     {
-        // 1) 左侧：紧跟 PART_Plus 右侧挂载 DSH PermissionSelect（不受 Arc RebuildTools 影响）
+        // 1) 左侧：隐藏 Arc 原生 PART_Plus（仅有上传/@ 两项），原位挂载 DSH「+」命令菜单按钮 + PermissionSelect
         var plusBtn = e.NameScope.Find<Control>("PART_Plus");
         var toolsPanel = e.NameScope.Find<Panel>("PART_Tools");
+        if (plusBtn is not null)
+            plusBtn.IsVisible = false;
+
+        DetachFromParent(_plusTrigger);
         DetachFromParent(_permissionTrigger);
         if (plusBtn?.Parent is Panel plusParent)
         {
             var idx = plusParent.Children.IndexOf(plusBtn);
             if (plusParent is DockPanel)
+            {
+                DockPanel.SetDock(_plusTrigger, Dock.Left);
                 DockPanel.SetDock(_permissionTrigger, Dock.Left);
+            }
             else if (plusParent is Grid)
             {
+                Grid.SetRow(_plusTrigger, Grid.GetRow(plusBtn));
+                Grid.SetColumn(_plusTrigger, Grid.GetColumn(plusBtn));
                 Grid.SetRow(_permissionTrigger, Grid.GetRow(plusBtn));
                 Grid.SetColumn(_permissionTrigger, Grid.GetColumn(plusBtn) + 1);
             }
             if (idx >= 0 && idx < plusParent.Children.Count)
-                plusParent.Children.Insert(idx + 1, _permissionTrigger);
+            {
+                plusParent.Children.Insert(idx + 1, _plusTrigger);
+                plusParent.Children.Insert(idx + 2, _permissionTrigger);
+            }
             else
+            {
+                plusParent.Children.Add(_plusTrigger);
                 plusParent.Children.Add(_permissionTrigger);
+            }
         }
         else if (toolsPanel is not null)
         {
             toolsPanel.IsVisible = true;
-            toolsPanel.Children.Insert(0, _permissionTrigger);
+            toolsPanel.Children.Insert(0, _plusTrigger);
+            toolsPanel.Children.Insert(1, _permissionTrigger);
         }
 
         // 2) 右侧：隐藏 Arc 原生英文 ModelPill，在其原位（PART_Send 左侧）挂载 DSH 两级 ModelSelect 触发器
@@ -344,23 +628,25 @@ public sealed class Composer : UserControl
         if (modelPill is not null)
             modelPill.IsVisible = false;
 
-        DetachFromParent(_modelTrigger);
+        DetachFromParent(_rightControlsHost);
         var rightTarget = modelPill ?? sendBtn;
         if (rightTarget?.Parent is Panel rightParent)
         {
             var idx = rightParent.Children.IndexOf(rightTarget);
             if (rightParent is DockPanel)
-                DockPanel.SetDock(_modelTrigger, Dock.Right);
+            {
+                DockPanel.SetDock(_rightControlsHost, Dock.Right);
+            }
             else if (rightParent is Grid)
             {
-                Grid.SetRow(_modelTrigger, Grid.GetRow(rightTarget));
-                Grid.SetColumn(_modelTrigger, Grid.GetColumn(rightTarget));
-                _modelTrigger.HorizontalAlignment = HorizontalAlignment.Right;
+                Grid.SetRow(_rightControlsHost, Grid.GetRow(rightTarget));
+                Grid.SetColumn(_rightControlsHost, Grid.GetColumn(rightTarget));
+                _rightControlsHost.HorizontalAlignment = HorizontalAlignment.Right;
             }
             if (idx >= 0)
-                rightParent.Children.Insert(idx, _modelTrigger);
+                rightParent.Children.Insert(idx, _rightControlsHost);
             else
-                rightParent.Children.Add(_modelTrigger);
+                rightParent.Children.Add(_rightControlsHost);
         }
     }
 
@@ -380,17 +666,94 @@ public sealed class Composer : UserControl
     /// <summary>底层控件，供诊断确认尺寸。</summary>
     public AiComposer Inner => _composer;
 
+    /// <summary>DSH 左侧「+」命令菜单按钮（供无头测试与可访问性检查）。</summary>
+    public ArcButton PlusTrigger => _plusTrigger;
+
     /// <summary>DSH 访问权限选择器触发按钮（供无头测试与可访问性检查）。</summary>
     public ArcButton PermissionTrigger => _permissionTrigger;
 
+    /// <summary>直接弹出访问权限预设选择器（对齐 DSH `/permission` 与「+ → 权限」）。</summary>
+    public void OpenPermissionSelector() => ShowPermissionPresetMenu(_permissionTrigger);
+
+    /// <summary>直接弹出模型与推理等级选择器（对齐 DSH `/model` 与「+ → 模型」）。</summary>
+    public void OpenModelSelector() => ShowModelSelectMenu(_modelTrigger);
+
     /// <summary>DSH 模型与推理等级选择器触发按钮（供无头测试与可访问性检查）。</summary>
     public ArcButton ModelTrigger => _modelTrigger;
+
+    /// <summary>语音输入开始录音按钮（供无头测试与可访问性检查）。</summary>
+    public ArcButton VoiceRecordButton => _voiceRecordBtn;
+
+    /// <summary>语音输入停止并转写按钮。</summary>
+    public ArcButton VoiceStopButton => _voiceStopBtn;
+
+    /// <summary>当前是否开启了语音输入入口。</summary>
+    public bool VoiceInputEnabled => _voiceInputEnabled;
+
+    /// <summary>当前语音输入交互状态。</summary>
+    public VoiceInputUiState VoiceState => _voiceState;
+
+    /// <summary>根据实验性插件开关控制麦克风按钮显隐。</summary>
+    public void SetVoiceInputEnabled(bool enabled)
+    {
+        _voiceInputEnabled = enabled;
+        _voiceHost.IsVisible = enabled;
+        if (!enabled)
+            SetVoiceState(VoiceInputUiState.Idle);
+    }
+
+    /// <summary>更新语音输入三态（待机 / 录音中含实时电平波形与计时 / 转写中）。</summary>
+    public void SetVoiceState(VoiceInputUiState state, double level = 0, long elapsedMs = 0)
+    {
+        _voiceState = state;
+        _voiceRecordBtn.IsVisible = state == VoiceInputUiState.Idle;
+        _voiceRecordingPill.IsVisible = state == VoiceInputUiState.Recording;
+        _voiceTranscribingPill.IsVisible = state == VoiceInputUiState.Transcribing;
+
+        if (state == VoiceInputUiState.Recording)
+        {
+            var sec = Math.Max(0, (int)(elapsedMs / 1000));
+            _voiceTimerLabel.Text = $"{sec / 60}:{sec % 60:00}";
+            var clamped = Math.Clamp(level, 0.05, 1.0);
+            double[] weights = [0.55, 0.85, 1.0, 0.8, 0.5];
+            for (var i = 0; i < _voiceWaveBars.Length; i++)
+                _voiceWaveBars[i].Height = Math.Clamp(4 + clamped * 14 * weights[i], 4, 18);
+        }
+    }
 
     /// <summary>当前选中的模型。</summary>
     public AiModel? SelectedModel => _selectedModel;
 
     /// <summary>当前选中的推理等级。</summary>
     public ModelEffort? SelectedEffort => _selectedEffort;
+
+    /// <summary>将 <see cref="ModelEffort"/> 序列化为持久化/IPC 键名（low / medium / high / xhigh / max）。</summary>
+    public static string? EffortToKey(ModelEffort? effort) => effort switch
+    {
+        ModelEffort.Low => "low",
+        ModelEffort.Medium => "medium",
+        ModelEffort.High => "high",
+        ModelEffort.ExtraHigh => "xhigh",
+        ModelEffort.Max => "max",
+        _ => null,
+    };
+
+    /// <summary>从持久化/IPC 键名同步当前推理等级并刷新按钮标签（不反向触发 EffortChanged）。</summary>
+    public void SetReasoningEffort(string? effortKey)
+    {
+        ModelEffort? parsed = effortKey?.Trim().ToLowerInvariant() switch
+        {
+            "low" => ModelEffort.Low,
+            "medium" or "med" => ModelEffort.Medium,
+            "high" => ModelEffort.High,
+            "xhigh" or "extra_high" or "extra-high" => ModelEffort.ExtraHigh,
+            "max" => ModelEffort.Max,
+            _ => null,
+        };
+        if (parsed is null) return;
+        _selectedEffort = _selectedModel is not null ? ResolveEffortForModel(_selectedModel, parsed) : parsed;
+        UpdateModelTriggerVisual();
+    }
 
     /// <summary>当前已加载的可选模型清单。</summary>
     public IReadOnlyList<AiModel> AvailableModels => _models;
@@ -578,6 +941,356 @@ public sealed class Composer : UserControl
         return k is "danger-full-access" or "full-access" or "full_access" or "auto-allow" or "auto_allow" or "unattended" or "bypass" or "unrestricted" or "auto" or "auto-review";
     }
 
+    // ── DSH 左侧「+」命令浮层（1:1 对齐 ui-commands/presentation.ts + ui-input-trigger/MenuView.tsx） ──
+
+    private sealed record PlusMenuEntry(
+        string Section,
+        string Name,
+        string Label,
+        string? Description,
+        LucideIconKind Icon,
+        Action Execute);
+
+    private static readonly HashSet<string> CorePlusCommandNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "file", "goal", "plan", "feedback", "compact", "permission", "model", "export",
+    };
+
+    /// <summary>切换 DSH 左侧「+」命令浮层菜单（再次点击或按 Esc 关闭）。</summary>
+    public void ToggleCommandMenu()
+    {
+        if (_approvalPending || _questionPending) return;
+
+        if (_plusMenuFlyout is { IsOpen: true } openFlyout)
+        {
+            openFlyout.Hide();
+            return;
+        }
+
+        // Light-dismiss 刚因点击「+」按钮关闭浮层时，避免同一击立即重新打开
+        if ((DateTimeOffset.UtcNow - _plusMenuClosedAtUtc).TotalMilliseconds < 180)
+            return;
+
+        Flyout? flyout = null;
+        var cardWidth = _composer.Bounds.Width > 0
+            ? Math.Clamp(_composer.Bounds.Width - 8, 320, 920)
+            : 640;
+        var content = BuildPlusCommandMenuContent(
+            closeMenu: () => flyout?.Hide(),
+            menuWidth: cardWidth);
+
+        flyout = DshPopupSurface.CreateFlyout(content, PlacementMode.TopEdgeAlignedLeft);
+        _plusMenuFlyout = flyout;
+        flyout.Closed += (_, _) =>
+        {
+            _plusMenuClosedAtUtc = DateTimeOffset.UtcNow;
+            if (ReferenceEquals(_plusMenuFlyout, flyout))
+                _plusMenuFlyout = null;
+            _plusTrigger.Background = DshTheme.Brush(DshTheme.Layer2);
+        };
+        _plusTrigger.Background = DshTheme.Brush(DshTheme.InteractiveHover);
+        flyout.ShowAt(_composer);
+    }
+
+    /// <summary>
+    /// 构建 DSH 左侧「+」命令浮层内容（严格对齐 <c>ui-commands/presentation.ts</c> 与 <c>ui-input-trigger/MenuView.tsx</c>）：
+    /// 「添加」（文件 / 目标 / 计划 / 反馈）+「指令」（压缩 / 权限 / 模型 / 下载日志 + 其余已注册指令），
+    /// 行内采用「14px 图标 + 中文标题 + 英文别名 + 右对齐说明」，支持 ↑/↓/Home/End/Enter/Esc 键盘导航。
+    /// </summary>
+    public Control BuildPlusCommandMenuContent(Action closeMenu, double menuWidth = 560)
+    {
+        var entries = BuildPlusCommandEntries();
+        var list = new StackPanel
+        {
+            Spacing = 1,
+            Width = menuWidth,
+        };
+
+        var rowButtons = new List<(Avalonia.Controls.Button Button, Action Execute)>();
+        string? lastSection = null;
+
+        foreach (var entry in entries)
+        {
+            if (!string.Equals(lastSection, entry.Section, StringComparison.Ordinal))
+            {
+                var sectionHeading = new TextBlock
+                {
+                    Text = entry.Section,
+                    FontSize = 11,
+                    FontWeight = FontWeight.Medium,
+                    Margin = lastSection is null
+                        ? new Thickness(8, 5, 8, 2)
+                        : new Thickness(8, 8, 8, 2),
+                };
+                DshTheme.Bind(sectionHeading, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+                list.Children.Add(sectionHeading);
+                lastSection = entry.Section;
+            }
+
+            var icon = new LucideIcon
+            {
+                Kind = entry.Icon,
+                Size = 14,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DshTheme.Bind(icon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+            var nameBlock = new TextBlock
+            {
+                Text = entry.Label,
+                FontSize = 13,
+                FontWeight = FontWeight.Regular,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            DshTheme.Bind(nameBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+            var showAlias = !string.Equals(entry.Label, entry.Name, StringComparison.OrdinalIgnoreCase);
+            var rowGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*"),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            icon.Margin = new Thickness(0, 0, 6, 0);
+            Grid.SetColumn(icon, 0);
+            rowGrid.Children.Add(icon);
+
+            Grid.SetColumn(nameBlock, 1);
+            rowGrid.Children.Add(nameBlock);
+
+            if (showAlias)
+            {
+                var aliasBlock = new TextBlock
+                {
+                    Text = entry.Name,
+                    FontSize = 12,
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                DshTheme.Bind(aliasBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+                Grid.SetColumn(aliasBlock, 2);
+                rowGrid.Children.Add(aliasBlock);
+            }
+
+            if (!string.IsNullOrWhiteSpace(entry.Description))
+            {
+                var descBlock = new TextBlock
+                {
+                    Text = entry.Description,
+                    FontSize = 12,
+                    Margin = new Thickness(12, 0, 0, 0),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                DshTheme.Bind(descBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+                Grid.SetColumn(descBlock, 3);
+                rowGrid.Children.Add(descBlock);
+            }
+
+            var btn = DshPopupSurface.CreateMenuItem(
+                content: rowGrid,
+                minHeight: 34,
+                padding: new Thickness(8, 6));
+            AutomationProperties.SetAutomationId(btn, $"DshPlusMenuItem_{entry.Name}");
+            AutomationProperties.SetName(btn, string.IsNullOrWhiteSpace(entry.Description)
+                ? entry.Label
+                : $"{entry.Label}，{entry.Description}");
+
+            var capturedExec = entry.Execute;
+            btn.Click += (_, _) =>
+            {
+                closeMenu();
+                capturedExec();
+            };
+
+            rowButtons.Add((btn, () =>
+            {
+                closeMenu();
+                capturedExec();
+            }));
+            list.Children.Add(btn);
+        }
+
+        // 键盘导航（↑ / ↓ / Home / End / Esc），与鼠标焦点共享高亮
+        list.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                closeMenu();
+                FocusInput();
+                return;
+            }
+            if (rowButtons.Count == 0) return;
+
+            var idx = rowButtons.FindIndex(r => r.Button.IsFocused);
+            if (e.Key == Key.Down)
+            {
+                e.Handled = true;
+                var next = idx < 0 ? 0 : (idx + 1) % rowButtons.Count;
+                rowButtons[next].Button.Focus();
+            }
+            else if (e.Key == Key.Up)
+            {
+                e.Handled = true;
+                var prev = idx <= 0 ? rowButtons.Count - 1 : idx - 1;
+                rowButtons[prev].Button.Focus();
+            }
+            else if (e.Key == Key.Home)
+            {
+                e.Handled = true;
+                rowButtons[0].Button.Focus();
+            }
+            else if (e.Key == Key.End)
+            {
+                e.Handled = true;
+                rowButtons[^1].Button.Focus();
+            }
+        };
+
+        var scroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            MaxHeight = 392,
+            Content = list,
+        };
+        scroll.AttachedToVisualTree += (_, _) =>
+        {
+            if (rowButtons.Count > 0)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => rowButtons[0].Button.Focus());
+        };
+        return scroll;
+    }
+
+    private IReadOnlyList<PlusMenuEntry> BuildPlusCommandEntries()
+    {
+        var entries = new List<PlusMenuEntry>
+        {
+            // ── 分组 1：添加（SECTION_ROWS.add: file, goal, plan, feedback） ──
+            new("添加", "file", "文件", null, LucideIconKind.Paperclip, () =>
+            {
+                if (PickFilesRequested is { } handler)
+                    handler();
+                else
+                    _ = PickFilesFromSystemAsync();
+            }),
+            new("添加", "goal", "目标", "设置或查看长期任务目标", LucideIconKind.Target, () =>
+                DispatchBuiltInSlashCommand("goal")),
+            new("添加", "plan", "计划", "进入或退出计划模式", LucideIconKind.ListChecks, () =>
+                DispatchBuiltInSlashCommand("plan")),
+            new("添加", "feedback", "反馈", "发送关于当前会话的反馈", LucideIconKind.Send, () =>
+            {
+                if (FeedbackCommandRequested is { } handler)
+                    handler();
+                else
+                    DispatchBuiltInSlashCommand("feedback");
+            }),
+
+            // ── 分组 2：指令（SECTION_ROWS.commands: compact, permission, model, export） ──
+            new("指令", "compact", "压缩", "压缩以上对话内容", LucideIconKind.Minimize, () =>
+                DispatchBuiltInSlashCommand("compact")),
+            new("指令", "permission", "权限", "切换权限预设（沙箱模式与审批策略）", LucideIconKind.ShieldCheck, () =>
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => ShowPermissionPresetMenu(_permissionTrigger))),
+            new("指令", "model", "模型", "选择本会话使用的模型", LucideIconKind.Database, () =>
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => ShowModelSelectMenu(_modelTrigger))),
+            new("指令", "export", "下载日志", "将当前会话内容导出为 ZIP", LucideIconKind.Download, () =>
+            {
+                if (ExportLogCommandRequested is { } handler)
+                    handler();
+                else
+                    DispatchBuiltInSlashCommand("export");
+            }),
+        };
+
+        // 其余未列出的非 Skill 内置/插件指令紧随其后收尾「指令」分组（对齐 presentation.ts:68）
+        foreach (var cmd in _composer.Commands)
+        {
+            var id = cmd.Id?.Trim();
+            if (string.IsNullOrWhiteSpace(id)) continue;
+            if (id.StartsWith("skill:", StringComparison.OrdinalIgnoreCase)) continue;
+            if (CorePlusCommandNames.Contains(id)) continue;
+
+            var name = string.IsNullOrWhiteSpace(cmd.Name) ? id : cmd.Name.Trim();
+            if (CorePlusCommandNames.Contains(name)) continue;
+
+            var capturedId = id;
+            var label = FormatExtraCommandLabel(capturedId, name);
+            var icon = IconForExtraCommand(capturedId);
+            entries.Add(new PlusMenuEntry(
+                "指令",
+                name,
+                label,
+                cmd.Description,
+                icon,
+                () => DispatchBuiltInSlashCommand(capturedId)));
+        }
+
+        return entries;
+    }
+
+    private void DispatchBuiltInSlashCommand(string commandId)
+    {
+        CommandInvoked?.Invoke(commandId);
+        CommandWithTextInvoked?.Invoke(commandId, null);
+    }
+
+    private async Task PickFilesFromSystemAsync()
+    {
+        try
+        {
+            var top = TopLevel.GetTopLevel(this);
+            if (top?.StorageProvider is not { CanOpen: true } provider)
+                return;
+
+            var picked = await provider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "选择要附加的文件",
+                AllowMultiple = true,
+            });
+            if (picked is not { Count: > 0 })
+                return;
+
+            var added = AddDroppedFiles(picked);
+            if (added > 0)
+            {
+                FocusInput();
+                FilesPicked?.Invoke(added);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[composer] 打开文件选择器失败：{ex.Message}");
+        }
+    }
+
+    private static string FormatExtraCommandLabel(string id, string fallbackName) =>
+        id.ToLowerInvariant() switch
+        {
+            "new" => "新会话",
+            "clear" => "清空消息流",
+            "plugins" => "插件管理",
+            "browser" => "内置浏览器",
+            "settings" => "设置",
+            "context" => "上下文洞察",
+            _ => fallbackName,
+        };
+
+    private static LucideIconKind IconForExtraCommand(string id) =>
+        id.ToLowerInvariant() switch
+        {
+            "new" => LucideIconKind.Plus,
+            "clear" => LucideIconKind.Trash2,
+            "plugins" => LucideIconKind.Puzzle,
+            "browser" => LucideIconKind.Compass,
+            "settings" => LucideIconKind.Settings,
+            "context" => LucideIconKind.Layers,
+            _ => LucideIconKind.Terminal,
+        };
+
     // ── DSH PermissionSelect 菜单（带每档图标 + 勾选标记 + 高风险确认门禁） ────
 
     private void ShowPermissionPresetMenu(Control anchor)
@@ -591,6 +1304,8 @@ public sealed class Composer : UserControl
                 ShowPermissionRiskConfirmation(anchor, key, name);
             });
         flyout = DshPopupSurface.CreateFlyout(content, PlacementMode.TopEdgeAlignedLeft);
+        _permissionChevronRotate.Angle = 180;
+        flyout.Closed += (_, _) => _permissionChevronRotate.Angle = 0;
         flyout.ShowAt(anchor);
     }
 
@@ -766,8 +1481,8 @@ public sealed class Composer : UserControl
         Flyout? flyout = null;
         var content = BuildModelMenuContent(closeMenu: () => flyout?.Hide());
         flyout = DshPopupSurface.CreateFlyout(content, PlacementMode.TopEdgeAlignedRight);
-        _modelChevron.Kind = LucideIconKind.ChevronUp;
-        flyout.Closed += (_, _) => _modelChevron.Kind = LucideIconKind.ChevronDown;
+        _modelChevronRotate.Angle = 180;
+        flyout.Closed += (_, _) => _modelChevronRotate.Angle = 0;
         flyout.ShowAt(anchor);
     }
 
@@ -1399,8 +2114,27 @@ public sealed class Composer : UserControl
 
     public void SetText(string text) => _composer.SetPrompt(text);
 
+    /// <summary>把语音转写结果追加到当前输入框草稿并聚焦（不自动发送，保留编辑权）。</summary>
+    public void AppendDraftText(string transcript)
+    {
+        var trimmed = transcript?.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return;
+
+        var existingBox = _composer.GetVisualDescendants().OfType<TextBox>().FirstOrDefault();
+        var existing = existingBox?.Text;
+        var next = string.IsNullOrWhiteSpace(existing)
+            ? trimmed
+            : (existing.EndsWith(' ') || existing.EndsWith('\n') ? existing + trimmed : existing + " " + trimmed);
+        _composer.SetPrompt(next);
+        _composer.FocusInput();
+    }
+
     private void UpdateSendState()
     {
-        _composer.IsEnabled = !(_approvalPending || _questionPending) || _composer.IsGenerating;
+        var locked = _approvalPending || _questionPending;
+        _composer.IsEnabled = !locked || _composer.IsGenerating;
+        _plusTrigger.IsEnabled = !locked;
+        if (locked && _plusMenuFlyout is { IsOpen: true })
+            _plusMenuFlyout.Hide();
     }
 }

@@ -59,7 +59,6 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
             },
         };
         AutomationProperties.SetName(_backButton, "返回文件列表");
-        ToolTip.SetTip(_backButton, "返回文件列表（Esc）");
         _backButton.Click += (_, _) => CloseRequested?.Invoke();
 
         _pathLabel = new TextBlock
@@ -87,7 +86,6 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
             Padding = new Thickness(6, 2),
             IsVisible = false,
         };
-        ToolTip.SetTip(_sourceToggleButton, "切换 Markdown 源码与渲染预览");
         _sourceToggleButton.Click += (_, _) =>
         {
             _showMarkdownSource = !_showMarkdownSource;
@@ -230,7 +228,6 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
         _current = null;
         _showMarkdownSource = false;
         _pathLabel.Text = path;
-        ToolTip.SetTip(_pathLabel, path);
         _metaLabel.Text = string.Empty;
         _sourceToggleButton.IsVisible = false;
         _openExternalButton.IsVisible = false;
@@ -254,7 +251,6 @@ public sealed class DocumentPreviewPanel : UserControl, IDisposable
             hasError: file.Error is { Length: > 0 });
 
         _pathLabel.Text = file.Path;
-        ToolTip.SetTip(_pathLabel, file.Path);
         _metaLabel.Text = file.SizeBytes > 0
             ? DocumentPreviewClassifier.FormatFileSize(file.SizeBytes)
             : string.Empty;

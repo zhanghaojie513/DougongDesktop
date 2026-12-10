@@ -60,10 +60,24 @@ public sealed class SessionRuntime : IAsyncDisposable
     private readonly IAgentStore? _store;
     private readonly IAsyncDisposable? _owner;
     private readonly Action<SessionRuntime>? _onMetadataChanged;
+    private readonly Func<string, CancellationToken, ValueTask<string>>? _summarizer;
+    private readonly int _contextWindowTokens;
+    private readonly int _requestOutputReserve;
+    private readonly List<CompactionCheckpoint> _manualCompactions = [];
     private int _cumulativeInputTokens;
     private int _cumulativeOutputTokens;
     private int _cumulativeCacheReadTokens;
+    private int _cumulativeCacheWriteTokens;
+    private int _cumulativeSteps;
+    private long _totalLlmMs;
+    private long _totalDecodeMs;
+    private long _totalToolMs;
+    private long _totalTtftMs;
+    private int _ttftSteps;
+    private long? _lastTtftMs;
     private EventProjection.Projection.ContextUsage? _lastContextUsage;
+    private UsageReportedEvent? _latestUsage;
+    private readonly Dictionary<string, TurnUsageInfo> _turnUsages = new(StringComparer.Ordinal);
 
     /// <param name="nextSequence">
     /// 序号分配器。**必须由宿主提供全局唯一计数器**——
@@ -83,7 +97,12 @@ public sealed class SessionRuntime : IAsyncDisposable
         IAsyncDisposable? owner = null,
         IReadOnlyList<TurnSnapshot>? initialTurns = null,
         DateTimeOffset? initialUpdatedAt = null,
-        Action<SessionRuntime>? onMetadataChanged = null)
+        Action<SessionRuntime>? onMetadataChanged = null,
+        Func<string, CancellationToken, ValueTask<string>>? summarizer = null,
+        int contextWindowTokens = 0,
+        int requestOutputReserve = 4096,
+        UsageReportedEvent? initialUsage = null,
+        IReadOnlyList<TurnUsageInfo>? initialTurnUsages = null)
     {
         SessionId = sessionId;
         Title = title;
@@ -96,16 +115,89 @@ public sealed class SessionRuntime : IAsyncDisposable
         _store = store;
         _owner = owner;
         _onMetadataChanged = onMetadataChanged;
+        _summarizer = summarizer;
+        _contextWindowTokens = contextWindowTokens;
+        _requestOutputReserve = requestOutputReserve;
 
         if (initialTurns is { Count: > 0 })
             _turns.AddRange(initialTurns);
 
         if (initialUpdatedAt is { } ts)
             UpdatedAt = ts;
+
+        if (initialUsage is not null)
+        {
+            _latestUsage = initialUsage with { SessionId = sessionId };
+            _cumulativeInputTokens = Math.Max(0, initialUsage.CumulativeInputTokens);
+            _cumulativeOutputTokens = Math.Max(0, initialUsage.CumulativeOutputTokens);
+            _cumulativeCacheReadTokens = Math.Max(0, initialUsage.CumulativeCacheReadTokens);
+            _cumulativeCacheWriteTokens = Math.Max(0, initialUsage.CumulativeCacheWriteTokens);
+            _cumulativeSteps = Math.Max(0, initialUsage.StepCount ?? 0);
+            _totalLlmMs = Math.Max(0, initialUsage.TotalLlmMs ?? 0);
+            _totalToolMs = Math.Max(0, initialUsage.TotalToolMs ?? 0);
+            _lastTtftMs = initialUsage.AverageTtftMs ?? initialUsage.LastTtftMs;
+            if (initialUsage.OutputTokensPerSecond is { } tps and > 0.1 && _cumulativeOutputTokens > 0)
+                _totalDecodeMs = (long)Math.Round(_cumulativeOutputTokens / tps * 1000.0);
+            if (_lastTtftMs is { } avgTtft and > 0 && _cumulativeSteps > 0)
+            {
+                _ttftSteps = _cumulativeSteps;
+                _totalTtftMs = avgTtft * _ttftSteps;
+            }
+            if (initialUsage.ContextWindowTokens is > 0 and var win)
+            {
+                var est = initialUsage.EstimatedContextTokens ?? initialUsage.VerifiedInputTokens ?? initialUsage.InputTokens ?? 0;
+                _lastContextUsage = new EventProjection.Projection.ContextUsage(
+                    initialUsage.SystemPromptTokens ?? 0,
+                    initialUsage.ToolDefinitionTokens ?? 0,
+                    initialUsage.MessageTokens ?? est,
+                    est,
+                    initialUsage.VerifiedInputTokens,
+                    win,
+                    initialUsage.WindowRatio ?? Math.Clamp((double)est / win, 0, 1));
+            }
+        }
+
+        if (initialTurnUsages is { Count: > 0 })
+        {
+            var turnIds = new HashSet<string>(_turns.Select(t => t.Id), StringComparer.Ordinal);
+            foreach (var tu in initialTurnUsages)
+            {
+                if (tu.EffectiveTotalTokens <= 0) continue;
+                var resolvedId = turnIds.Contains(tu.TurnId)
+                    ? tu.TurnId
+                    : tu.TurnIndex is { } idx && idx >= 0 && idx < _turns.Count
+                        ? _turns[idx].Id
+                        : null;
+                if (resolvedId is not null)
+                    _turnUsages[resolvedId] = tu with { TurnId = resolvedId };
+            }
+        }
+        else if (initialUsage is not null && _turns.Count > 0)
+        {
+            var lastIn = initialUsage.InputTokens ?? 0;
+            var lastOut = initialUsage.OutputTokens ?? 0;
+            var lastTot = initialUsage.TotalTokens ?? (lastIn + lastOut);
+            if (lastTot > 0)
+            {
+                var lastIndex = _turns.Count - 1;
+                var lastTurnId = _turns[lastIndex].Id;
+                _turnUsages[lastTurnId] = new TurnUsageInfo(
+                    TurnId: lastTurnId,
+                    ModelName: modelName,
+                    InputTokens: lastIn,
+                    OutputTokens: lastOut,
+                    CacheReadTokens: initialUsage.CacheReadTokens,
+                    CacheWriteTokens: initialUsage.CacheWriteTokens,
+                    TotalTokens: lastTot,
+                    TurnIndex: lastIndex);
+            }
+        }
     }
 
     /// <summary>本会话持有的后台任务注册表（与 job_start/job_output/job_stop/job_list 共用同一实例）。</summary>
     public JobRegistry Jobs => _jobs;
+
+    public TaskContextSession? TaskContext { get; init; }
 
     /// <summary>列出当前会话的全部后台任务快照。</summary>
     public IReadOnlyList<BackgroundJobInfo> ListJobs() =>
@@ -252,6 +344,86 @@ public sealed class SessionRuntime : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 返回该会话最近一次实测用量遥测；若为历史遗留会话（尚无落盘实测用量）但已有真实消息且已知模型上下文窗口，
+    /// 则仅返回诚实的上下文估算值（不伪造实测 Token / 缓存命中 / tok/s）。
+    /// </summary>
+    public UsageReportedEvent? LatestUsageSnapshot()
+    {
+        lock (_sync)
+        {
+            if (_latestUsage is not null)
+            {
+                return _latestUsage with
+                {
+                    SessionId = SessionId,
+                    TurnCount = Math.Max(_turns.Count, _latestUsage.TurnCount ?? 0),
+                    StepCount = Math.Max(_cumulativeSteps, _latestUsage.StepCount ?? 0),
+                };
+            }
+
+            if (_turns.Count == 0 || _contextWindowTokens <= 0)
+                return null;
+
+            long msgChars = 0;
+            var assistantSteps = 0;
+            foreach (var turn in _turns)
+            {
+                foreach (var item in turn.Items)
+                {
+                    switch (item)
+                    {
+                        case UserMessageItem u:
+                            msgChars += u.Text.Length;
+                            break;
+                        case AssistantMessageItem a:
+                            msgChars += a.Text.Length;
+                            assistantSteps++;
+                            break;
+                        case ReasoningItem r:
+                            msgChars += r.Text.Length;
+                            break;
+                        case ToolCallItem tc:
+                            msgChars += (tc.ArgumentsJson?.Length ?? 0) + (tc.ResultText?.Length ?? 0);
+                            break;
+                    }
+                }
+            }
+
+            if (msgChars <= 0) return null;
+            var estMsgTokens = (int)Math.Max(1, Math.Ceiling(msgChars / 2.8));
+            var ratio = Math.Clamp((double)estMsgTokens / _contextWindowTokens, 0, 1);
+            return new UsageReportedEvent
+            {
+                Sequence = 0,
+                SessionId = SessionId,
+                MessageTokens = estMsgTokens,
+                EstimatedContextTokens = estMsgTokens,
+                ContextWindowTokens = _contextWindowTokens,
+                WindowRatio = ratio,
+                TurnCount = _turns.Count,
+                StepCount = assistantSteps > 0 ? assistantSteps : _turns.Count,
+            };
+        }
+    }
+
+    /// <summary>返回按轮次排序的各轮实测 Token 用量明细（用于元数据落盘与 <see cref="SessionOpenedEvent.TurnUsages"/> 恢复）。</summary>
+    public IReadOnlyList<TurnUsageInfo> TurnUsagesSnapshot()
+    {
+        lock (_sync)
+        {
+            if (_turnUsages.Count == 0) return [];
+            var result = new List<TurnUsageInfo>(_turnUsages.Count);
+            for (var i = 0; i < _turns.Count; i++)
+            {
+                var tid = _turns[i].Id;
+                if (_turnUsages.TryGetValue(tid, out var tu))
+                    result.Add(tu with { TurnIndex = i });
+            }
+            return result;
+        }
+    }
+
     public SessionSummary Summary() => new(
         SessionId,
         Title,
@@ -330,6 +502,22 @@ public sealed class SessionRuntime : IAsyncDisposable
                 Attachments = normalizedAttachments is { Length: > 0 } ? normalizedAttachments : null,
             }, emit).ConfigureAwait(false);
 
+            // 实验性插件「随对话更新的标题」：开启后每轮都按最新主题更新会话标题；未开启时仅首轮仍为默认标题时派生
+            if (!string.IsNullOrWhiteSpace(userInput))
+            {
+                var dynamicTitles = BuiltInPluginsConfigStore.IsExperimentalEnabled("session-titles");
+                if (dynamicTitles || string.Equals(Title, "新会话", StringComparison.Ordinal))
+                {
+                    var derived = SessionTitle.FromUserInput(userInput);
+                    if (!string.IsNullOrWhiteSpace(derived)
+                        && !string.Equals(derived, SessionTitle.Empty, StringComparison.Ordinal)
+                        && !string.Equals(derived, Title, StringComparison.Ordinal))
+                    {
+                        Rename(derived);
+                    }
+                }
+            }
+
             // 优先从持久化 store 重放完整历史（含严格配对的 tool_calls / tool_call_id）；
             // 无 store 的纯内存测试运行时回退到内存 turns 投影。
             var history = await BuildHistoryAsync(_currentTurn.Token).ConfigureAwait(false);
@@ -369,7 +557,19 @@ public sealed class SessionRuntime : IAsyncDisposable
 
             var outcome = AgentRunOutcome.Completed;
             string? diagnostic = null;
+            var turnSw = System.Diagnostics.Stopwatch.StartNew();
+            var stepSw = System.Diagnostics.Stopwatch.StartNew();
+            long? firstTokenElapsedMs = null;
+            var sawStepOutput = false;
+            var turnInputTokens = 0;
+            var turnOutputTokens = 0;
+            var turnCacheReadTokens = 0;
+            var turnCacheWriteTokens = 0;
+            var sawTurnCacheRead = false;
+            var sawTurnCacheWrite = false;
+            var turnIndex = Math.Max(0, _turns.Count - 1);
 
+            TaskContext?.BeginTurn(turnId, userInput, e => emit(e with { Sequence = NextSequence() }));
             await foreach (var evt in _runtime.RunAsync(request, _currentTurn.Token)
                                .ConfigureAwait(false))
             {
@@ -378,10 +578,22 @@ public sealed class SessionRuntime : IAsyncDisposable
                 switch (EventProjection.Map(evt))
                 {
                     case EventProjection.Projection.TextDelta delta:
+                        if (firstTokenElapsedMs is null)
+                        {
+                            firstTokenElapsedMs = stepSw.ElapsedMilliseconds;
+                            _lastTtftMs = firstTokenElapsedMs;
+                        }
+                        sawStepOutput = true;
                         await AppendTextDeltaAsync(turnId, delta.Text, emit).ConfigureAwait(false);
                         break;
 
                     case EventProjection.Projection.ReasoningDelta reasoning:
+                        if (firstTokenElapsedMs is null)
+                        {
+                            firstTokenElapsedMs = stepSw.ElapsedMilliseconds;
+                            _lastTtftMs = firstTokenElapsedMs;
+                        }
+                        sawStepOutput = true;
                         await AppendReasoningDeltaAsync(turnId, reasoning.Text, emit).ConfigureAwait(false);
                         break;
 
@@ -390,16 +602,65 @@ public sealed class SessionRuntime : IAsyncDisposable
                         break;
 
                     case EventProjection.Projection.ToolCompleted completed:
+                        if (completed.Result.ExecutionElapsed is { } execDur)
+                            _totalToolMs += Math.Max(0, (long)execDur.TotalMilliseconds);
                         await UpdateToolCallAsync(turnId, completed.Result, emit).ConfigureAwait(false);
                         lastGoalFingerprint = await EmitGoalIfChangedAsync(lastGoalFingerprint, emit).ConfigureAwait(false);
                         lastJobsFingerprint = await EmitJobsIfChangedAsync(lastJobsFingerprint, emit).ConfigureAwait(false);
+                        stepSw.Restart();
+                        firstTokenElapsedMs = null;
+                        sawStepOutput = false;
                         break;
 
                     case EventProjection.Projection.Usage usage:
+                        var stepElapsedMs = Math.Max(1, stepSw.ElapsedMilliseconds);
+                        _cumulativeSteps++;
+                        _totalLlmMs += stepElapsedMs;
+                        if (firstTokenElapsedMs is { } stepTtft)
+                        {
+                            _totalTtftMs += Math.Max(0, stepTtft);
+                            _ttftSteps++;
+                        }
+                        var decodeMs = sawStepOutput && firstTokenElapsedMs is { } ttft
+                            ? Math.Max(1, stepElapsedMs - ttft)
+                            : stepElapsedMs;
+                        if (usage.OutputTokens is > 0)
+                            _totalDecodeMs += decodeMs;
                         _cumulativeInputTokens += usage.InputTokens ?? 0;
                         _cumulativeOutputTokens += usage.OutputTokens ?? 0;
                         _cumulativeCacheReadTokens += usage.CacheReadTokens ?? 0;
-                        await emit(new UsageReportedEvent
+                        _cumulativeCacheWriteTokens += usage.CacheWriteTokens ?? 0;
+                        turnInputTokens += usage.InputTokens ?? 0;
+                        turnOutputTokens += usage.OutputTokens ?? 0;
+                        if (usage.CacheReadTokens is { } cr)
+                        {
+                            turnCacheReadTokens += cr;
+                            sawTurnCacheRead = true;
+                        }
+                        if (usage.CacheWriteTokens is { } cw)
+                        {
+                            turnCacheWriteTokens += cw;
+                            sawTurnCacheWrite = true;
+                        }
+                        var turnTotal = turnInputTokens + turnOutputTokens;
+                        if (turnTotal == 0 && usage.TotalTokens is > 0)
+                            turnTotal = usage.TotalTokens.Value;
+                        TurnUsageInfo? turnUsageInfo = turnTotal > 0
+                            ? new TurnUsageInfo(
+                                TurnId: turnId,
+                                ModelName: ModelName,
+                                InputTokens: turnInputTokens,
+                                OutputTokens: turnOutputTokens,
+                                CacheReadTokens: sawTurnCacheRead ? turnCacheReadTokens : null,
+                                CacheWriteTokens: sawTurnCacheWrite && turnCacheWriteTokens > 0 ? turnCacheWriteTokens : null,
+                                TotalTokens: turnTotal,
+                                TurnIndex: turnIndex)
+                            : null;
+                        double? tps = _totalDecodeMs > 0 && _cumulativeOutputTokens > 0
+                            ? _cumulativeOutputTokens / (_totalDecodeMs / 1000.0)
+                            : null;
+                        long? avgTtft = _ttftSteps > 0 ? _totalTtftMs / _ttftSteps : _lastTtftMs;
+                        var usageEvent = new UsageReportedEvent
                         {
                             Sequence = NextSequence(),
                             SessionId = SessionId,
@@ -412,19 +673,42 @@ public sealed class SessionRuntime : IAsyncDisposable
                             CumulativeInputTokens = _cumulativeInputTokens,
                             CumulativeOutputTokens = _cumulativeOutputTokens,
                             CumulativeCacheReadTokens = _cumulativeCacheReadTokens,
+                            CumulativeCacheWriteTokens = _cumulativeCacheWriteTokens,
                             SystemPromptTokens = _lastContextUsage?.SystemPromptTokens,
                             ToolDefinitionTokens = _lastContextUsage?.ToolDefinitionTokens,
                             MessageTokens = _lastContextUsage?.MessageTokens,
                             EstimatedContextTokens = _lastContextUsage?.EstimatedTotalTokens,
                             VerifiedInputTokens = _lastContextUsage?.VerifiedInputTokens ?? usage.InputTokens,
-                            ContextWindowTokens = _lastContextUsage?.ContextWindowTokens,
+                            ContextWindowTokens = _lastContextUsage?.ContextWindowTokens ?? (_contextWindowTokens > 0 ? _contextWindowTokens : null),
                             WindowRatio = _lastContextUsage?.WindowRatio,
-                        }).ConfigureAwait(false);
+                            TurnCount = _turns.Count,
+                            StepCount = _cumulativeSteps,
+                            OutputTokensPerSecond = tps,
+                            TotalLlmMs = _totalLlmMs,
+                            TotalToolMs = _totalToolMs,
+                            LastTtftMs = _lastTtftMs,
+                            AverageTtftMs = avgTtft,
+                            TurnUsage = turnUsageInfo,
+                        };
+                        lock (_sync)
+                        {
+                            _latestUsage = usageEvent;
+                            if (turnUsageInfo is not null)
+                                _turnUsages[turnId] = turnUsageInfo;
+                        }
+                        await emit(usageEvent).ConfigureAwait(false);
+                        stepSw.Restart();
+                        firstTokenElapsedMs = null;
+                        sawStepOutput = false;
                         break;
 
                     case EventProjection.Projection.ContextUsage ctxUsage:
                         _lastContextUsage = ctxUsage;
-                        await emit(new UsageReportedEvent
+                        double? ctxTps = _totalDecodeMs > 0 && _cumulativeOutputTokens > 0
+                            ? _cumulativeOutputTokens / (_totalDecodeMs / 1000.0)
+                            : null;
+                        long? ctxAvgTtft = _ttftSteps > 0 ? _totalTtftMs / _ttftSteps : _lastTtftMs;
+                        var ctxUsageEvent = new UsageReportedEvent
                         {
                             Sequence = NextSequence(),
                             SessionId = SessionId,
@@ -432,6 +716,7 @@ public sealed class SessionRuntime : IAsyncDisposable
                             CumulativeInputTokens = _cumulativeInputTokens,
                             CumulativeOutputTokens = _cumulativeOutputTokens,
                             CumulativeCacheReadTokens = _cumulativeCacheReadTokens,
+                            CumulativeCacheWriteTokens = _cumulativeCacheWriteTokens,
                             SystemPromptTokens = ctxUsage.SystemPromptTokens,
                             ToolDefinitionTokens = ctxUsage.ToolDefinitionTokens,
                             MessageTokens = ctxUsage.MessageTokens,
@@ -439,7 +724,16 @@ public sealed class SessionRuntime : IAsyncDisposable
                             VerifiedInputTokens = ctxUsage.VerifiedInputTokens,
                             ContextWindowTokens = ctxUsage.ContextWindowTokens,
                             WindowRatio = ctxUsage.WindowRatio,
-                        }).ConfigureAwait(false);
+                            TurnCount = _turns.Count,
+                            StepCount = _cumulativeSteps,
+                            OutputTokensPerSecond = ctxTps,
+                            TotalLlmMs = _totalLlmMs,
+                            TotalToolMs = _totalToolMs,
+                            LastTtftMs = _lastTtftMs,
+                            AverageTtftMs = ctxAvgTtft,
+                        };
+                        lock (_sync) { _latestUsage = ctxUsageEvent; }
+                        await emit(ctxUsageEvent).ConfigureAwait(false);
                         break;
 
                     case EventProjection.Projection.Signal signal:
@@ -468,7 +762,8 @@ public sealed class SessionRuntime : IAsyncDisposable
                 _ => TurnStatus.Failed,
             };
 
-            CompleteTurn(turnId, status);
+            var finalized = CompleteTurn(turnId, status);
+            await EmitFinalizedItemsAsync(finalized, emit).ConfigureAwait(false);
 
             await emit(new TurnCompletedEvent
             {
@@ -481,7 +776,8 @@ public sealed class SessionRuntime : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            CompleteTurn(turnId, TurnStatus.Cancelled);
+            var finalized = CompleteTurn(turnId, TurnStatus.Cancelled);
+            await EmitFinalizedItemsAsync(finalized, emit).ConfigureAwait(false);
             await emit(new TurnCompletedEvent
             {
                 Sequence = NextSequence(),
@@ -493,7 +789,8 @@ public sealed class SessionRuntime : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            CompleteTurn(turnId, TurnStatus.Failed);
+            var finalized = CompleteTurn(turnId, TurnStatus.Failed);
+            await EmitFinalizedItemsAsync(finalized, emit).ConfigureAwait(false);
             await emit(new TurnCompletedEvent
             {
                 Sequence = NextSequence(),
@@ -505,6 +802,7 @@ public sealed class SessionRuntime : IAsyncDisposable
         }
         finally
         {
+            TaskContext?.EndTurn();
             _currentTurn?.Dispose();
             _currentTurn = null;
             UpdatedAt = DateTimeOffset.Now;
@@ -747,8 +1045,24 @@ public sealed class SessionRuntime : IAsyncDisposable
         }
     }
 
-    private void CompleteTurn(string turnId, TurnStatus status)
+    private async Task EmitFinalizedItemsAsync(
+        IReadOnlyList<ConversationItem> finalized,
+        Func<ServerEvent, Task> emit)
     {
+        foreach (var item in finalized)
+        {
+            await emit(new ItemUpdatedEvent
+            {
+                Sequence = NextSequence(),
+                SessionId = SessionId,
+                Item = item,
+            }).ConfigureAwait(false);
+        }
+    }
+
+    private IReadOnlyList<ConversationItem> CompleteTurn(string turnId, TurnStatus status)
+    {
+        var finalized = new List<ConversationItem>();
         lock (_sync)
         {
             var index = _turns.FindIndex(t => t.Id == turnId);
@@ -757,21 +1071,179 @@ public sealed class SessionRuntime : IAsyncDisposable
                 _turns[index] = _turns[index] with { Status = status };
             }
 
-            // 流式结束：把 IsStreaming 关掉，UI 据此移除光标。
-            var items = _turns[index >= 0 ? index : _turns.Count - 1].Items.ToList();
-            for (var i = 0; i < items.Count; i++)
+            // 流式结束：把 IsStreaming 关掉并同步推送给前端，UI 据此移除光标并挂载尾部操作栏。
+            if (_turns.Count > 0)
             {
-                items[i] = items[i] switch
+                var targetIndex = index >= 0 ? index : _turns.Count - 1;
+                var items = _turns[targetIndex].Items.ToList();
+                for (var i = 0; i < items.Count; i++)
                 {
-                    AssistantMessageItem a => a with { IsStreaming = false },
-                    ReasoningItem r => r with { IsStreaming = false },
-                    _ => items[i],
-                };
-            }
+                    var updated = items[i] switch
+                    {
+                        AssistantMessageItem { IsStreaming: true } a => (ConversationItem)(a with { IsStreaming = false }),
+                        ReasoningItem { IsStreaming: true } r => r with { IsStreaming = false },
+                        _ => null,
+                    };
+                    if (updated is not null)
+                    {
+                        items[i] = updated;
+                        finalized.Add(updated);
+                    }
+                }
 
-            if (index >= 0) _turns[index] = _turns[index] with { Items = items };
+                _turns[targetIndex] = _turns[targetIndex] with { Items = items };
+            }
             UpdatedAt = DateTimeOffset.Now;
         }
+        return finalized;
+    }
+
+    /// <summary>
+    /// 手动触发一次上下文摘要压缩（对应 <c>/compact</c> 命令）：
+    /// 复用 SDK <see cref="SlidingWindowCompactor"/>（<c>force: true</c>）与 <see cref="SummarizingCompactionTask"/>，
+    /// 成功后记录检查点，后续回合发送给模型的历史自动应用压缩结果。
+    /// </summary>
+    public async Task<SessionCompactedEvent> CompactNowAsync(
+        string requestId,
+        string? instruction = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (IsRunning)
+        {
+            return new SessionCompactedEvent
+            {
+                Sequence = _nextSequence(),
+                RequestId = requestId,
+                SessionId = SessionId,
+                Applied = false,
+                Error = "当前回合正在运行中，请等待本轮结束后再执行 /compact。",
+            };
+        }
+
+        if (_summarizer is null)
+        {
+            return new SessionCompactedEvent
+            {
+                Sequence = _nextSequence(),
+                RequestId = requestId,
+                SessionId = SessionId,
+                Applied = false,
+                Error = "当前未配置可用模型连接，无法生成上下文摘要。",
+            };
+        }
+
+        var history = await BuildHistoryAsync(cancellationToken).ConfigureAwait(false);
+        if (history.Count < 4)
+        {
+            return new SessionCompactedEvent
+            {
+                Sequence = _nextSequence(),
+                RequestId = requestId,
+                SessionId = SessionId,
+                Applied = false,
+                Diagnostic = $"当前历史仅 {history.Count} 条消息，暂无需压缩。",
+            };
+        }
+
+        var window = _contextWindowTokens > 0 ? _contextWindowTokens : 128_000;
+        var reserve = _requestOutputReserve > 0 ? _requestOutputReserve : 4096;
+        var preservedHead = 1;
+        var preservedTail = Math.Min(4, Math.Max(2, history.Count / 3));
+        var compactor = new SlidingWindowCompactor(
+            preservedHead: preservedHead,
+            preservedTail: preservedTail,
+            triggerRatio: 0.75,
+            retainRatio: 0.01);
+        var plan = compactor.Plan(new CompactionInput(history, window, reserve, 0), force: true);
+        var manualLastIndex = history.Count - preservedTail - 1;
+        if (manualLastIndex > preservedHead
+            && (plan is null || (plan.LastIndex - plan.FirstIndex + 1) < (manualLastIndex - preservedHead + 1)))
+        {
+            var estBefore = plan?.EstimatedTokensBefore > 0
+                ? plan.EstimatedTokensBefore
+                : history.Sum(m => Math.Max(4, (m.Content?.Length ?? 0) / 3));
+            var tailEst = history.Skip(manualLastIndex + 1).Sum(m => Math.Max(4, (m.Content?.Length ?? 0) / 3));
+            var headEst = history.Take(preservedHead).Sum(m => Math.Max(4, (m.Content?.Length ?? 0) / 3));
+            var estAfter = headEst + tailEst + 200;
+            plan = new CompactionPlan(
+                FirstIndex: preservedHead,
+                LastIndex: manualLastIndex,
+                PreservedHeadCount: preservedHead,
+                EstimatedTokensBefore: estBefore,
+                EstimatedTokensAfter: estAfter,
+                Reason: "manual /compact");
+        }
+        if (plan is null || plan.LastIndex <= plan.FirstIndex)
+        {
+            return new SessionCompactedEvent
+            {
+                Sequence = _nextSequence(),
+                RequestId = requestId,
+                SessionId = SessionId,
+                Applied = false,
+                Diagnostic = "当前上下文结构无需压缩（保留首尾后无可折叠区间）。",
+            };
+        }
+
+        Func<string, CancellationToken, ValueTask<string>> summarizeWithFocus = string.IsNullOrWhiteSpace(instruction)
+            ? _summarizer
+            : (transcript, ct) => _summarizer($"【用户指定压缩重点：{instruction.Trim()}】\n\n{transcript}", ct);
+
+        static string RenderMessages(IReadOnlyList<AgentMessage> msgs)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var m in msgs)
+            {
+                sb.Append('[').Append(m.Role).Append("] ");
+                sb.AppendLine(m.Content ?? string.Empty);
+            }
+            return sb.ToString();
+        }
+
+        var task = new SummarizingCompactionTask(plan, history, summarizeWithFocus, RenderMessages, maxAttempts: 2);
+        var checkpoint = task.Checkpoint;
+        while (!checkpoint.IsTerminal)
+            checkpoint = await task.AdvanceAsync(cancellationToken).ConfigureAwait(false);
+
+        if (checkpoint.Phase != CompactionPhase.Completed)
+        {
+            return new SessionCompactedEvent
+            {
+                Sequence = _nextSequence(),
+                RequestId = requestId,
+                SessionId = SessionId,
+                Applied = false,
+                EstimatedTokensBefore = plan.EstimatedTokensBefore,
+                EstimatedTokensAfter = plan.EstimatedTokensBefore,
+                Error = string.IsNullOrWhiteSpace(checkpoint.FailureReason)
+                    ? "上下文摘要生成失败，已保留原历史。"
+                    : checkpoint.FailureReason,
+            };
+        }
+
+        var compacted = CompactionApply.TryApply(history, checkpoint);
+        var removedCount = compacted is not null
+            ? Math.Max(0, history.Count - compacted.Count)
+            : Math.Max(0, plan.LastIndex - plan.FirstIndex + 1);
+        lock (_sync)
+            _manualCompactions.Add(checkpoint);
+
+        var afterTokens = plan.EstimatedTokensAfter > 0
+            ? plan.EstimatedTokensAfter
+            : Math.Max(1, plan.EstimatedTokensBefore / 2);
+
+        return new SessionCompactedEvent
+        {
+            Sequence = _nextSequence(),
+            RequestId = requestId,
+            SessionId = SessionId,
+            Applied = true,
+            RemovedMessages = removedCount,
+            EstimatedTokensBefore = plan.EstimatedTokensBefore,
+            EstimatedTokensAfter = afterTokens,
+            Summary = checkpoint.Summary,
+            Diagnostic = $"已手动压缩会话上下文：合并 {removedCount} 条历史消息，估算占用 {plan.EstimatedTokensBefore:N0} → {afterTokens:N0} tokens。",
+        };
     }
 
     /// <summary>
@@ -783,8 +1255,9 @@ public sealed class SessionRuntime : IAsyncDisposable
     /// 而这里的投影是给"新一轮对话"用的，不是完整的会话重放。
     /// 完整恢复走 <c>JsonlAgentStore</c>，那是另一条路径（Phase 2）。
     /// </remarks>
-    private async Task<IReadOnlyList<AgentMessage>> BuildHistoryAsync(CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<AgentMessage>> BuildHistoryAsync(CancellationToken cancellationToken)
     {
+        IReadOnlyList<AgentMessage> raw = [];
         if (_store is not null)
         {
             try
@@ -792,7 +1265,7 @@ public sealed class SessionRuntime : IAsyncDisposable
                 var recovered = await SessionRecovery.ReplayAsync(_store, cancellationToken)
                     .ConfigureAwait(false);
                 if (recovered.HistoryForResume.Count > 0)
-                    return recovered.HistoryForResume;
+                    raw = recovered.HistoryForResume;
             }
             catch (Exception ex)
             {
@@ -800,7 +1273,25 @@ public sealed class SessionRuntime : IAsyncDisposable
             }
         }
 
-        return BuildHistory();
+        if (raw.Count == 0)
+            raw = BuildHistory();
+
+        CompactionCheckpoint[] checkpoints;
+        lock (_sync) checkpoints = [.. _manualCompactions];
+        if (checkpoints.Length > 0 && raw.Count > 0)
+        {
+            var current = raw;
+            foreach (var cp in checkpoints)
+            {
+                if (cp.Phase != CompactionPhase.Completed || current.Count == 0) continue;
+                var applied = CompactionApply.TryApply(current, cp);
+                if (applied is { Count: > 0 })
+                    current = applied;
+            }
+            return current;
+        }
+
+        return raw;
     }
 
     /// <summary>

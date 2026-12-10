@@ -15,6 +15,50 @@ public enum TrajectorySpanKind
     Waiting,
 }
 
+/// <summary>DSH 轨迹账本中的结构化事件类型（对应 <c>ui-trajectory</c> 的 3 条泳道：输入 / 模型 / 工具）。</summary>
+public enum TrajectoryEventKind
+{
+    /// <summary>用户输入消息（输入泳道）。</summary>
+    User,
+
+    /// <summary>模型思考过程（模型泳道）。</summary>
+    Reasoning,
+
+    /// <summary>模型助手回复 / 发起工具调用步骤（模型泳道）。</summary>
+    Assistant,
+
+    /// <summary>等待用户审批（工具泳道）。</summary>
+    Waiting,
+
+    /// <summary>主智能体发起的工具调用（工具泳道）。</summary>
+    Tool,
+
+    /// <summary>子智能体 / 子调用（工具泳道，可随「子调用」折叠）。</summary>
+    Subtool,
+}
+
+/// <summary>DSH 轨迹账本单条事件记录（承载真实原文、工具参数/结果、计时与父子折叠关系）。</summary>
+public sealed record TrajectoryEventRow(
+    int TurnNumber,
+    int StepNumber,
+    TrajectoryEventKind Kind,
+    string Id,
+    string? ParentId,
+    string RoleLabel,
+    string Title,
+    string Preview,
+    string? FullContent,
+    string? ToolName,
+    string? ArgumentsJson,
+    string? ResultText,
+    string? Diagnostic,
+    string? ModelName,
+    DateTimeOffset StartedAt,
+    double StartSeconds,
+    double? EndSeconds,
+    TrajectorySpanStatus Status = TrajectorySpanStatus.Ok,
+    bool IsRunning = false);
+
 /// <summary>轨迹段的结束状态。</summary>
 public enum TrajectorySpanStatus
 {
@@ -72,7 +116,8 @@ public sealed record TrajectoryTurnView(
     string Title,
     IReadOnlyList<TrajectoryAgent> Agents,
     IReadOnlyList<TrajectorySpan> Spans,
-    IReadOnlyList<TrajectoryHandoff> Handoffs);
+    IReadOnlyList<TrajectoryHandoff> Handoffs,
+    IReadOnlyList<TrajectoryEventRow>? Events = null);
 
 /// <summary>
 /// 把会话轮次条目与子智能体记录投影成 Trajectory 时间轴数据（P8d D4）。
@@ -115,6 +160,11 @@ public static class TrajectoryProjection
 
         var spans = new List<TrajectorySpan>();
         var handoffs = new List<TrajectoryHandoff>();
+        var events = new List<TrajectoryEventRow>();
+        var normalizedModel = NullIfBlank(modelName);
+        var currentStep = 0;
+        string? activeAssistantEventId = null;
+        string? lastToolEventId = null;
 
         var turnEndSeconds = turn.CompletedAt is { } completedAt
             ? Math.Max(0, (completedAt - origin).TotalSeconds)
@@ -130,11 +180,37 @@ public static class TrajectoryProjection
 
             switch (item)
             {
+                case UserMessageItem user:
+                {
+                    var text = (user.Text ?? string.Empty).Trim();
+                    var firstLine = FirstNonEmptyLine(text);
+                    events.Add(new TrajectoryEventRow(
+                        TurnNumber: turnNumber,
+                        StepNumber: 0,
+                        Kind: TrajectoryEventKind.User,
+                        Id: user.Id,
+                        ParentId: null,
+                        RoleLabel: "用户",
+                        Title: "用户消息",
+                        Preview: string.IsNullOrEmpty(firstLine) ? "（空消息）" : Truncate(firstLine, 96),
+                        FullContent: text,
+                        ToolName: null,
+                        ArgumentsJson: null,
+                        ResultText: null,
+                        Diagnostic: null,
+                        ModelName: normalizedModel,
+                        StartedAt: user.At,
+                        StartSeconds: start,
+                        EndSeconds: start + 0.05));
+                    break;
+                }
+
                 case ReasoningItem reasoning:
                 {
                     if (string.IsNullOrWhiteSpace(reasoning.Text) && !reasoning.IsStreaming)
                         break;
 
+                    currentStep++;
                     var open = isRunning && reasoning.IsStreaming;
                     var end = open
                         ? (double?)null
@@ -142,7 +218,7 @@ public static class TrajectoryProjection
 
                     var preview = ReasoningPreview.LatestCompletedParagraphFirstLine(reasoning.Text);
                     if (string.IsNullOrWhiteSpace(preview))
-                        preview = Truncate(reasoning.Text.Trim(), 36);
+                        preview = Truncate(reasoning.Text.Trim(), 64);
 
                     spans.Add(new TrajectorySpan(
                         Id: reasoning.Id,
@@ -150,12 +226,35 @@ public static class TrajectoryProjection
                         Kind: TrajectorySpanKind.Thinking,
                         StartSeconds: start,
                         EndSeconds: end,
-                        Label: string.IsNullOrEmpty(preview) ? "深度思考" : preview));
+                        Label: string.IsNullOrEmpty(preview) ? "深度思考" : Truncate(preview, 36)));
+
+                    events.Add(new TrajectoryEventRow(
+                        TurnNumber: turnNumber,
+                        StepNumber: currentStep,
+                        Kind: TrajectoryEventKind.Reasoning,
+                        Id: reasoning.Id,
+                        ParentId: null,
+                        RoleLabel: "思考",
+                        Title: "模型思考",
+                        Preview: string.IsNullOrEmpty(preview) ? "深度思考" : preview,
+                        FullContent: reasoning.Text,
+                        ToolName: null,
+                        ArgumentsJson: null,
+                        ResultText: null,
+                        Diagnostic: null,
+                        ModelName: normalizedModel,
+                        StartedAt: reasoning.At,
+                        StartSeconds: start,
+                        EndSeconds: end,
+                        Status: TrajectorySpanStatus.Ok,
+                        IsRunning: open));
+                    activeAssistantEventId = reasoning.Id;
                     break;
                 }
 
                 case ToolCallItem tool:
                 {
+                    if (currentStep == 0) currentStep = 1;
                     var toolStart = start;
                     var hasApprovalWait = tool.ApprovalElapsed is { } wait && wait > TimeSpan.Zero;
 
@@ -170,18 +269,59 @@ public static class TrajectoryProjection
                             EndSeconds: waitEnd,
                             Label: $"等待审批 · {tool.ToolName}",
                             ToolName: tool.ToolName));
+                        events.Add(new TrajectoryEventRow(
+                            TurnNumber: turnNumber,
+                            StepNumber: currentStep,
+                            Kind: TrajectoryEventKind.Waiting,
+                            Id: $"{tool.Id}:approval",
+                            ParentId: activeAssistantEventId,
+                            RoleLabel: "等待",
+                            Title: $"等待审批 · {tool.ToolName}",
+                            Preview: $"等待用户确认 {tool.ToolName}",
+                            FullContent: null,
+                            ToolName: tool.ToolName,
+                            ArgumentsJson: tool.ArgumentsJson,
+                            ResultText: null,
+                            Diagnostic: null,
+                            ModelName: normalizedModel,
+                            StartedAt: tool.At,
+                            StartSeconds: start,
+                            EndSeconds: waitEnd,
+                            Status: TrajectorySpanStatus.Ok,
+                            IsRunning: false));
                         toolStart = waitEnd;
                     }
                     else if (tool.Status == ToolCallStatus.AwaitingApproval)
                     {
+                        var waitEnd = isRunning ? (double?)null : ResolveEnd(start, nextStart, turnEndSeconds);
                         spans.Add(new TrajectorySpan(
                             Id: $"{tool.Id}:approval",
                             AgentId: OrchestratorId,
                             Kind: TrajectorySpanKind.Waiting,
                             StartSeconds: start,
-                            EndSeconds: isRunning ? null : ResolveEnd(start, nextStart, turnEndSeconds),
+                            EndSeconds: waitEnd,
                             Label: $"等待审批 · {tool.ToolName}",
                             ToolName: tool.ToolName));
+                        events.Add(new TrajectoryEventRow(
+                            TurnNumber: turnNumber,
+                            StepNumber: currentStep,
+                            Kind: TrajectoryEventKind.Waiting,
+                            Id: $"{tool.Id}:approval",
+                            ParentId: activeAssistantEventId,
+                            RoleLabel: "等待",
+                            Title: $"等待审批 · {tool.ToolName}",
+                            Preview: $"等待用户确认 {tool.ToolName}",
+                            FullContent: null,
+                            ToolName: tool.ToolName,
+                            ArgumentsJson: tool.ArgumentsJson,
+                            ResultText: null,
+                            Diagnostic: null,
+                            ModelName: normalizedModel,
+                            StartedAt: tool.At,
+                            StartSeconds: start,
+                            EndSeconds: waitEnd,
+                            Status: TrajectorySpanStatus.Ok,
+                            IsRunning: isRunning));
                         break;
                     }
 
@@ -222,6 +362,33 @@ public static class TrajectoryProjection
                         ToolName: tool.ToolName,
                         Detail: detail,
                         Status: failed ? TrajectorySpanStatus.Failed : TrajectorySpanStatus.Ok));
+
+                    var argsPreview = SummarizeCompactJson(tool.ArgumentsJson);
+                    var toolPreview = string.IsNullOrWhiteSpace(argsPreview)
+                        ? tool.ToolName
+                        : $"{tool.ToolName}({argsPreview})";
+
+                    events.Add(new TrajectoryEventRow(
+                        TurnNumber: turnNumber,
+                        StepNumber: currentStep,
+                        Kind: TrajectoryEventKind.Tool,
+                        Id: tool.Id,
+                        ParentId: activeAssistantEventId,
+                        RoleLabel: "工具",
+                        Title: DescribeToolAction(tool.ToolName),
+                        Preview: Truncate(toolPreview, 96),
+                        FullContent: null,
+                        ToolName: tool.ToolName,
+                        ArgumentsJson: tool.ArgumentsJson,
+                        ResultText: tool.ResultText,
+                        Diagnostic: detail,
+                        ModelName: normalizedModel,
+                        StartedAt: tool.At,
+                        StartSeconds: toolStart,
+                        EndSeconds: toolEnd,
+                        Status: failed ? TrajectorySpanStatus.Failed : TrajectorySpanStatus.Ok,
+                        IsRunning: toolOpen));
+                    lastToolEventId = tool.Id;
                     break;
                 }
 
@@ -229,6 +396,12 @@ public static class TrajectoryProjection
                 {
                     if (string.IsNullOrWhiteSpace(msg.Text) && !msg.IsStreaming)
                         break;
+
+                    if (currentStep == 0 || lastToolEventId is not null)
+                    {
+                        currentStep++;
+                        lastToolEventId = null;
+                    }
 
                     var open = isRunning && msg.IsStreaming;
                     var end = open
@@ -242,6 +415,30 @@ public static class TrajectoryProjection
                         StartSeconds: start,
                         EndSeconds: end,
                         Label: "生成回复"));
+
+                    var text = (msg.Text ?? string.Empty).Trim();
+                    var firstLine = FirstNonEmptyLine(text);
+                    events.Add(new TrajectoryEventRow(
+                        TurnNumber: turnNumber,
+                        StepNumber: currentStep,
+                        Kind: TrajectoryEventKind.Assistant,
+                        Id: msg.Id,
+                        ParentId: null,
+                        RoleLabel: "助手",
+                        Title: "助手消息",
+                        Preview: string.IsNullOrEmpty(firstLine) ? "生成回复…" : Truncate(firstLine, 96),
+                        FullContent: text,
+                        ToolName: null,
+                        ArgumentsJson: null,
+                        ResultText: null,
+                        Diagnostic: null,
+                        ModelName: normalizedModel,
+                        StartedAt: msg.At,
+                        StartSeconds: start,
+                        EndSeconds: end,
+                        Status: TrajectorySpanStatus.Ok,
+                        IsRunning: open));
+                    activeAssistantEventId = msg.Id;
                     break;
                 }
             }
@@ -260,7 +457,7 @@ public static class TrajectoryProjection
                     agents.Add(new TrajectoryAgent(
                         Id: agentId,
                         Name: string.IsNullOrWhiteSpace(sub.Label) ? agentId : sub.Label,
-                        ModelName: NullIfBlank(modelName),
+                        ModelName: normalizedModel,
                         Role: "子智能体"));
                 }
 
@@ -283,6 +480,13 @@ public static class TrajectoryProjection
                     ? $"{sub.Label}（{rounds} 轮）"
                     : sub.Label;
 
+                var subDiag = sub.State switch
+                {
+                    SubagentRunState.Failed => "子智能体执行失败",
+                    SubagentRunState.Cancelled => "子智能体已取消",
+                    _ => null,
+                };
+
                 spans.Add(new TrajectorySpan(
                     Id: $"subagent:{agentId}",
                     AgentId: agentId,
@@ -291,13 +495,29 @@ public static class TrajectoryProjection
                     EndSeconds: subEnd,
                     Label: string.IsNullOrWhiteSpace(subLabel) ? "子智能体执行" : subLabel,
                     ToolName: "subagent",
-                    Detail: sub.State switch
-                    {
-                        SubagentRunState.Failed => "子智能体执行失败",
-                        SubagentRunState.Cancelled => "子智能体已取消",
-                        _ => null,
-                    },
+                    Detail: subDiag,
                     Status: subFailed ? TrajectorySpanStatus.Failed : TrajectorySpanStatus.Ok));
+
+                events.Add(new TrajectoryEventRow(
+                    TurnNumber: turnNumber,
+                    StepNumber: Math.Max(1, currentStep),
+                    Kind: TrajectoryEventKind.Subtool,
+                    Id: $"subagent:{agentId}",
+                    ParentId: lastToolEventId ?? activeAssistantEventId,
+                    RoleLabel: "子工具",
+                    Title: string.IsNullOrWhiteSpace(subLabel) ? "子智能体执行" : subLabel,
+                    Preview: string.IsNullOrWhiteSpace(subLabel) ? $"subagent · {agentId}" : subLabel,
+                    FullContent: null,
+                    ToolName: "subagent",
+                    ArgumentsJson: $"{{\"id\":\"{agentId}\",\"label\":\"{sub.Label.Replace("\"", "\\\"")}\"}}",
+                    ResultText: null,
+                    Diagnostic: subDiag,
+                    ModelName: normalizedModel,
+                    StartedAt: sub.StartedAt,
+                    StartSeconds: dispatchAt,
+                    EndSeconds: subEnd,
+                    Status: subFailed ? TrajectorySpanStatus.Failed : TrajectorySpanStatus.Ok,
+                    IsRunning: subOpen));
 
                 if (sub.State == SubagentRunState.Completed && subEnd is { } returnAt)
                 {
@@ -321,7 +541,8 @@ public static class TrajectoryProjection
             Title: title,
             Agents: agents,
             Spans: spans,
-            Handoffs: handoffs);
+            Handoffs: handoffs,
+            Events: events);
     }
 
     private static double ResolveEnd(double start, double? nextStart, double? turnEnd)
@@ -386,6 +607,23 @@ public static class TrajectoryProjection
         ToolCategory.Questions => $"询问用户 · {toolName}",
         _ => toolName,
     };
+
+    private static string? FirstNonEmptyLine(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        return text
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault();
+    }
+
+    private static string SummarizeCompactJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return string.Empty;
+        var trimmed = json.Trim();
+        if (trimmed is "{}" or "[]") return string.Empty;
+        return trimmed.Replace('\r', ' ').Replace('\n', ' ');
+    }
 
     private static string Truncate(string text, int maxLength)
     {

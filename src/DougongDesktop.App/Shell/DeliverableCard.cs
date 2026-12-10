@@ -106,7 +106,6 @@ public sealed class DeliverableCard : UserControl
         Summary = DeliverableProjection.Project(files);
         IsVisible = Summary.TotalFiles > 0;
         _headlineText.Text = Summary.Headline;
-        ToolTip.SetTip(_headlineText, Summary.Headline);
         _expandedPaths.Clear();
         RenderRows();
     }
@@ -176,7 +175,6 @@ public sealed class DeliverableCard : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        ToolTip.SetTip(pathText, file.Path);
 
         var statText = new TextBlock
         {

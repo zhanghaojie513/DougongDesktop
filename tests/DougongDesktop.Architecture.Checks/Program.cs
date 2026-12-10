@@ -454,7 +454,14 @@ public static class Program
         // 否则 AgentHost 要直接引用 SDK 包，破坏既有的两层分层。
         // 状态映射复用了 SDK 的 ProtocolMapping（"已结束但无结果算取消还是完成"
         // 是一条只该有一份的判断），这一点也只能在引用 SDK 的层做。
-        const int budget = 8;
+        // 2026-12-03 曾引入外接项目记忆适配器；现已移除。
+        // SDK/MCP 类型留在 Framework，App 与 AgentHost 只交换 IPC 配置和状态。
+        // ProjectDecisionService projects the SDK decision journal and tools into desktop IPC data.
+        // TaskHandoffService owns typed SDK handoffs and source validation; UI remains pure IPC.
+        // 2026-12-07 从 11 调到 12：TaskContextSession 集中承接 SDK 上下文组装与每轮注入。
+        // 2026-12-07 移除外接项目记忆适配器，预算收回到 11。
+        // 2026-12-07 调到 12：新增 DshBuiltInPlugins.cs 集中承载 11 项对齐 DSH 的核心内置插件工具与提示词节。
+        const int budget = 12;
 
         var violations = new List<string>();
 

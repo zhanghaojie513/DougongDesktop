@@ -12,7 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Dougong SDK：全部来自 nuget.org，不使用 ProjectReference 指向 SDK 仓库。
+    <!-- Dougong SDK：通过 NuGet 包引用，不使用 ProjectReference 指向 SDK 仓库。
          跨仓 ProjectReference 会破坏 docs/architecture.md §2.1 的边界，
          也会把本项目拉进 SDK 的构建图。 -->
     <PackageReference Include="Dougong.Agent" />

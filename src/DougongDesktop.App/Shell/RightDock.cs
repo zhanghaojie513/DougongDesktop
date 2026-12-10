@@ -17,7 +17,7 @@ using ArcButton = TKCode.Arc.Button;
 namespace DougongDesktop.App.Shell;
 
 /// <summary>
-/// 右栏 dock：文件 / 改动 / 计划 / 轨迹 / 上下文 / 终端 / 浏览器。
+/// 右栏 dock：文件 / 改动 / 计划 / 上下文 / 终端 / 浏览器。
 /// </summary>
 /// <remarks>
 /// 对齐 dsh 桌面端右侧工作面板：
@@ -88,7 +88,6 @@ public sealed class RightDock : UserControl, IDisposable
         public const string Files = "files";
         public const string Changes = "changes";
         public const string Plan = "plan";
-        public const string Trajectory = "trajectory";
         public const string Context = "context";
         public const string Terminal = "terminal";
         public const string Browser = "browser";
@@ -250,7 +249,7 @@ public sealed class RightDock : UserControl, IDisposable
         if (_splitDockMode)
         {
             _showingStartLauncher = false;
-            // 先从单栏宿主卸载共享子面板（如轨迹/上下文/终端/浏览器/预览），避免 DockPane 重复挂载抛异常
+            // 先从单栏宿主卸载共享子面板（如上下文/终端/浏览器/预览），避免 DockPane 重复挂载抛异常
             _bodyHost.Content = null;
 
             if (_dock is null)
@@ -491,15 +490,6 @@ public sealed class RightDock : UserControl, IDisposable
             onChevronClick: null,
             onClick: _ => SelectTab(Keys.Context));
 
-        var trajectoryCard = BuildLauncherCard(
-            iconKind: LucideIconKind.Sparkles,
-            iconColor: () => DshTheme.Accent,
-            title: "轨迹",
-            subtitle: "查看思考、工具调用与子智能体协作时间线。",
-            shortcut: null,
-            onChevronClick: null,
-            onClick: _ => SelectTab(Keys.Trajectory));
-
         // 对齐 DSH TerminalGuide.tsx:55-82：点卡片正文按当前记住的 Shell 启动终端，点标题旁「⌄」弹出真实可用 Shell 下拉菜单
         var terminalCard = BuildLauncherCard(
             iconKind: LucideIconKind.Terminal,
@@ -540,7 +530,6 @@ public sealed class RightDock : UserControl, IDisposable
                 emblem,
                 filesCard,
                 contextCard,
-                trajectoryCard,
                 terminalCard,
                 browserCard,
                 moreCard,
@@ -731,6 +720,7 @@ public sealed class RightDock : UserControl, IDisposable
         DshTheme.Bind(frame, Border.BackgroundProperty, () => DshTheme.PageBackground);
         DshTheme.Bind(frame, Border.BorderBrushProperty, () => DshTheme.BorderL3);
 
+        DshMotion.AttachHoverSurfaceTransition(frame);
         frame.PointerEntered += (_, _) => frame.Background = DshTheme.Brush(DshTheme.Layer2);
         frame.PointerExited += (_, _) => frame.Background = DshTheme.Brush(DshTheme.PageBackground);
         button.Click += (_, _) => onClick(frame);
@@ -777,74 +767,66 @@ public sealed class RightDock : UserControl, IDisposable
 
     private void ShowTerminalShellMenu(Control anchor)
     {
-        var menu = new MenuFlyout();
+        var entries = new List<DshPopupSurface.ActionMenuEntry>();
         var shells = DiscoverAvailableShells();
         var activeShell = _preferredShellPath ?? Environment.GetEnvironmentVariable("SHELL");
 
         if (shells.Count == 0)
         {
-            menu.Items.Add(new MenuItem { Header = "未检测到可用 Shell", IsEnabled = false });
+            entries.Add(new DshPopupSurface.ActionMenuEntry("未检测到可用 Shell", IsEnabled: false));
         }
         else
         {
             foreach (var (name, path) in shells)
             {
                 var capturedPath = path;
-                var item = new MenuItem
-                {
-                    Header = $"{name}  ({path})",
-                    ToggleType = MenuItemToggleType.Radio,
-                    IsChecked = string.Equals(activeShell, path, StringComparison.OrdinalIgnoreCase),
-                };
-                item.Click += (_, _) =>
-                {
-                    _preferredShellPath = capturedPath;
-                    OpenTerminalAtCurrentDirectory(capturedPath);
-                };
-                menu.Items.Add(item);
+                entries.Add(new DshPopupSurface.ActionMenuEntry(
+                    Label: name,
+                    SecondaryText: path,
+                    IsChecked: string.Equals(activeShell, path, StringComparison.OrdinalIgnoreCase),
+                    OnClick: () =>
+                    {
+                        _preferredShellPath = capturedPath;
+                        OpenTerminalAtCurrentDirectory(capturedPath);
+                    }));
             }
         }
 
-        menu.ShowAt(anchor);
+        var flyout = DshPopupSurface.CreateActionMenuFlyout(entries, PlacementMode.BottomEdgeAlignedLeft, minWidth: 220);
+        flyout.ShowAt(anchor);
     }
 
     private void ShowMoreToolsMenu(Control anchor)
     {
-        var menu = new MenuFlyout();
-
-        void AddToolItem(string key, string label)
+        var entries = new List<DshPopupSurface.ActionMenuEntry>
         {
-            var item = new MenuItem { Header = label };
-            item.Click += (_, _) => SelectTab(key);
-            menu.Items.Add(item);
-        }
-
-        AddToolItem(Keys.Changes, "改动 — 查看本回合文件差异");
-        AddToolItem(Keys.Plan, "计划 — 查看多步骤执行计划");
-        AddToolItem(Keys.Trajectory, "轨迹 — 查看推理与工具时间线");
+            new("改动", () => SelectTab(Keys.Changes), SecondaryText: "查看本回合文件差异"),
+            new("计划", () => SelectTab(Keys.Plan), SecondaryText: "查看多步骤执行计划"),
+        };
 
         // 动态补充第三方插件通过 rightdock.tabs 注册的工具面板
         var builtInKeys = new HashSet<string>(StringComparer.Ordinal)
         {
-            Keys.Files, Keys.Changes, Keys.Plan, Keys.Trajectory, Keys.Context, Keys.Terminal, Keys.Browser,
+            Keys.Files, Keys.Changes, Keys.Plan, Keys.Context, Keys.Terminal, Keys.Browser,
         };
         var pluginTabs = _tabRegistry.ResolveAll().Where(t => !builtInKeys.Contains(t.Key) && t.IsEnabled).ToArray();
         if (pluginTabs.Length > 0)
         {
-            menu.Items.Add(new Separator());
+            entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
             foreach (var p in pluginTabs)
-                AddToolItem(p.Key, p.Title);
+            {
+                var capturedKey = p.Key;
+                entries.Add(new DshPopupSurface.ActionMenuEntry(p.Title, () => SelectTab(capturedKey)));
+            }
         }
 
-        menu.Items.Add(new Separator());
-        var revealItem = new MenuItem
-        {
-            Header = OperatingSystem.IsMacOS() ? "在访达中显示工作区" : "在文件管理器中显示工作区",
-        };
-        revealItem.Click += (_, _) => RevealDirectoryInOsRequested?.Invoke(CurrentDirectory);
-        menu.Items.Add(revealItem);
+        entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
+        entries.Add(new DshPopupSurface.ActionMenuEntry(
+            OperatingSystem.IsMacOS() ? "在访达中显示工作区" : "在文件管理器中显示工作区",
+            () => RevealDirectoryInOsRequested?.Invoke(CurrentDirectory)));
 
-        menu.ShowAt(anchor);
+        var flyout = DshPopupSurface.CreateActionMenuFlyout(entries, PlacementMode.BottomEdgeAlignedLeft, minWidth: 240);
+        flyout.ShowAt(anchor);
     }
 
     /// <summary>绘制与 DSH「开始」一致的矢量指南针图标（纯几何 Path，零硬编码色值）。</summary>
@@ -940,12 +922,10 @@ public sealed class RightDock : UserControl, IDisposable
 
     private void RegisterBuiltInTabs()
     {
-        // 内置 7 个 tab 全部走 TabRegistry（Priority=100、Origin=BuiltIn），
-        // 第三方插件可用更小 Priority 覆写或用新 key 扩展，不再写死两份重复数组。
+        // 内置 6 个 tab 全部走 TabRegistry（Priority=100、Origin=BuiltIn；轨迹已对齐 DSH 归属会话顶栏）
         _tabRegistry.Register(new RightDockTabDescriptor(Keys.Files, "文件", () => BuildFilesTab(), Order: 10, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Tool, Origin: SlotOccupantOrigin.BuiltIn));
         _tabRegistry.Register(new RightDockTabDescriptor(Keys.Changes, "改动", () => BuildChangesTab(), Order: 20, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Tool, Origin: SlotOccupantOrigin.BuiltIn));
         _tabRegistry.Register(new RightDockTabDescriptor(Keys.Plan, "计划", () => BuildPlanTab(), Order: 30, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Tool, Origin: SlotOccupantOrigin.BuiltIn));
-        _tabRegistry.Register(new RightDockTabDescriptor(Keys.Trajectory, "轨迹", () => BuildTrajectoryTab(), Order: 40, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Tool, Origin: SlotOccupantOrigin.BuiltIn));
         _tabRegistry.Register(new RightDockTabDescriptor(Keys.Context, "上下文", () => BuildContextTab(), Order: 50, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Tool, Origin: SlotOccupantOrigin.BuiltIn));
         _tabRegistry.Register(new RightDockTabDescriptor(Keys.Terminal, "终端", () => BuildTerminalTab(), Order: 60, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Document, Origin: SlotOccupantOrigin.BuiltIn));
         _tabRegistry.Register(new RightDockTabDescriptor(Keys.Browser, "浏览器", () => BuildBrowserTab(), Order: 70, Priority: 100, IsEnabled: true, Placement: RightDockTabPlacement.Document, Origin: SlotOccupantOrigin.BuiltIn));
@@ -1024,7 +1004,6 @@ public sealed class RightDock : UserControl, IDisposable
         Keys.Files => LucideIconKind.Folder,
         Keys.Changes => LucideIconKind.FileDiff,
         Keys.Plan => LucideIconKind.ListChecks,
-        Keys.Trajectory => LucideIconKind.Sparkles,
         Keys.Context => LucideIconKind.Layers,
         Keys.Terminal => LucideIconKind.Terminal,
         Keys.Browser => LucideIconKind.Globe,
@@ -1063,7 +1042,8 @@ public sealed class RightDock : UserControl, IDisposable
                 };
                 var badgeText = new TextBlock
                 {
-                    FontSize = 10,
+                    FontSize = 11,
+                    FontFamily = DshTheme.MonoFont,
                     FontWeight = FontWeight.Medium,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
@@ -1125,7 +1105,6 @@ public sealed class RightDock : UserControl, IDisposable
                 };
                 AutomationProperties.SetAutomationId(btn, $"RightDockTab_{tab.Key}");
                 AutomationProperties.SetName(btn, tab.Title);
-                ToolTip.SetTip(btn, tab.Title);
                 btn.Click += (_, _) =>
                 {
                     if (_splitDockMode && !_envDockMode)
@@ -1153,7 +1132,6 @@ public sealed class RightDock : UserControl, IDisposable
                 pill.Label.Text = tab.Title;
                 pill.Button.IsEnabled = tab.IsEnabled;
                 AutomationProperties.SetName(pill.Button, tab.Title);
-                ToolTip.SetTip(pill.Button, tab.Title);
             }
 
             _tabStripPanel.Children.Add(pill.Button);
@@ -1207,9 +1185,6 @@ public sealed class RightDock : UserControl, IDisposable
         {
             SetBadge(Keys.Plan, null);
         }
-
-        // 轨迹轮次
-        SetBadge(Keys.Trajectory, _latestTrajectory.Count > 0 ? _latestTrajectory.Count.ToString() : null);
 
         // 上下文占用率
         if (_latestUsage is { } usage)
@@ -1445,13 +1420,8 @@ public sealed class RightDock : UserControl, IDisposable
         }
     }
 
-    /// <summary>轨迹面板实例（P8d D4，诊断与自检用）。</summary>
-    public TrajectoryPanel? Trajectory => _trajectory;
-
-    private TrajectoryPanel? _trajectory;
-    private IReadOnlyList<TrajectoryTurnView> _latestTrajectory = [];
-
     /// <summary>最新一次模型调用与上下文占用遥测（用于「上下文」tab 实时刷新）。</summary>
+    public TaskContextPanel TaskContext { get; } = new();
     private UsageReportedEvent? _latestUsage;
     private ContentControl? _contextHost;
     private ScrollArea? _contextScroll;
@@ -1464,14 +1434,14 @@ public sealed class RightDock : UserControl, IDisposable
     {
         _latestUsage = usage;
         if (_contextHost is not null)
-            _contextHost.Content = RenderContextBody(usage);
+            _contextHost.Content = RenderContextWithMaterials(usage);
         RefreshAllBadges();
     }
 
     private Control BuildContextTab()
     {
         _contextHost ??= new ContentControl();
-        _contextHost.Content = RenderContextBody(_latestUsage);
+        _contextHost.Content = RenderContextWithMaterials(_latestUsage);
         _contextScroll ??= new ScrollArea
         {
             Content = _contextHost,
@@ -1481,6 +1451,16 @@ public sealed class RightDock : UserControl, IDisposable
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
         };
         return _contextScroll;
+    }
+
+    private Control RenderContextWithMaterials(UsageReportedEvent? usage)
+    {
+        // Detach the long-lived evidence panel before reparenting it on telemetry refresh.
+        if (TaskContext.Parent is Panel previous) previous.Children.Remove(TaskContext);
+        var root = new StackPanel();
+        root.Children.Add(TaskContext);
+        root.Children.Add(RenderContextBody(usage));
+        return root;
     }
 
     private static Control RenderContextBody(UsageReportedEvent? usage)
@@ -1634,25 +1614,6 @@ public sealed class RightDock : UserControl, IDisposable
 
     private static string FormatTokenCount(int count) =>
         count >= 1000 ? $"{count:N0}" : count.ToString();
-
-    private Control BuildTrajectoryTab()
-    {
-        if (_trajectory is null)
-        {
-            _trajectory = new TrajectoryPanel();
-            _trajectory.ApplyTurns(_latestTrajectory);
-        }
-
-        return _trajectory;
-    }
-
-    /// <summary>用最新的轮次投影刷新轨迹 tab。</summary>
-    public void ApplyTrajectory(IReadOnlyList<TrajectoryTurnView> turns)
-    {
-        _latestTrajectory = turns;
-        _trajectory?.ApplyTurns(turns);
-        RefreshAllBadges();
-    }
 
     private Control BuildBody(string key) =>
         _tabRegistry.Resolve(key)?.BuildContent() ?? BuildNotImplemented(key);
@@ -1897,7 +1858,6 @@ public sealed class RightDock : UserControl, IDisposable
                     minHeight: 28,
                     padding: new Thickness(7, 4));
                 mainBtn.CornerRadius = new CornerRadius(6);
-                ToolTip.SetTip(mainBtn, path);
 
                 if (entry.IsDirectory)
                     mainBtn.Click += (_, _) => DirectoryRequested?.Invoke(path);

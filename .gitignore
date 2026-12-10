@@ -31,3 +31,4 @@ samples/SampleUiPlugin/obj/
 
 # 编辑器/agent 的本地工作区配置：每台机器自己一份，不该进仓库
 .zcode/
+.dougong-desktop/

@@ -36,6 +36,12 @@ public sealed class AppShell : UserControl
     /// 事件可能不触发，三栏会停在初值 280/0 上——表现为"右栏明明有插件却不见了"。
     /// 测量完成后补算一次是最稳的。
     /// </remarks>
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        StopColumnAnimation();
+        base.OnDetachedFromVisualTree(e);
+    }
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
@@ -288,13 +294,200 @@ public sealed class AppShell : UserControl
             _rightbarWidthBeforeSettings = null;
         }
 
-        ApplyColumns();
+        ApplyColumns(animate: true);
     }
 
     /// <summary>进设置页前的右栏宽度；null 表示当前不在设置页。</summary>
     private double? _rightbarWidthBeforeSettings;
 
-    private void ApplyColumns()
+    // ── 左右栏平滑折叠/展开动画（对齐 dsh AppFrame.module.css:17：300ms cubic-bezier(0.4, 0, 0.2, 1)）──
+    /// <summary>左右栏折叠/展开过渡时长（对齐 dsh <c>--ds-transition-duration-slow: 0.3s</c>）。</summary>
+    public static readonly TimeSpan ColumnTransitionDuration = TimeSpan.FromMilliseconds(300);
+
+    private Avalonia.Threading.DispatcherTimer? _columnAnimTimer;
+    private long _columnAnimStartTicks;
+    private double _animFromSidebar;
+    private double _animToSidebar;
+    private double _animFromRightbar;
+    private double _animToRightbar;
+    private double _animFullSidebarWidth;
+    private double _animFullRightbarWidth;
+    private double _visualSidebarWidth;
+    private double _visualRightbarWidth;
+    private bool _hasVisualLayout;
+    private Control? _macTopStripToggleBtn;
+
+    /// <summary>当前视觉上正在渲染的左栏像素宽度（动画期间位于起止宽度之间）。</summary>
+    public double VisualSidebarWidth => _visualSidebarWidth;
+
+    /// <summary>当前视觉上正在渲染的右栏像素宽度（动画期间位于起止宽度之间）。</summary>
+    public double VisualRightbarWidth => _visualRightbarWidth;
+
+    /// <summary>当前是否正处于左右栏平滑过渡动画中。</summary>
+    public bool IsColumnAnimating => _columnAnimTimer?.IsEnabled == true;
+
+    /// <summary>供无头检查确定性推进列宽动画时间轴（不依赖真实时钟睡眠）。</summary>
+    public void AdvanceColumnAnimationForTest(double elapsedMs)
+    {
+        if (!IsColumnAnimating) return;
+        StepColumnAnimation(elapsedMs);
+    }
+
+    private void StopColumnAnimation()
+    {
+        if (_columnAnimTimer is not null)
+            _columnAnimTimer.Stop();
+    }
+
+    private static double EvaluateDshEaseInOut(double u)
+    {
+        // 精确求值 CSS cubic-bezier(0.4, 0, 0.2, 1)（对齐 dsh --ds-ease-in-out）
+        if (u <= 0) return 0;
+        if (u >= 1) return 1;
+
+        var t = u;
+        for (var i = 0; i < 6; i++)
+        {
+            var inv = 1 - t;
+            var x = 3 * inv * inv * t * 0.4 + 3 * inv * t * t * 0.2 + t * t * t;
+            var dx = 3 * inv * inv * 0.4 + 6 * inv * t * (0.2 - 0.4) + 3 * t * t * (1 - 0.2);
+            if (Math.Abs(dx) < 1e-6) break;
+            t = Math.Clamp(t - (x - u) / dx, 0, 1);
+        }
+
+        var invT = 1 - t;
+        return 3 * invT * t * t + t * t * t;
+    }
+
+    private void ApplyVisualColumnWidths(
+        double sidebarWidth,
+        double rightbarWidth,
+        bool animating,
+        double fullSidebarWidth,
+        double fullRightbarWidth)
+    {
+        if (_columns is null) return;
+
+        var s = Math.Max(0, sidebarWidth);
+        var r = Math.Max(0, rightbarWidth);
+        _visualSidebarWidth = s;
+        _visualRightbarWidth = r;
+        _hasVisualLayout = true;
+
+        _columns.ColumnDefinitions[0].Width = new GridLength(s, GridUnitType.Pixel);
+        _columns.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
+        _columns.ColumnDefinitions[2].Width = new GridLength(r, GridUnitType.Pixel);
+
+        var sidebarVis = s > 0.5 || (animating && _animToSidebar > 0.5);
+        var rightbarVis = r > 0.5 || (animating && _animToRightbar > 0.5);
+
+        _sidebarFrame.IsVisible = sidebarVis;
+        _rightbarHost.IsVisible = rightbarVis;
+
+        // 动画期间锁定内层内容宽度并锚定滑出边缘，避免折叠过程中文字与图标被逐帧挤压重排；
+        // 动画结束后立刻恢复 Stretch，保证后续拖拽调整宽度与响应式排版不受影响。
+        if (animating && sidebarVis && fullSidebarWidth > 0 && s < fullSidebarWidth - 0.5)
+        {
+            _sidebarHost.Width = fullSidebarWidth;
+            _sidebarHost.HorizontalAlignment = HorizontalAlignment.Right;
+            _sidebarFrame.Opacity = 0.35 + 0.65 * Math.Clamp(s / fullSidebarWidth, 0, 1);
+        }
+        else
+        {
+            _sidebarHost.Width = double.NaN;
+            _sidebarHost.HorizontalAlignment = HorizontalAlignment.Stretch;
+            _sidebarFrame.Opacity = 1.0;
+        }
+
+        if (_rightbarHost is Border rb && rb.Child is Control rightContent)
+        {
+            if (animating && rightbarVis && fullRightbarWidth > 0 && r < fullRightbarWidth - 0.5)
+            {
+                rightContent.Width = fullRightbarWidth;
+                rightContent.HorizontalAlignment = HorizontalAlignment.Left;
+                _rightbarHost.Opacity = 0.35 + 0.65 * Math.Clamp(r / fullRightbarWidth, 0, 1);
+            }
+            else
+            {
+                rightContent.Width = double.NaN;
+                rightContent.HorizontalAlignment = HorizontalAlignment.Stretch;
+                _rightbarHost.Opacity = 1.0;
+            }
+        }
+
+        var viewport = Bounds.Width;
+        if (_sidebarSplitter is not null)
+        {
+            _sidebarSplitter.Margin = new Thickness(s - 3, 0, 0, 0);
+            _sidebarSplitter.IsVisible = !animating && sidebarVis;
+        }
+
+        if (_splitter is not null)
+        {
+            var rightEdgeX = Math.Max(s, viewport - r);
+            _splitter.Margin = new Thickness(rightEdgeX - 3, 0, 0, 0);
+            _splitter.IsVisible = !animating && rightbarVis;
+        }
+    }
+
+    private void StartColumnAnimation(double targetSidebar, double targetRightbar)
+    {
+        _animFromSidebar = _visualSidebarWidth;
+        _animToSidebar = targetSidebar;
+        _animFromRightbar = _visualRightbarWidth;
+        _animToRightbar = targetRightbar;
+        _animFullSidebarWidth = Math.Max(_animFromSidebar, _animToSidebar);
+        _animFullRightbarWidth = Math.Max(_animFromRightbar, _animToRightbar);
+        _columnAnimStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        if (_columnAnimTimer is null)
+        {
+            _columnAnimTimer = new Avalonia.Threading.DispatcherTimer(Avalonia.Threading.DispatcherPriority.Render)
+            {
+                Interval = TimeSpan.FromMilliseconds(16),
+            };
+            _columnAnimTimer.Tick += (_, _) =>
+            {
+                var elapsedMs = System.Diagnostics.Stopwatch.GetElapsedTime(_columnAnimStartTicks).TotalMilliseconds;
+                StepColumnAnimation(elapsedMs);
+            };
+        }
+
+        // 先锁定首帧动画状态（确保展开时立即可见并从 0 滑出、折叠时从原宽平滑收起）
+        ApplyVisualColumnWidths(
+            _animFromSidebar,
+            _animFromRightbar,
+            animating: true,
+            _animFullSidebarWidth,
+            _animFullRightbarWidth);
+
+        if (!_columnAnimTimer.IsEnabled)
+            _columnAnimTimer.Start();
+    }
+
+    private void StepColumnAnimation(double elapsedMs)
+    {
+        var durationMs = ColumnTransitionDuration.TotalMilliseconds;
+        var raw = durationMs > 0 ? Math.Clamp(elapsedMs / durationMs, 0, 1) : 1;
+        if (raw >= 1)
+        {
+            StopColumnAnimation();
+            ApplyVisualColumnWidths(_animToSidebar, _animToRightbar, animating: false, 0, 0);
+            return;
+        }
+
+        var eased = EvaluateDshEaseInOut(raw);
+        var curSidebar = _animFromSidebar + (_animToSidebar - _animFromSidebar) * eased;
+        var curRightbar = _animFromRightbar + (_animToRightbar - _animFromRightbar) * eased;
+        ApplyVisualColumnWidths(
+            curSidebar,
+            curRightbar,
+            animating: true,
+            _animFullSidebarWidth,
+            _animFullRightbarWidth);
+    }
+
+    private void ApplyColumns(bool animate = false)
     {
         if (_columns is null) return;
 
@@ -330,13 +523,24 @@ public sealed class AppShell : UserControl
         _sidebarCollapsed = sidebarHidden;
         SyncSidebarCollapsedState();
 
-        _columns.ColumnDefinitions[0].Width = new GridLength(solution.Sidebar, GridUnitType.Pixel);
-        _columns.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
-        _columns.ColumnDefinitions[2].Width = new GridLength(solution.Rightbar, GridUnitType.Pixel);
-
         var rightbarActuallyVisible = solution.Rightbar > 0;
-        _sidebarFrame.IsVisible = !sidebarHidden;
-        _rightbarHost.IsVisible = rightbarActuallyVisible;
+        var shouldAnimate = animate
+            && _hasVisualLayout
+            && (Math.Abs(_visualSidebarWidth - solution.Sidebar) > 0.5
+                || Math.Abs(_visualRightbarWidth - solution.Rightbar) > 0.5);
+
+        if (shouldAnimate)
+        {
+            StartColumnAnimation(solution.Sidebar, solution.Rightbar);
+        }
+        else
+        {
+            StopColumnAnimation();
+            ApplyVisualColumnWidths(solution.Sidebar, solution.Rightbar, animating: false, 0, 0);
+        }
+
+        if (_macTopStripToggleBtn is not null)
+            _macTopStripToggleBtn.IsVisible = !sidebarHidden;
         if (_leadingControls is not null)
             _leadingControls.IsVisible = OperatingSystem.IsMacOS() && sidebarHidden;
 
@@ -360,22 +564,6 @@ public sealed class AppShell : UserControl
                 _rightbarToggleIcon.Foreground = DshTheme.Brush(
                     rightbarActuallyVisible ? DshTheme.LabelPrimary : DshTheme.LabelSecondary);
             }
-        }
-
-        // 侧栏右边界分隔条跟着侧栏走；侧栏隐藏时不显示。
-        if (_sidebarSplitter is not null)
-        {
-            _sidebarSplitter.Margin = new Thickness(solution.Sidebar - 3, 0, 0, 0);
-            _sidebarSplitter.IsVisible = !sidebarHidden;
-        }
-
-        // 分隔条跟着右栏左边界走。右栏收起时不显示（没有可拖的东西）。
-        if (_splitter is not null)
-        {
-            // 位置 = 右栏左边界的 x 坐标；手柄宽 6 居中压在那条线上
-            var x = solution.Sidebar + solution.Center;
-            _splitter.Margin = new Thickness(x - 3, 0, 0, 0);
-            _splitter.IsVisible = rightbarActuallyVisible;
         }
 
         Layout = solution;
@@ -419,7 +607,7 @@ public sealed class AppShell : UserControl
         if (Bounds.Width > 0 && Bounds.Width < Columns.SidebarDrawerBreakpoint)
         {
             _drawerOpen = !_drawerOpen;
-            ApplyColumns();
+            ApplyColumns(animate: true);
             return;
         }
 
@@ -436,7 +624,7 @@ public sealed class AppShell : UserControl
             _sidebarWidth = _sidebarWidth == 0 ? Columns.SidebarDefault : 0;
         }
 
-        ApplyColumns();
+        ApplyColumns(animate: true);
     }
 
     /// <summary>右栏是否显示。</summary>
@@ -465,7 +653,7 @@ public sealed class AppShell : UserControl
             _rightbarMaximized = false;
         }
 
-        ApplyColumns();
+        ApplyColumns(animate: true);
         RightbarMaximizedChanged?.Invoke(_rightbarMaximized);
     }
 
@@ -487,7 +675,7 @@ public sealed class AppShell : UserControl
         if (visible && _rightbarWidth <= 0 && Bounds.Width > 0)
             _rightbarWidth = PreferredRightbarWidth(Bounds.Width);
 
-        ApplyColumns();
+        ApplyColumns(animate: true);
     }
 
     /// <summary>侧边栏是否处于收起态（56px 轨道）。</summary>
@@ -588,6 +776,7 @@ public sealed class AppShell : UserControl
         {
             Child = _sidebarHost,
             BorderThickness = new Thickness(0, 0, 0.5, 0),
+            ClipToBounds = true,
         };
         DshTheme.Bind(sidebarFrame, Border.BackgroundProperty, () => DshTheme.SidebarFill);
         DshTheme.Bind(sidebarFrame, Border.BorderBrushProperty, () => DshTheme.BorderL3);
@@ -791,11 +980,22 @@ public sealed class AppShell : UserControl
         string[]? recentWorkspaces = null,
         bool setRecentWorkspaces = false,
         string? sessionListMode = null,
+        string? sessionOrderBy = null,
+        string? archivedFilter = null,
+        string[]? pinnedSessionIds = null,
+        bool setPinnedSessionIds = false,
+        string[]? archivedSessionIds = null,
+        bool setArchivedSessionIds = false,
+        string[]? manualSessionOrder = null,
+        bool setManualSessionOrder = false,
+        string? preferredOpenInApp = null,
+        bool setPreferredOpenInApp = false,
         string? pluginDirectory = null,
         bool setPluginDirectory = false,
         string? pluginFeedUrl = null,
         bool setPluginFeedUrl = false,
         string? themeAppearance = null,
+        bool? reducedMotion = null,
         double? windowWidth = null,
         double? windowHeight = null,
         int? windowX = null,
@@ -803,6 +1003,9 @@ public sealed class AppShell : UserControl
         bool? windowMaximized = null,
         bool? notificationsEnabled = null,
         bool? agentTeamEnabled = null,
+        string? reasoningEffort = null,
+        bool setReasoningEffort = false,
+        Dictionary<string, bool>? experimentalPlugins = null,
         AppSettings? source = null)
     {
         var s = source ?? _settings;
@@ -817,9 +1020,16 @@ public sealed class AppShell : UserControl
             ActiveWorkspace = setActiveWorkspace ? activeWorkspace : s.ActiveWorkspace,
             RecentWorkspaces = setRecentWorkspaces ? recentWorkspaces : s.RecentWorkspaces,
             SessionListMode = sessionListMode ?? s.SessionListMode,
+            SessionOrderBy = sessionOrderBy ?? s.SessionOrderBy,
+            ArchivedFilter = archivedFilter ?? s.ArchivedFilter,
+            PinnedSessionIds = setPinnedSessionIds ? pinnedSessionIds : s.PinnedSessionIds,
+            ArchivedSessionIds = setArchivedSessionIds ? archivedSessionIds : s.ArchivedSessionIds,
+            ManualSessionOrder = setManualSessionOrder ? manualSessionOrder : s.ManualSessionOrder,
+            PreferredOpenInApp = setPreferredOpenInApp ? preferredOpenInApp : s.PreferredOpenInApp,
             PluginDirectory = setPluginDirectory ? pluginDirectory : s.PluginDirectory,
             PluginFeedUrl = setPluginFeedUrl ? pluginFeedUrl : s.PluginFeedUrl,
             ThemeAppearance = themeAppearance ?? s.ThemeAppearance,
+            ReducedMotion = reducedMotion ?? s.ReducedMotion,
             WindowWidth = windowWidth ?? s.WindowWidth,
             WindowHeight = windowHeight ?? s.WindowHeight,
             WindowX = windowX ?? s.WindowX,
@@ -827,6 +1037,8 @@ public sealed class AppShell : UserControl
             WindowMaximized = windowMaximized ?? s.WindowMaximized,
             NotificationsEnabled = notificationsEnabled ?? s.NotificationsEnabled,
             AgentTeamEnabled = agentTeamEnabled ?? s.AgentTeamEnabled,
+            ReasoningEffort = setReasoningEffort ? reasoningEffort : s.ReasoningEffort,
+            ExperimentalPlugins = experimentalPlugins ?? s.ExperimentalPlugins,
         };
     }
 
@@ -863,6 +1075,20 @@ public sealed class AppShell : UserControl
         }
     }
 
+    /// <summary>保存减弱动效偏好。</summary>
+    public void SaveReducedMotion(bool enabled)
+    {
+        try
+        {
+            _settings = CloneWith(reducedMotion: enabled);
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存减弱动效偏好失败：{ex.Message}");
+        }
+    }
+
     /// <summary>保存系统桌面通知开关。</summary>
     public void SaveNotificationsEnabled(bool enabled)
     {
@@ -877,6 +1103,25 @@ public sealed class AppShell : UserControl
         }
     }
 
+    /// <summary>保存插件页「实验性插件」单个开关状态。</summary>
+    public void SaveExperimentalPlugin(string id, bool enabled)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+        try
+        {
+            var next = _settings.ExperimentalPlugins is { } existing
+                ? new Dictionary<string, bool>(existing, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            next[id.Trim()] = enabled;
+            _settings = CloneWith(experimentalPlugins: next);
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存实验性插件偏好失败：{ex.Message}");
+        }
+    }
+
     /// <summary>保存「启用智能体团队协作」开关。</summary>
     public void SaveAgentTeamEnabled(bool enabled)
     {
@@ -888,6 +1133,21 @@ public sealed class AppShell : UserControl
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[shell] 保存智能体团队协作偏好失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>保存模型推理等级偏好（low / medium / high / xhigh / max）。</summary>
+    public void SaveReasoningEffort(string? effort)
+    {
+        try
+        {
+            var normalized = string.IsNullOrWhiteSpace(effort) ? null : effort.Trim().ToLowerInvariant();
+            _settings = CloneWith(reasoningEffort: normalized, setReasoningEffort: true);
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存推理等级偏好失败：{ex.Message}");
         }
     }
 
@@ -912,11 +1172,16 @@ public sealed class AppShell : UserControl
         }
     }
 
-    /// <summary>保存工作区偏好（活动工作区、最近列表与侧栏分组/扁平模式，P8d D1）。</summary>
+    /// <summary>保存工作区偏好（活动工作区、最近列表与侧栏分组/排序/筛选/置顶/归档状态）。</summary>
     public void SaveWorkspacePreferences(
         string? activeWorkspace,
         IReadOnlyList<string> recentWorkspaces,
-        SessionListMode listMode)
+        SessionListMode listMode,
+        SessionOrderBy? orderBy = null,
+        ArchivedFilter? archivedFilter = null,
+        IReadOnlyList<string>? pinnedSessionIds = null,
+        IReadOnlyList<string>? archivedSessionIds = null,
+        IReadOnlyList<string>? manualSessionOrder = null)
     {
         try
         {
@@ -925,12 +1190,35 @@ public sealed class AppShell : UserControl
                 setActiveWorkspace: true,
                 recentWorkspaces: recentWorkspaces.Count > 0 ? [.. recentWorkspaces] : null,
                 setRecentWorkspaces: true,
-                sessionListMode: WorkspaceCatalog.FormatMode(listMode));
+                sessionListMode: WorkspaceCatalog.FormatMode(listMode),
+                sessionOrderBy: orderBy is { } ob ? WorkspaceCatalog.FormatOrderBy(ob) : null,
+                archivedFilter: archivedFilter is { } af ? WorkspaceCatalog.FormatArchivedFilter(af) : null,
+                pinnedSessionIds: pinnedSessionIds is not null ? [.. pinnedSessionIds] : null,
+                setPinnedSessionIds: pinnedSessionIds is not null,
+                archivedSessionIds: archivedSessionIds is not null ? [.. archivedSessionIds] : null,
+                setArchivedSessionIds: archivedSessionIds is not null,
+                manualSessionOrder: manualSessionOrder is not null ? [.. manualSessionOrder] : null,
+                setManualSessionOrder: manualSessionOrder is not null);
             _settings.Save(_store);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[shell] 保存工作区偏好失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>保存「在应用中打开」上次选中的应用 ID。</summary>
+    public void SavePreferredOpenInApp(string? appId)
+    {
+        try
+        {
+            var normalized = string.IsNullOrWhiteSpace(appId) ? null : appId.Trim();
+            _settings = CloneWith(preferredOpenInApp: normalized, setPreferredOpenInApp: true);
+            _settings.Save(_store);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[shell] 保存默认打开应用失败：{ex.Message}");
         }
     }
 
@@ -978,6 +1266,21 @@ public sealed class AppShell : UserControl
         {
             Width = 1,
             HorizontalAlignment = HorizontalAlignment.Center,
+            Transitions =
+            [
+                new Avalonia.Animation.DoubleTransition
+                {
+                    Property = Avalonia.Layout.Layoutable.WidthProperty,
+                    Duration = DshMotion.Effective(DshMotion.Fast),
+                    Easing = DshMotion.EaseOut(),
+                },
+                new Avalonia.Animation.BrushTransition
+                {
+                    Property = Border.BackgroundProperty,
+                    Duration = DshMotion.Effective(DshMotion.Fast),
+                    Easing = DshMotion.EaseOut(),
+                },
+            ],
         };
         var hovered = false;
         var dragging = false;
@@ -1090,6 +1393,21 @@ public sealed class AppShell : UserControl
         {
             Width = 1,
             HorizontalAlignment = HorizontalAlignment.Center,
+            Transitions =
+            [
+                new Avalonia.Animation.DoubleTransition
+                {
+                    Property = Avalonia.Layout.Layoutable.WidthProperty,
+                    Duration = DshMotion.Effective(DshMotion.Fast),
+                    Easing = DshMotion.EaseOut(),
+                },
+                new Avalonia.Animation.BrushTransition
+                {
+                    Property = Border.BackgroundProperty,
+                    Duration = DshMotion.Effective(DshMotion.Fast),
+                    Easing = DshMotion.EaseOut(),
+                },
+            ],
         };
         var hovered = false;
         var dragging = false;
@@ -1289,6 +1607,7 @@ public sealed class AppShell : UserControl
         var toggle = TitleBarIconButton(
             TKCode.Arc.Icons.Lucide.LucideIconKind.PanelLeft, "收起侧边栏（⌘B）");
         toggle.Margin = default;
+        _macTopStripToggleBtn = toggle;
 
         toggle.Click += (_, e) =>
         {
@@ -1378,27 +1697,25 @@ public sealed class AppShell : UserControl
     }
 
     /// <summary>
-    /// 标题栏的菜单按钮（Windows 专属：应用 / 编辑，附带真实 MenuFlyout）。
+    /// 标题栏的菜单按钮（Windows 专属：应用 / 编辑，统一走 DSH 不透明左对齐弹出菜单）。
     /// </summary>
     private Control BuildMenuButton(string label)
     {
-        var flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
-
-        void AddMenuItem(string header, string actionKey)
-        {
-            var item = new MenuItem { Header = header };
-            item.Click += (_, _) => TitlebarActionRequested?.Invoke(actionKey);
-            flyout.Items.Add(item);
-        }
+        var entries = new List<DshPopupSurface.ActionMenuEntry>();
+        void AddMenuItem(string text, string actionKey, string? shortcut = null) =>
+            entries.Add(new DshPopupSurface.ActionMenuEntry(
+                text,
+                () => TitlebarActionRequested?.Invoke(actionKey),
+                SecondaryText: shortcut));
 
         if (label == "应用")
         {
-            AddMenuItem("新会话（Ctrl+N）", "new-session");
-            AddMenuItem("选择工作区…（Ctrl+O）", "open-workspace");
-            flyout.Items.Add(new Separator());
-            AddMenuItem("命令面板（Ctrl+K）", "command-palette");
-            AddMenuItem("设置（Ctrl+,）", "settings");
-            flyout.Items.Add(new Separator());
+            AddMenuItem("新会话", "new-session", "Ctrl+N");
+            AddMenuItem("选择工作区…", "open-workspace", "Ctrl+O");
+            entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
+            AddMenuItem("命令面板", "command-palette", "Ctrl+K");
+            AddMenuItem("设置", "settings", "Ctrl+,");
+            entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
             AddMenuItem("切换右栏", "toggle-rightbar");
             AddMenuItem("退出", "quit");
         }
@@ -1406,9 +1723,11 @@ public sealed class AppShell : UserControl
         {
             AddMenuItem("清空当前消息流", "clear-conversation");
             AddMenuItem("设置会话目标…", "edit-goal");
-            flyout.Items.Add(new Separator());
+            entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
             AddMenuItem("聚焦输入框", "focus-input");
         }
+
+        var flyout = DshPopupSurface.CreateActionMenuFlyout(entries, PlacementMode.BottomEdgeAlignedLeft, minWidth: 204);
 
         var button = new ArcButton
         {

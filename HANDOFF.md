@@ -439,3 +439,74 @@ f96dab2 feat(p8b): 附件栏——Arc 自带完整链路，删掉多余的抽象
 
 **当前状态**：166 条检查全绿，构建 0 警告 0 错误，
 Arc `1.3.2-preview.6`，Avalonia `12.2.0`，SDK `0.2.0-alpha.1`。
+
+## 2026-12-03 PowerContext 首版接入
+
+插件的连接器页新增项目绑定表单与连接测试。Framework 使用 Dougong.Mcp 0.2.0-alpha.2 装配 Streamable HTTP 工具，仅导出带 scope_id 的项目记忆和交接操作。工作区、Scope 和令牌环境变量名随既有 MCP 配置持久化。新会话加载对应项目的连接快照，远端调用保留审批与工作区独占语义。
+
+新增 tests/DougongDesktop.PowerContext.Checks，15 项检查覆盖真实本机 MCP 协议交互、Scope 隔离、拒绝写审批和表单交互。使用与联调步骤见 docs/powercontext.md。真实服务尚待用户提供地址与 Scope ID。
+
+构建时修正了原工作区中的 SDK API 不匹配，包括会话搜索字段、聊天导入的 CommitAsync 格式和自动审查的未知权限判定，并补齐原 UI 代码的编译项。架构预算从 8 增到 9，以容纳 Framework 的 PowerContext 适配文件；反馈栏检查适配原有朗读按钮容器。
+
+## 2026-12-03 项目决策记忆
+
+设置的通用分区新增项目决策管理，支持来源引用、原文摘录、修订历史、筛选、审核候选与停用。新会话注册 project_memory_search/read/propose，模型提议保持 Candidate，人工审核后生效。
+
+用户明确批准 SDK 与桌面端依赖统一到 0.2.0-alpha.3。`.3` 已发布，桌面端已从 nuget.org 恢复验证；当前任务交接工作版本为 `.4`，通过本地 NuGet 包验证，尚待发布。Framework 的 SDK 引用文件预算为 10，新增 ProjectDecisionService 负责存储生命周期和 IPC 数据投影。
+
+本轮完整 scripts/all-checks.sh 通过，包括 93 项架构检查、84 项 UI 检查、15 项 PowerContext 检查、13 项项目记忆检查及脚本的全部反例。新增项目记忆检查覆盖真实 UI → IPC → Framework → SDK 的保存、修订、来源查看、停用、候选审核与重启流程。已有工作区改动与本轮新增内容均保留待审。
+
+## 2026-12-04 结构化任务交接
+
+用户已批准 SDK 源码及桌面端四项依赖统一到 `0.2.0-alpha.4`；API 基线保持原值。本轮未发布 NuGet、未提交工作区中的既有或新增改动。SDK 正式版本本地包在同组 dougong/artifacts/task-handoff；发布前恢复命令见 docs/task-handoff.md。
+
+设置 → 通用设置新增任务交接入口。Framework 的 TaskHandoffService 从真实会话日志生成草稿，核验历史通过/失败证据，绑定精确决策修订并保存确认版本。接续前核对 Git、文件摘要、决策及历史检查来源；复核凭据变化时拒绝旧确认，差异与待核实事项必须明确确认。新会话使用独立 ID、仅以交接作为首条输入，继续正常工具/审批流程。请求重放使用稳定会话 ID，首条输入写入会话元数据以便中断恢复。
+
+IPC 增加 handoff/command 和 handoff/result，SessionOpenedEvent 可携带新会话的交接输入。App 不直接依赖 SDK。SDK 文件预算为 11，新增 Framework 适配文件；SessionComposer 补齐文件工具派发所需 WorkspacePathGuard。界面沿用 Arc Textarea/Button/Switch 和间距令牌。
+
+`.4` 完整 scripts/all-checks.sh 通过：93 项架构检查、84 项无头 UI 检查、15 项 PowerContext、13 项项目记忆、21 项任务交接，以及脚本全部反例。构建 0 警告、0 错误。任务交接检查覆盖 UI/真实 IPC 序列化/Framework/SDK、伪造历史成功拒绝、草稿限制、跨项目隔离、文件变化令旧确认失效、决策停用、来源丢失、重放 ID、首条输入持久化、连接失败重试及重启后精确读取。界面已渲染并检查，预览在 /tmp/dougong-task-handoff-preview.png。SDK 另有真实 LoopAgentRuntime 新会话读取目标文件的确定性检查。本轮未调用在线模型验证实际任务执行。
+
+### `.4` 发布后核验（2026-12-04）
+
+用户已发布 SDK `0.2.0-alpha.4`。使用全新临时包缓存及 HTTP 缓存、清除其他包源与回退目录后，仅从 nuget.org 恢复完整 solution，SDK 包元数据来源确认是公开源。随后 Release 构建通过（0 警告、0 错误），任务交接 21 项与项目决策记忆 13 项回归均通过。无需再添加本地 SDK 包源；Directory.Packages.props、docs/task-handoff.md 和项目记忆文档已更新发布状态。未修改版本号、API 基线或提交工作区改动。
+
+## 2026-12-04 按任务自动上下文（本地集成）
+
+实现及用法见 `docs/task-context.md`。每轮在 SDK Loop 临时 user 钩子真实注入自动有效决策和显式确认的交接，保留原输入与正常工具/审批；正文/复核不进入日志或摘要，元数据仅保存关联/排除/预算。Context Tab 增量显示精确来源/修订/预算/省略，可预览、排除和从交接列表显式关联。切换会话/项目立即清除旧显示，晚到旧事件不能覆盖；取消/失败不回退复用旧资料。
+
+正式 `.4` pin 未改；新 API 需本地预览，运行 `bash scripts/check-task-context-local.sh`。该脚本打包 `.5-local.1` 到独立feed，排除所有旧Dougong缓存包，只复用第三方包归档，使用全新NuGet缓存恢复和构建整个solution，并执行上下文36项、交接21项、记忆13项；全部退出0，构建0警告0错误。新检查还验证真实Loop/日志/工具审批/压缩与IPC，浅深主题两种accent已渲染检查。SDK pack包含ApiCompat，正式版本/基线选择仍由用户授权。
+
+云端因模型配置503及会话停止未完成独立验收，不得宣称云端通过；本机日志 `/tmp/dougong-task-context-final-check.log`，原生UI截图 `/tmp/dougong-task-context-preview.png`，SDK源码转运包 `/tmp/dougong-task-context-sdk-transfer.json`。尚未提交、push或发布。
+
+### 上下文审查修复：请求/回合关联与配置原子性
+
+`TaskContextPanel` 现在只接受当前 pending request ID 的预览，以及当前运行 turn ID/递增序号的资料事件。BeginTurn 清除预览关联，同会话 SetSession 也建立新视图生命周期；迟到预览在准备窗口、assembling、used 后均被拒绝。transport 失败也按 request ID 关联。MainWindow 从运行会话快照恢复当前 turn 关联。
+
+`TaskContextSession.ConfigureAsync` 用拟议策略组装预览，成功且未取消/未被新回合或后续配置取代后才原子提交。`ConfigurationApplied` 明确预览是否应用；失败/取消不改策略。运行资料失败/取消保留有效策略元数据并标记本轮无上下文；失效回合不会覆盖新回合 Latest 或返回旧 bundle。
+
+完整 solution Release 构建退出0，新增上下文检查现为46/46（包含真实SessionRuntime+Loop→UI的扣住预览响应/新回合used/迟到响应时序）；日志 `/tmp/dougong-task-context-review-fix.log`。SDK组装器未改，云端验收SHA继续为 `198f499426b747317f238a486982ce9acbadfdfb7f7a577452fe31e007263fd6`，无需重传SDK源码或重启云端。
+
+
+## 2026-12-07 继续验收收尾
+
+旧Cloud设备映射失效后，协调者通过新workspace入口恢复同源独立验收（task_148_0924 / session074fdb5…）。Assembler锁定SHA198f4994…263fd6，公开Agent`.4`依赖编译，21/21通过；破坏优先级与原子省略的两个mutation编译成功后分别检出5、2项失败，恢复原源又21/21通过。此前“Cloud未通过”的记录已被取代；详见同组SDK docs/task-context-cloud-verification.json。
+
+接续预算边界已修复：BuildResumePlan在创建前预检完整必需资料，Host创建/空会话重放安装RequireHandoffs策略，真实Loop每次重查；超预算/不可用时拒绝启动，不把泛化短请求单独交给模型。失败创建释放runtime，稳定ID重放仍先验证，已执行首轮的重放不自动提交。只保存关联/排除/预算/必需标志，不缓存正文。SessionComposer增加独立日志路径构造重载供独立宿主/检查使用，不碰默认用户数据。
+
+全新`.5-local.2`缓存/包源，solution Release构建0警告/0错误；上下文49/49、交接27/27、记忆13/13通过。新增Host处理函数/实际IPC序列化/脚本模型验证预算拒绝、空会话修复、模型实际收到交接及首轮不重复提交。测试与实际feed的Agent DLL SHA一致7c1f120e4e17855e86d4c379f6c84da14c5f88a9260d5b8c18a7a29c3a13ed00。日志/tmp/dg-context-resume-final-{build,context,handoff,memory}.log。为避免Avalonia共享编译产物锁，预览脚本串行构建并禁用build servers，显式固定RestorePackagesPath；默认预览身份更新为local.2，防止global旧local.1假命中。
+
+TaskContext检查已加入全量脚本。正式版本号/公开依赖/API基线未擅自改，已按SDK HANDOFF规则询问是否升`.5`。未提交、push或发布。
+
+补充检查：当前工作区架构94项、无头UI85项正向通过；TaskContextSession集中承接SDK组装，Framework SDK文件预算经复审从11到12，预算反证正确变红。原工作区实验性插件新增两条检查的反证也已补入脚本并验证变红，避免全量脚本漏项。交接review-token反证命中唯一预期失败。全量脚本已纳入上下文49项；本轮未重复跑旧版本所有反例。
+
+
+## 2026-12-07 移除外接项目记忆后升级 `.5`
+
+用户明确要求先移除外接 PowerContext，再升级。已移除专用面板/Workspace与Scope配置、连接测试IPC、HTTP Scope校验、远端工具接线/释放、专用测试工程及说明文档；Framework不再直接引用Dougong.Mcp。通用MCP配置CRUD、本地决策记忆/交接/上下文保留。配置读取只识别旧integration标记做过滤，不改写文件，也不把旧记录转成启用的通用服务；下次保存通用配置清除旧条目。新增5项迁移/通用表单回归，通过后才升级SDK与桌面依赖声明到`.5`，API基线未动。
+
+SDK `.5` 本地完整包在同组 dougong/artifacts/task-context-release，共8包，尚未发布。桌面端直接使用Agent/Ai/Hosting `.5`；原Mcp直接依赖随外接适配器移除，SDK的通用Mcp包仍保留。恢复与开发命令见docs/task-context.md，集成脚本默认读取SDK源码Version，预览覆盖只在显式指定时使用。
+
+正式`.5`从独立task-context-desktop-cache恢复，Release构建0警告/0错误，迁移后上下文54项、交接27项、记忆13项正向通过。Framework SDK引用预算随移除适配器从12收回11。全量反例已全部按预期变红，脚本最终ALL CHECKS PASS；脚本以STOP_RUNNING_APPS=0运行，保留已有AgentHost进程，不因验证升级而中断用户实例。未提交、push或发布。
+
+
+最终验证日志：/tmp/dg-alpha5-desktop-all.log，273项正向（上下文54、交接27、记忆13、架构94、UI85）与148项反例全部通过。产品源码中专用PowerContext类型/连接测试IPC均不存在，仅配置迁移读取器保留旧标记识别；普通MCP表单/配置保存有独立回归。正式恢复依赖图中Agent/Ai/Hosting/Kernel/HostProtocol均`.5`，无Dougong.Mcp/ModelContextProtocol客户端包。实际桌面运行的Agent DLL与正式`.5`本地包逐字节一致。既有运行中的引擎进程未中断，重新启动应用后加载新版本。

@@ -82,6 +82,25 @@ public static class DshTheme
         ? DshTokens.Dark.DswAliasLabelTertiary
         : DshTokens.Light.DswAliasLabelTertiary;
 
+    /// <summary>最弱说明文字与统计分隔点（dsh 的 <c>--dsw-alias-label-caption</c> / <c>separator-primary</c>）。</summary>
+    public static Color LabelCaption => IsDark
+        ? DshTokens.Dark.DswAliasLabelCaption
+        : DshTokens.Light.DswAliasLabelCaption;
+
+    /// <summary>二级描边（统计弹层标题分隔线等）。</summary>
+    public static Color BorderL2 => IsDark
+        ? DshTokens.Dark.DswAliasBorderL2
+        : DshTokens.Light.DswAliasBorderL2;
+
+    /// <summary>上下文构成图：系统提示词色（dsh <c>--dsw-alias-chart-system</c>）。</summary>
+    public static Color ChartSystem => Color.Parse("#ADB2B8");
+
+    /// <summary>上下文构成图：工具定义色（dsh <c>--dsw-alias-chart-tools</c>）。</summary>
+    public static Color ChartTools => Color.Parse("#A78BFA");
+
+    /// <summary>上下文构成图：对话消息色（dsh <c>--dsw-alias-chart-messages</c>）。</summary>
+    public static Color ChartMessages => Color.Parse("#4D93F8");
+
     /// <summary>第三级描边（侧栏与主区的分隔线用它）。</summary>
     public static Color BorderL3 => IsDark
         ? DshTokens.Dark.DswAliasBorderL3
@@ -146,6 +165,58 @@ public static class DshTheme
     public static Color InteractiveActive => IsDark
         ? DshTokens.Dark.DswAliasInteractiveBgActive
         : DshTokens.Light.DswAliasInteractiveBgActive;
+
+    /// <summary>统一模态弹窗半透明遮罩色（深浅模式自适应，取代各处手写 Color.FromArgb）。</summary>
+    public static Color OverlayScrim => IsDark
+        ? Color.FromArgb(148, 0, 0, 0)
+        : Color.FromArgb(84, 15, 23, 42);
+
+    /// <summary>图片灯箱预览遮罩色。</summary>
+    public static Color LightboxScrim => IsDark
+        ? Color.FromArgb(196, 0, 0, 0)
+        : Color.FromArgb(156, 15, 23, 42);
+
+    /// <summary>悬浮控件/气泡标准投影（回到底部钮、Toast、菜单）。</summary>
+    public static BoxShadows FloatingShadow => new(
+        new BoxShadow
+        {
+            OffsetX = 0,
+            OffsetY = 5,
+            Blur = 16,
+            Spread = -2,
+            Color = WithAlpha(Colors.Black, IsDark ? (byte)110 : (byte)32),
+        },
+        [
+            new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = 1,
+                Blur = 3,
+                Spread = 0,
+                Color = WithAlpha(Colors.Black, IsDark ? (byte)64 : (byte)16),
+            },
+        ]);
+
+    /// <summary>居中模态弹窗双层投影。</summary>
+    public static BoxShadows ModalShadow => new(
+        new BoxShadow
+        {
+            OffsetX = 0,
+            OffsetY = 14,
+            Blur = 38,
+            Spread = -4,
+            Color = WithAlpha(Colors.Black, IsDark ? (byte)140 : (byte)52),
+        },
+        [
+            new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = 2,
+                Blur = 8,
+                Spread = 0,
+                Color = WithAlpha(Colors.Black, IsDark ? (byte)70 : (byte)20),
+            },
+        ]);
 
     /// <summary>
     /// 等宽字体（代码、路径、工具输出）。

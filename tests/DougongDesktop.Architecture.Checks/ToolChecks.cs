@@ -45,6 +45,16 @@ internal static class ToolChecks
         failures += Case("max-output-never-eats-context", slug => MaxOutputNeverEatsContext(breakMode == slug));
         failures += Case("budget-check-comes-from-sdk", slug => BudgetCheckFromSdk(breakMode == slug));
         failures += Case("caps-no-pathological-out-ge-ctx", slug => NoPathologicalData(breakMode == slug));
+        failures += Case("experimental-plugins-runtime-capabilities", slug =>
+            ExperimentalPluginsRuntimeCapabilitiesAsync(breakMode == slug).GetAwaiter().GetResult());
+        failures += Case("dsh-market-index-validation-search-and-ipc", slug =>
+            DshMarketIndexValidationSearchAndIpcAsync(breakMode == slug).GetAwaiter().GetResult());
+        failures += Case("dsh-plugin-manager-transactions-and-rollback", slug =>
+            DshPluginManagerTransactionsAndRollbackAsync(breakMode == slug).GetAwaiter().GetResult());
+        failures += Case("dsh-sidecar-real-node-bridge-and-crash-recovery", slug =>
+            DshSidecarRealNodeBridgeAndCrashRecoveryAsync(breakMode == slug).GetAwaiter().GetResult());
+        failures += Case("dsh-builtin-plugins-real-execution", slug =>
+            DshBuiltInPluginsRealExecutionAsync(breakMode == slug).GetAwaiter().GetResult());
 
         return failures;
     }
@@ -52,13 +62,27 @@ internal static class ToolChecks
     private sealed class RecordingRuntime : IAgentRuntime
     {
         public List<string> Inputs { get; } = [];
+        public List<IReadOnlyList<AgentMessage>> SeenHistories { get; } = [];
+        public bool EmitAssistantEcho { get; init; }
 
         public async IAsyncEnumerable<AgentEvent> RunAsync(AgentRunRequest request,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             Inputs.Add(request.UserInput);
+            SeenHistories.Add([.. (request.History ?? [])]);
             await Task.CompletedTask;
-            yield break;
+            if (EmitAssistantEcho)
+                yield return new AgentEvent.TextDelta($"助手回复：{request.UserInput} " + new string('Z', 240));
+        }
+    }
+
+    private sealed class ScriptedRalphChildRuntime(Func<AgentRunRequest, string> reply) : IAgentRuntime
+    {
+        public async IAsyncEnumerable<AgentEvent> RunAsync(AgentRunRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask;
+            yield return new AgentEvent.TextDelta(reply(request));
         }
     }
 
@@ -547,6 +571,1854 @@ internal static class ToolChecks
 
         return $"能力表有 {checkedCount} 个模型，其中 {broken.Count} 个会让 Validate() 抛异常：" +
                string.Join("；", broken.Take(3));
+    }
+
+    /// <summary>
+    /// 实验性插件真实运行时能力闭环验证：
+    /// 1) BuiltInPluginsConfigStore.ApplyUpdate 正确合并/覆盖 ExperimentalFlags；
+    /// 2) AutoReviewToolApprover 仅放行低风险安全操作，对高风险/不可逆调用 fail-closed 转人工；
+    /// 3) OfficeDocumentExtractor 真实解析 .docx OpenXML 正文；
+    /// 4) ChatZipImporter 真实导入 ZIP 会话并可通过 JsonlAgentStore + SessionRecovery 恢复。
+    /// </summary>
+    private static async Task<string?> ExperimentalPluginsRuntimeCapabilitiesAsync(bool injectViolation)
+    {
+        if (injectViolation) return "（反证注入）模拟实验性插件运行时校验失败";
+
+        // 1. 实验性开关合并与快照投影
+        var baseCfg = new BuiltInPluginsConfigStore.PersistedBuiltInPluginsConfig();
+        var (updatedCfg, err) = BuiltInPluginsConfigStore.ApplyUpdate(baseCfg, new UpdateBuiltInPluginsConfigCommand
+        {
+            RequestId = "exp-test-1",
+            ExperimentalFlags = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["auto-review"] = true,
+                ["office-preview"] = true,
+                ["chat-import"] = true,
+            },
+        });
+        if (err is not null || updatedCfg is null)
+            return $"ApplyUpdate 失败：{err}";
+        var snap = BuiltInPluginsConfigStore.ToSnapshot(updatedCfg);
+        if (snap.ExperimentalFlags is null
+            || !snap.ExperimentalFlags.TryGetValue("auto-review", out var ar) || !ar
+            || !snap.ExperimentalFlags.TryGetValue("office-preview", out var op) || !op)
+            return "ExperimentalFlags 未正确合并到快照";
+
+        // 2. AutoReviewToolApprover fail-closed 安全边界
+        var innerCalled = 0;
+        var inner = new DelegateApprover((_, _) =>
+        {
+            innerCalled++;
+            return ValueTask.FromResult(ToolApprovalDecision.Deny("需人工确认"));
+        });
+        var enabled = true;
+        var autoApprover = new AutoReviewToolApprover(inner, () => enabled);
+
+        static ToolApprovalRequest MakeReq(string toolId, ToolAccess access, string argsJson, bool irreversible = false)
+        {
+            using var argsDoc = System.Text.Json.JsonDocument.Parse(argsJson);
+            using var schemaDoc = System.Text.Json.JsonDocument.Parse("{\"type\":\"object\"}");
+            return new ToolApprovalRequest(
+                SessionId: "sess-exp",
+                TurnId: "turn-exp",
+                InvocationId: Guid.NewGuid().ToString("N"),
+                Tool: new ToolDescriptor(toolId, toolId, "1.0", toolId, schemaDoc.RootElement.Clone())
+                {
+                    MayHaveIrreversibleEffects = irreversible,
+                },
+                NormalizedArguments: argsDoc.RootElement.Clone(),
+                Permission: new ToolPermission(access, IsKnown: true, [], [], []),
+                Execution: ToolExecutionPlan.Serial,
+                Workspace: "/workspace",
+                Binding: new ApprovalBinding(
+                    "sess-exp", "turn-exp", "inv-1", toolId, "1.0", argsJson, "/workspace",
+                    access.ToString(), DateTimeOffset.Now.AddMinutes(5), ""));
+        }
+
+        // 低风险只读调用：自动放行，不打扰内层审批
+        var readDecision = await autoApprover.RequestApprovalAsync(MakeReq("read_file", ToolAccess.Read, "{\"path\":\"README.md\"}"));
+        if (!readDecision.Approved || innerCalled != 0)
+            return "AutoReviewToolApprover 未放行低风险只读调用";
+
+        // 高风险命令（rm -rf）：必须 fail-closed 交给内层人工审批
+        var dangerDecision = await autoApprover.RequestApprovalAsync(
+            MakeReq("run_command", ToolAccess.Execute, "{\"command\":\"rm -rf /\"}", irreversible: true));
+        if (dangerDecision.Approved || innerCalled != 1)
+            return "AutoReviewToolApprover 未对高风险 rm -rf 调用 fail-closed 转人工";
+
+        // 开关关闭后：连只读调用也走内层审批
+        enabled = false;
+        var offDecision = await autoApprover.RequestApprovalAsync(MakeReq("read_file", ToolAccess.Read, "{\"path\":\"README.md\"}"));
+        if (offDecision.Approved || innerCalled != 2)
+            return "AutoReviewToolApprover 关闭后未退回内层审批";
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dougong-exp-check-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // 3. OfficeDocumentExtractor 真实解析 .docx
+            var docxPath = Path.Combine(tempDir, "sample.docx");
+            using (var zip = System.IO.Compression.ZipFile.Open(docxPath, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("word/document.xml");
+                using var sw = new StreamWriter(entry.Open(), System.Text.Encoding.UTF8);
+                sw.Write("""<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Dougong Office 预览测试正文</w:t></w:r></w:p></w:body></w:document>""");
+            }
+            var extracted = OfficeDocumentExtractor.TryExtractText(docxPath);
+            if (extracted is null || !extracted.Contains("Dougong Office 预览测试正文", StringComparison.Ordinal))
+                return $"OfficeDocumentExtractor 未提取到预期正文：{extracted ?? "(null)"}";
+
+            // 4. ChatZipImporter 真实导入 ZIP 会话并经 SessionRecovery 恢复
+            var zipPath = Path.Combine(tempDir, "export.zip");
+            var sessDir = Path.Combine(tempDir, "sessions");
+            using (var zip = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("conversations.json");
+                using var sw = new StreamWriter(entry.Open(), System.Text.Encoding.UTF8);
+                sw.Write("""[{"title":"迁移对话测试","messages":[{"role":"user","content":"你好 Dougong"},{"role":"assistant","content":"已成功导入历史消息"}]}]""");
+            }
+
+            var (importedIds, importErr) = await ChatZipImporter.ImportFromZipAsync(zipPath, sessDir, tempDir);
+            if (importErr is not null || importedIds.Count != 1)
+                return $"ChatZipImporter 导入失败：count={importedIds.Count}, err={importErr}";
+
+            var meta = SessionIndexStore.ReadMetadata(sessDir, importedIds[0]);
+            if (meta is null || meta.Title != "迁移对话测试")
+                return $"导入会话元数据不匹配：{meta?.Title ?? "(null)"}";
+
+            await using (var store = await JsonlAgentStore.OpenAsync(
+                SessionIndexStore.JsonlPath(sessDir, importedIds[0]), importedIds[0]))
+            {
+                var recovered = await SessionRecovery.ReplayAsync(store);
+                if (recovered.History.Count != 2
+                    || !recovered.History[0].Content.Contains("你好 Dougong", StringComparison.Ordinal)
+                    || !recovered.History[1].Content.Contains("已成功导入历史消息", StringComparison.Ordinal))
+                    return $"导入的 JSONL 未能经 SessionRecovery 完整恢复（count={recovered.History.Count}）";
+            }
+
+            // 5. SessionIndexStore.SearchContentAsync 全文检索 JSONL 片段（对齐 DSH session.search）
+            var (searchHits, searchMore) = await SessionIndexStore.SearchContentAsync(sessDir, "成功导入历史", limit: 10);
+            if (searchHits.Count != 1
+                || searchHits[0].SessionId != importedIds[0]
+                || !searchHits[0].Snippet.Contains("已成功导入历史消息", StringComparison.Ordinal)
+                || searchMore)
+                return $"SessionIndexStore.SearchContentAsync 未命中预期内容片段：count={searchHits.Count}";
+
+            // 6. SessionIndexStore.ExportSessionZipAsync 导出含 session.jsonl、session.meta.json 与子智能体日志的真实 ZIP
+            var subDir = Path.Combine(sessDir, "subagents", importedIds[0]);
+            Directory.CreateDirectory(subDir);
+            await File.WriteAllTextAsync(Path.Combine(subDir, "sub-1.jsonl"), "{\"type\":\"subagent\"}\n");
+            var (zipBytes, entryCount, mainJsonl) = await SessionIndexStore.ExportSessionZipAsync(sessDir, importedIds[0]);
+            if (zipBytes.Length < 64 || entryCount != 3 || string.IsNullOrWhiteSpace(mainJsonl))
+                return $"SessionIndexStore.ExportSessionZipAsync 输出异常：bytes={zipBytes.Length}, entries={entryCount}";
+            using (var verifyMs = new MemoryStream(zipBytes))
+            using (var verifyZip = new System.IO.Compression.ZipArchive(verifyMs, System.IO.Compression.ZipArchiveMode.Read))
+            {
+                var names = verifyZip.Entries.Select(e => e.FullName).ToHashSet(StringComparer.Ordinal);
+                if (!names.Contains("session.jsonl")
+                    || !names.Contains("session.meta.json")
+                    || !names.Contains("subagents/sub-1/session.jsonl"))
+                    return $"导出 ZIP 缺少预期条目：{string.Join(", ", names)}";
+            }
+
+            return null;
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class DelegateApprover(
+        Func<ToolApprovalRequest, CancellationToken, ValueTask<ToolApprovalDecision>> handler) : IToolApprover
+    {
+        public ValueTask<ToolApprovalDecision> RequestApprovalAsync(
+            ToolApprovalRequest request, CancellationToken cancellationToken = default) =>
+            handler(request, cancellationToken);
+    }
+
+    /// <summary>
+    /// M1 验收：DSH format:1 索引校验（合法 + 多类违规 JSON 路径拒绝）、SemVer/engines.dsh 兼容判定、
+    /// CJK 二元分词与拼写容错模糊搜索、sortKeys 缺失值置后（0 保留）、详情文档读取及全部 dsh-market/* / dsh-plugin/* IPC 往返。
+    /// </summary>
+    private static async Task<string?> DshMarketIndexValidationSearchAndIpcAsync(bool injectViolation)
+    {
+        if (injectViolation) return "（反证注入）模拟 DSH 插件市场索引校验失败";
+
+        const string indexUrl = "https://market.example.com/dsh/index.json";
+        const string validJson = """
+        {
+          "format": 1,
+          "title": { "en": "Team Plugins", "zh": "团队插件索引" },
+          "description": { "en": "Official team catalog", "zh": "团队精选扩展" },
+          "metadata": {
+            "categories": {
+              "devtools": { "title": { "en": "DevTools", "zh": "开发工具" } },
+              "docs": { "title": { "en": "Docs", "zh": "文档协作" } }
+            },
+            "labels": {
+              "verified": { "title": { "en": "Verified", "zh": "已认证" } },
+              "git": { "title": { "en": "Git", "zh": "Git 工作流" } }
+            },
+            "sortKeys": {
+              "github_stars": { "title": { "en": "Stars", "zh": "星标数" }, "order": "desc" }
+            }
+          },
+          "plugins": [
+            {
+              "name": "dsh-plugin-review",
+              "title": { "en": "Code Review", "zh": "代码审查助手" },
+              "description": { "en": "Automated PR review", "zh": "自动化变更请求审查" },
+              "icon": "icons/review.svg",
+              "author": "Jane",
+              "metadata": {
+                "category": "devtools",
+                "keywords": ["review", "pr", "lint"],
+                "labels": ["verified", "git"],
+                "sortKeys": { "github_stars": 0 }
+              },
+              "versions": [
+                { "version": "2.0.0", "publishTimestamp": 1791000000, "source": { "type": "npm" }, "engines": { "dsh": ">=9.0.0" } },
+                { "version": "1.2.0-beta.1", "publishTimestamp": 1790500000, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.0" } },
+                { "version": "1.1.0", "publishTimestamp": 1790000000, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.0" } }
+              ]
+            },
+            {
+              "name": "@team/dsh-notes",
+              "title": { "en": "Team Notes", "zh": "团队知识笔记" },
+              "icon": "data:image/svg+xml;base64,PHN2Zy8+",
+              "metadata": {
+                "category": "docs",
+                "labels": ["verified"],
+                "sortKeys": { "github_stars": null }
+              },
+              "versions": [
+                {
+                  "version": "0.3.0",
+                  "publishTimestamp": 1789000000,
+                  "source": {
+                    "type": "git",
+                    "url": "https://github.com/team/dsh-plugins",
+                    "commit": "3f9c2e1d8a4b6c0e7f1a2b3c4d5e6f708192a3b4",
+                    "path": "packages/notes"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "dsh-plugin-stars",
+              "title": "Popular Plugin",
+              "metadata": {
+                "category": "devtools",
+                "sortKeys": { "github_stars": 420 }
+              },
+              "versions": [
+                { "version": "1.0.0", "publishTimestamp": 1788000000, "source": { "type": "npm" } }
+              ]
+            }
+          ]
+        }
+        """;
+
+        // 1. 合法索引解析 + 相对图标解析
+        var (parsed, err) = DshMarketIndexValidator.Parse(validJson, indexUrl);
+        if (err is not null || parsed is null)
+            return $"合法 format:1 索引解析失败：{err}";
+        if (parsed.Plugins[0].Icon != "https://market.example.com/dsh/icons/review.svg")
+            return $"相对图标解析错误：{parsed.Plugins[0].Icon}";
+        if (parsed.Plugins[0].Versions[0].SemVer.Raw != "2.0.0" || parsed.Plugins[0].Versions[2].SemVer.Raw != "1.1.0")
+            return "版本未按 SemVer 降序排列";
+
+        // 2. 违规索引必须拒绝并携带 JSON 路径
+        var (_, badFmt) = DshMarketIndexValidator.Parse("""{"format":2,"title":"x","plugins":[]}""", indexUrl);
+        if (badFmt is null || !badFmt.Contains("$.format", StringComparison.Ordinal))
+            return $"format=2 未被拒绝或缺少 JSON 路径：{badFmt}";
+
+        var (_, badSha) = DshMarketIndexValidator.Parse(
+            """{"format":1,"title":"x","plugins":[{"name":"foo","versions":[{"version":"1.0.0","publishTimestamp":1,"source":{"type":"git","url":"https://github.com/a/b","commit":"not-a-sha"}}]}]}""",
+            indexUrl);
+        if (badSha is null || !badSha.Contains("$.plugins[0].versions[0].source.commit", StringComparison.Ordinal))
+            return $"非法 git commit 未被拒绝或缺少路径：{badSha}";
+
+        var (_, badCat) = DshMarketIndexValidator.Parse(
+            """{"format":1,"title":"x","plugins":[{"name":"foo","metadata":{"category":"undeclared"},"versions":[{"version":"1.0.0","publishTimestamp":1,"source":{"type":"npm"}}]}]}""",
+            indexUrl);
+        if (badCat is null || !badCat.Contains("$.plugins[0].metadata.category", StringComparison.Ordinal))
+            return $"未声明的分类未被拒绝：{badCat}";
+
+        // 3. DshMarketService 端到端搜索、CJK 分词、拼写容错、sortKeys 缺失置后（0 保留）、详情读取
+        var tmpProfile = Path.Combine(Path.GetTempPath(), $"dougong-dsh-mkt-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpProfile);
+        try
+        {
+            using var svc = new DshMarketService(
+                profileDirectory: tmpProfile,
+                runtimeCompatibilityVersion: "0.2.3",
+                customFetcher: (url, _) => Task.FromResult(url == indexUrl ? validJson : throw new InvalidOperationException("404")),
+                customTextFetcher: (url, _) => Task.FromResult<string?>(
+                    url.Contains("dsh-plugin-review@1.1.0/README.md", StringComparison.Ordinal)
+                        ? "---\ntitle: Review\n---\n# 代码审查助手\n详情正文"
+                        : null));
+
+            // 拒绝带凭据或片段的 URL
+            var (_, credErr) = svc.SetConfiguredUrls(["https://user:pass@market.example.com/index.json"]);
+            if (credErr is null) return "带凭据的索引 URL 未被拒绝";
+
+            var (indexes, setErr) = svc.SetConfiguredUrls([indexUrl]);
+            if (setErr is not null || indexes.Count != 1)
+                return $"保存索引源失败：{setErr}";
+
+            // CJK 搜索「代码审查」应命中 dsh-plugin-review，且 defaultVersion 选兼容稳定版 1.1.0（跳过不兼容 2.0.0 和预发布 1.2.0-beta.1）
+            var cjkRes = await svc.SearchAsync(new SearchDshMarketCommand
+            {
+                RequestId = "m1-cjk",
+                IndexUrl = indexUrl,
+                Text = "代码审查",
+                Language = "zh",
+            });
+            if (cjkRes.Error is not null || cjkRes.Plugins.Count != 1 || cjkRes.Plugins[0].Name != "dsh-plugin-review")
+                return $"CJK 搜索未命中预期插件：count={cjkRes.Plugins.Count}, err={cjkRes.Error}";
+            if (cjkRes.Plugins[0].DefaultVersion != "1.1.0")
+                return $"推荐版本选择错误（期望兼容稳定版 1.1.0）：{cjkRes.Plugins[0].DefaultVersion}";
+            if (cjkRes.Plugins[0].Versions[0].Compatible)
+                return "不兼容版本 2.0.0 (>=9.0.0) 错误标为兼容";
+
+            // 拼写容错搜索（reivew → review）
+            var typoRes = await svc.SearchAsync(new SearchDshMarketCommand
+            {
+                RequestId = "m1-typo",
+                IndexUrl = indexUrl,
+                Text = "reivew",
+            });
+            if (typoRes.Plugins.Count != 1 || typoRes.Plugins[0].Name != "dsh-plugin-review")
+                return "英文拼写容错模糊搜索未命中 dsh-plugin-review";
+
+            // 按 sortKeys github_stars 升序排序：0 是有效值应排在 420 之前，null 缺失值永远排在最后！
+            var sortRes = await svc.SearchAsync(new SearchDshMarketCommand
+            {
+                RequestId = "m1-sort",
+                IndexUrl = indexUrl,
+                Sort = "github_stars",
+                SortOrder = "asc",
+            });
+            if (sortRes.Plugins.Count != 3
+                || sortRes.Plugins[0].Name != "dsh-plugin-review"
+                || sortRes.Plugins[1].Name != "dsh-plugin-stars"
+                || sortRes.Plugins[2].Name != "@team/dsh-notes")
+            {
+                return $"sortKeys 排序错误（0 应为有效值、null 应置后）：{string.Join(", ", sortRes.Plugins.Select(p => p.Name))}";
+            }
+
+            // Git 安装 spec 格式核对
+            var gitPlugin = sortRes.Plugins[2];
+            var gitSpec = gitPlugin.Versions[0].Install.Spec;
+            if (gitSpec != "git+https://github.com/team/dsh-plugins.git#3f9c2e1d8a4b6c0e7f1a2b3c4d5e6f708192a3b4&path:/packages/notes")
+                return $"Git 安装 spec 格式不符 DSH 规范：{gitSpec}";
+
+            // 详情文档读取与 frontmatter 剥离
+            var detail = await svc.ReadDetailAsync(new ReadDshMarketDetailCommand
+            {
+                RequestId = "m1-detail",
+                IndexUrl = indexUrl,
+                Name = "dsh-plugin-review",
+                Version = "1.1.0",
+            });
+            if (detail.Status != "ok" || detail.Markdown is null
+                || !detail.Markdown.StartsWith("# 代码审查助手", StringComparison.Ordinal))
+                return $"详情读取或 frontmatter 剥离失败：status={detail.Status}, md={detail.Markdown}";
+
+            // 4. 新 IPC 契约往返检查
+            ClientCommand[] cmds =
+            [
+                new ListDshMarketIndexesCommand { RequestId = "c1" },
+                new SetDshMarketIndexesCommand { RequestId = "c2", Urls = [indexUrl] },
+                new SearchDshMarketCommand { RequestId = "c3", IndexUrl = indexUrl, Text = "review" },
+                new ReadDshMarketDetailCommand { RequestId = "c4", IndexUrl = indexUrl, Name = "dsh-plugin-review", Version = "1.1.0" },
+                new ListDshBundlesCommand { RequestId = "c5" },
+                new InspectDshBundleCommand { RequestId = "c6", Spec = "dsh-plugin-review@1.1.0" },
+                new InstallDshBundleCommand { RequestId = "c7", Spec = "dsh-plugin-review@1.1.0" },
+                new CancelDshInstallCommand { RequestId = "c8", TargetRequestId = "c7" },
+                new ToggleDshBundleCommand { RequestId = "c9", Name = "dsh-plugin-review", Enabled = false },
+                new RemoveDshBundleCommand { RequestId = "c10", Name = "dsh-plugin-review" },
+                new SetDshVersionExemptionCommand { RequestId = "c11", PackageName = "dsh-plugin-review", PackageVersion = "2.0.0", Enabled = true, AcceptRisk = true },
+            ];
+            foreach (var c in cmds)
+            {
+                var wire = System.Text.Json.JsonSerializer.Serialize(c, DesktopProtocol.Json);
+                var back = System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(wire, DesktopProtocol.Json);
+                if (back is null || back.GetType() != c.GetType())
+                    return $"命令 {c.GetType().Name} IPC 往返类型不匹配";
+            }
+
+            return null;
+        }
+        finally
+        {
+            try { Directory.Delete(tmpProfile, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// M2 验收：DshPluginManager 事务性安装、启停、卸载、版本豁免，以及非 Bundle / 非预期包 / 版本不兼容时的清单与锁文件自动回滚。
+    /// </summary>
+    private static async Task<string?> DshPluginManagerTransactionsAndRollbackAsync(bool injectViolation)
+    {
+        if (injectViolation) return "（反证注入）模拟 DSH 包管理事务回滚失效";
+
+        var tmpRoot = Path.Combine(Path.GetTempPath(), $"dougong-dsh-mgr-{Guid.NewGuid():N}");
+        var profileDir = Path.Combine(tmpRoot, "profile");
+        Directory.CreateDirectory(profileDir);
+
+        try
+        {
+            long seq = 0;
+            var runner = new FakeDshPackageRunner();
+            var mgr = new DshPluginManager(profileDir, "0.2.3", runner);
+
+            // 预置初始 lockfile 用于验证回滚是否恢复
+            File.WriteAllText(mgr.LockfilePath, "lockfileVersion: '9.0'\n# baseline\n");
+
+            // 1. 非 Bundle 包必须拒绝并回滚 package.json & pnpm-lock.yaml
+            runner.NextHandler = (file, args, dir) =>
+            {
+                if (file == "pnpm" && args.Count > 0 && args[0] == "add")
+                {
+                    WriteFakeInstalledPkg(dir, "plain-lib", "1.0.0", isBundle: false, enginesDsh: null);
+                    File.WriteAllText(Path.Combine(dir, "pnpm-lock.yaml"), "mutated");
+                    return new DshCommandResult(0, "added plain-lib");
+                }
+                return new DshCommandResult(0, "ok");
+            };
+            var notBundleRes = await mgr.InstallAsync(
+                new InstallDshBundleCommand { RequestId = "inst-1", Spec = "plain-lib@1.0.0" },
+                null, () => ++seq);
+            if (notBundleRes.Changed || notBundleRes.ErrorCode != "not-bundle")
+                return $"非 Bundle 包未被拒绝：changed={notBundleRes.Changed}, code={notBundleRes.ErrorCode}";
+            if (!File.ReadAllText(mgr.LockfilePath).Contains("# baseline", StringComparison.Ordinal))
+                return "not-bundle 失败后未回滚 pnpm-lock.yaml";
+
+            // 2. 不兼容版本（>=9.0.0）必须拒绝并回滚
+            runner.NextHandler = (file, args, dir) =>
+            {
+                if (file == "pnpm" && args.Count > 0 && args[0] == "add")
+                {
+                    WriteFakeInstalledPkg(dir, "dsh-future", "2.0.0", isBundle: true, enginesDsh: ">=9.0.0");
+                    return new DshCommandResult(0, "added dsh-future");
+                }
+                return new DshCommandResult(0, "ok");
+            };
+            var incompatRes = await mgr.InstallAsync(
+                new InstallDshBundleCommand { RequestId = "inst-2", Spec = "dsh-future@2.0.0" },
+                null, () => ++seq);
+            if (incompatRes.Changed || incompatRes.ErrorCode != "incompatible-version")
+                return $"不兼容版本未被拒绝：code={incompatRes.ErrorCode}";
+
+            // 3. 授予豁免必须要求 acceptRisk=true
+            var rejectEx = await mgr.SetVersionExemptionAsync(
+                new SetDshVersionExemptionCommand
+                {
+                    RequestId = "ex-1",
+                    PackageName = "dsh-future",
+                    PackageVersion = "2.0.0",
+                    Enabled = true,
+                    AcceptRisk = false,
+                }, () => ++seq);
+            if (rejectEx.Changed) return "acceptRisk=false 时不应允许授予版本豁免";
+
+            // 4. 合法 DSH Bundle 事务性安装 → 列表 → 停用 → 卸载
+            runner.NextHandler = (file, args, dir) =>
+            {
+                if (file == "pnpm" && args.Count > 0 && args[0] == "add")
+                {
+                    WriteFakeInstalledPkg(dir, "@team/dsh-demo", "1.0.0", isBundle: true, enginesDsh: ">=0.2.0");
+                    return new DshCommandResult(0, "added @team/dsh-demo");
+                }
+                if (file == "pnpm" && args.Count > 0 && args[0] == "remove")
+                {
+                    var pkgJson = Path.Combine(dir, "package.json");
+                    var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(pkgJson))!.AsObject();
+                    node["dependencies"]?.AsObject().Remove("@team/dsh-demo");
+                    File.WriteAllText(pkgJson, node.ToJsonString());
+                    return new DshCommandResult(0, "removed");
+                }
+                return new DshCommandResult(0, "v20.0.0");
+            };
+
+            var logs = new List<string>();
+            var okRes = await mgr.InstallAsync(
+                new InstallDshBundleCommand
+                {
+                    RequestId = "inst-3",
+                    Spec = "@team/dsh-demo@1.0.0",
+                    ExpectedName = "@team/dsh-demo",
+                    ExpectedVersion = "1.0.0",
+                },
+                p => { if (p.LogChunk is { Length: > 0 } c) logs.Add(c); },
+                () => ++seq);
+            if (!okRes.Changed || okRes.Application != "applied" || okRes.BundleName != "@team/dsh-demo")
+                return $"合法 DSH Bundle 安装失败：app={okRes.Application}, err={okRes.Error}";
+            if (logs.Count == 0) return "安装过程未派发进度日志";
+
+            var listed = mgr.ListBundles("zh");
+            if (listed.Count != 1 || !listed[0].Enabled || listed[0].Title != "演示插件" || listed[0].Rows.Count != 1)
+                return $"ListBundles 投影不符预期：count={listed.Count}, title={listed.FirstOrDefault()?.Title}, rows={listed.FirstOrDefault()?.Rows.Count}";
+
+            var toggled = await mgr.ToggleBundleAsync(
+                new ToggleDshBundleCommand { RequestId = "tog-1", Name = "@team/dsh-demo", Enabled = false },
+                () => ++seq);
+            if (!toggled.Changed || mgr.ListBundles("zh")[0].Enabled)
+                return "停用 DSH Bundle 未生效";
+
+            var removed = await mgr.RemoveBundleAsync(
+                new RemoveDshBundleCommand { RequestId = "rem-1", Name = "@team/dsh-demo" },
+                () => ++seq);
+            if (!removed.Changed || mgr.ListBundles("zh").Count != 0)
+                return "卸载 DSH Bundle 未清理依赖";
+
+            return null;
+        }
+        finally
+        {
+            try { Directory.Delete(tmpRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static void WriteFakeInstalledPkg(string profileDir, string name, string version, bool isBundle, string? enginesDsh)
+    {
+        var pkgJsonPath = Path.Combine(profileDir, "package.json");
+        var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(pkgJsonPath))!.AsObject();
+        var deps = root["dependencies"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
+        root["dependencies"] = deps;
+        deps[name] = version;
+        File.WriteAllText(pkgJsonPath, root.ToJsonString());
+
+        var pkgDir = Path.Combine(profileDir, "node_modules", name.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.Combine(pkgDir, "locale"));
+        var dshPart = isBundle ? "\"dsh\": { \"bundle\": { \"patch\": \"./cordis.patch.yml\" } }," : "";
+        var engPart = enginesDsh is not null ? $"\"engines\": {{ \"dsh\": \"{enginesDsh}\" }}," : "";
+        File.WriteAllText(Path.Combine(pkgDir, "package.json"), $$"""
+        {
+          "name": "{{name}}",
+          "version": "{{version}}",
+          {{dshPart}}
+          {{engPart}}
+          "description": "Fake DSH test package"
+        }
+        """);
+        File.WriteAllText(Path.Combine(pkgDir, "locale", "zh.json"), """{"meta":{"title":"演示插件","description":"中文描述"}}""");
+        if (isBundle)
+        {
+            File.WriteAllText(Path.Combine(pkgDir, "cordis.patch.yml"), """
+            - insert:
+                - id: tool-demo
+                  name: '@team/dsh-tool-demo'
+            """);
+        }
+    }
+
+    private sealed class FakeDshPackageRunner : IDshPackageRunner
+    {
+        public Func<string, IReadOnlyList<string>, string, DshCommandResult>? NextHandler { get; set; }
+
+        public Task<DshCommandResult> RunAsync(
+            string fileName,
+            IReadOnlyList<string> arguments,
+            string workingDirectory,
+            Action<string>? onOutputLine,
+            TimeSpan timeout,
+            CancellationToken ct)
+        {
+            var res = NextHandler?.Invoke(fileName, arguments, workingDirectory) ?? new DshCommandResult(0, "ok");
+            if (!string.IsNullOrWhiteSpace(res.Output))
+                onOutputLine?.Invoke(res.Output);
+            return Task.FromResult(res);
+        }
+    }
+
+    /// <summary>
+    /// M3/M4 端到端真实集成检查：
+    /// 拉起真实 Node.js Sidecar（dsh-sidecar/index.mjs）加载一个完整 DSH Bundle（含后端工具/Skill/Prompt、
+    /// Web UI 行、缺失服务行），实测：
+    /// 1) DshSidecarTool 经真实工具执行与反向 ctx.fs.readFile 代理返回结果；
+    /// 2) 反向 ctx.fs 工作区逃逸（../secret.txt）被 C# 宿主拒绝；
+    /// 3) Web UI 行诚实标为 client-ui-skipped、缺失服务行标为 missing-service，不拖垮后端工具；
+    /// 4) Skill 发现与读取、SystemPrompt 动态组装生效；
+    /// 5) 杀死 Sidecar 子进程后宿主不崩，下次工具调用自动重启恢复。
+    /// </summary>
+    private static async Task<string?> DshSidecarRealNodeBridgeAndCrashRecoveryAsync(bool injectViolation)
+    {
+        if (injectViolation) return "（反证注入）模拟 DSH Node Sidecar 桥接或崩溃恢复失败";
+
+        var tmpRoot = Path.Combine(Path.GetTempPath(), $"dougong-dsh-sidecar-{Guid.NewGuid():N}");
+        var profileDir = Path.Combine(tmpRoot, "profile");
+        var workspaceDir = Path.Combine(tmpRoot, "workspace");
+        Directory.CreateDirectory(profileDir);
+        Directory.CreateDirectory(workspaceDir);
+        File.WriteAllText(Path.Combine(workspaceDir, "note.txt"), "hello dougong dsh sidecar");
+        File.WriteAllText(Path.Combine(tmpRoot, "secret.txt"), "OUTSIDE-WORKSPACE");
+
+        try
+        {
+            // 构建一个真实的 DSH Bundle（包含后端工具/Skill/Prompt + 前端 Web UI 行 + 缺失内核服务行）
+            var bundleDir = Path.Combine(profileDir, "node_modules", "@demo", "dsh-sample-bundle");
+            Directory.CreateDirectory(bundleDir);
+
+            File.WriteAllText(Path.Combine(profileDir, "package.json"), """
+            {
+              "name": "dougong-dsh-profile",
+              "private": true,
+              "dependencies": { "@demo/dsh-sample-bundle": "1.0.0" },
+              "dsh": { "profile": { "bundles": ["@demo/dsh-sample-bundle"] } }
+            }
+            """);
+
+            File.WriteAllText(Path.Combine(bundleDir, "package.json"), """
+            {
+              "name": "@demo/dsh-sample-bundle",
+              "version": "1.0.0",
+              "type": "module",
+              "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+            }
+            """);
+
+            File.WriteAllText(Path.Combine(bundleDir, "cordis.patch.yml"), """
+            - insert:
+                - id: backend-row
+                  name: './backend.mjs'
+                  config:
+                    tag: 'cordis-ok'
+                - id: web-ui-row
+                  name: './client-ui.mjs'
+                - id: missing-svc-row
+                  name: './missing-svc.mjs'
+            """);
+
+            File.WriteAllText(Path.Combine(bundleDir, "backend.mjs"), """
+            export const name = 'demo-backend'
+            export const inject = ['tools', 'skills', 'systemPrompt', 'fs', 'sessionProjections', 'webServer']
+            export function apply(ctx, config) {
+              if (!ctx.fiber?.name) throw new Error('missing ctx.fiber.name')
+              ctx.logger.info('demo-backend activating')
+              ctx.tools.register({
+                name: 'dsh_count_words',
+                description: 'Read a workspace file via ctx.fs and count words.',
+                parameters: {
+                  path: { type: 'string', required: true },
+                },
+                async execute(args) {
+                  const text = await ctx.fs.readFile(args.path)
+                  return { tag: config.tag, words: text.trim().split(/\s+/).length, preview: text }
+                },
+              })
+              ctx.skills.registerProvider(() => ({
+                name: 'demo-skill-provider',
+                list: async () => [{
+                  name: 'dsh-demo-skill',
+                  description: 'Demo skill from DSH Cordis bundle',
+                  invocation: { userInvocable: true, modelInvocable: true },
+                }],
+                get: async () => ({
+                  name: 'dsh-demo-skill',
+                  description: 'Demo skill',
+                  content: '# DSH Demo Skill Body',
+                }),
+              }))
+              ctx.systemPrompt.register(() => 'DSH-PROMPT-MARKER-ACTIVE')
+              ctx.systemPrompt.section({
+                name: 'demo:prefix',
+                order: ctx.systemPrompt.getSectionOrder('HARNESS_IDENTITY') - 10,
+                text: () => 'DSH-PROMPT-SECTION-OK',
+              })
+              const projHandle = ctx.sessionProjections.register({
+                key: 'demoCounter',
+                stateVersion: 1,
+                init: () => ({ count: 0 }),
+                apply: (st) => ({ count: st.count + 1 }),
+                wire: { view: (st) => st },
+              })
+              Promise.resolve(projHandle).then(h => {
+                if (typeof h?.stateOf !== 'function') throw new Error('invalid projection handle')
+              })
+              ctx.inject(['connection', 'sessionQuery', 'sessions', 'sessionProjectionCache', 'sessionProjections'], c => {
+                const conn = c.get('connection')
+                const cache = c.get('sessionProjectionCache')
+                if (typeof cache?.cachedSnapshot !== 'function') throw new Error('missing cachedSnapshot')
+                return conn.fetch.register({
+                  path: '/api/demo/ping',
+                  methods: ['POST'],
+                  requestBody: 'buffered',
+                  fetch: async () => Response.json({ ok: true, pong: config.tag }),
+                })
+              })
+              ctx.webServer.register({
+                kind: 'prefix',
+                path: '/demo-web',
+                handler: (_req, res) => {
+                  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+                  res.end(JSON.stringify({ ok: true, via: 'webServer', tag: config.tag }))
+                },
+              })
+            }
+            """);
+
+            File.WriteAllText(Path.Combine(bundleDir, "client-ui.mjs"), """
+            export const inject = ['slots', 'uiConversation']
+            export function apply() {}
+            """);
+
+            File.WriteAllText(Path.Combine(bundleDir, "missing-svc.mjs"), """
+            export const inject = ['liveshare']
+            export function apply() {}
+            """);
+
+            var mgr = new DshPluginManager(profileDir, "0.2.3");
+            var sidecarPath = Path.Combine(RepoRoot, "src", "DougongDesktop.AgentHost", "dsh-sidecar", "index.mjs");
+            await using var bridge = new DshSidecarBridge(mgr, workspaceDir, sidecarPath);
+
+            await bridge.ReloadAsync();
+            if (!bridge.IsRunning)
+                return "Node Sidecar 未成功启动";
+
+            // 1. 验证工具/Skill/Prompt 发现与三类行状态分类
+            var tools = bridge.GetRegisteredTools();
+            if (tools.Count != 1 || tools[0].Name != "dsh_count_words")
+                return $"未发现预期 DSH 工具 dsh_count_words（实际 {tools.Count} 个）";
+
+            var bundles = mgr.ListBundles("zh");
+            if (bundles.Count != 1 || bundles[0].ToolCount != 1 || bundles[0].SkillCount != 1
+                || bundles[0].ProjectionCount != 1 || bundles[0].RouteCount != 2)
+                return $"Bundle 运行统计异常：tools={bundles.FirstOrDefault()?.ToolCount}, skills={bundles.FirstOrDefault()?.SkillCount}, proj={bundles.FirstOrDefault()?.ProjectionCount}, routes={bundles.FirstOrDefault()?.RouteCount}";
+            if (!bundles[0].Rows.Any(r => r.RowId == "backend-row" && r.Status == "active")
+                || !bundles[0].Rows.Any(r => r.RowId == "web-ui-row" && r.Status == "client-ui-skipped")
+                || !bundles[0].Rows.Any(r => r.RowId == "missing-svc-row" && r.Status == "missing-service"))
+            {
+                return $"Bundle 行状态分类不符预期：{string.Join("; ", bundles[0].Rows.Select(r => $"{r.RowId}={r.Status}"))}";
+            }
+
+            // 2. 通过 DshSidecarTool (IAgentTool) 执行真实工具（含反向 ctx.fs.readFile）
+            var agentTool = new DshSidecarTool(tools[0], bridge, "sess-test", workspaceDir);
+            var okArgs = System.Text.Json.JsonSerializer.SerializeToElement(new { path = "note.txt" });
+            var execRes = await agentTool.ExecuteAsync(new ToolInvocation("inv-1", "dsh_count_words", okArgs), CancellationToken.None);
+            if (!execRes.Content.TryGetProperty("words", out var wEl) || wEl.GetInt32() != 4
+                || !execRes.Content.TryGetProperty("tag", out var tEl) || tEl.GetString() != "cordis-ok")
+                return $"DSH 工具执行输出不符预期：{execRes.Content.GetRawText()}";
+
+            // 3. 反向 ctx.fs 工作区逃逸必须被 C# 宿主拦截
+            var escapeArgs = System.Text.Json.JsonSerializer.SerializeToElement(new { path = "../secret.txt" });
+            var escRes = await agentTool.ExecuteAsync(new ToolInvocation("inv-2", "dsh_count_words", escapeArgs), CancellationToken.None);
+            if (!escRes.Content.TryGetProperty("error", out var escErr)
+                || !escErr.GetString()!.Contains("拒绝访问工作区之外的路径", StringComparison.Ordinal))
+                return $"反向 ctx.fs 越界路径未被拦截：{escRes.Content.GetRawText()}";
+
+            // 4. Skill 读取 & SystemPrompt 组装
+            var skillBody = await bridge.ReadSkillContentAsync("dsh-demo-skill");
+            if (skillBody != "# DSH Demo Skill Body")
+                return $"DSH Skill 正文读取失败：{skillBody ?? "(null)"}";
+
+            var prompts = await bridge.AssembleSystemPromptsAsync("sess-test", workspaceDir);
+            if (!prompts.Contains("DSH-PROMPT-MARKER-ACTIVE", StringComparer.Ordinal)
+                || !prompts.Contains("DSH-PROMPT-SECTION-OK", StringComparer.Ordinal))
+                return "DSH SystemPrompt 段落（含 section API）未生效";
+
+            // 4b. 调用插件通过 ctx.connection.fetch.register 注册的 HTTP 路由
+            var routeRes = await bridge.InvokeRouteAsync("/api/demo/ping", new { });
+            if (!routeRes.TryGetProperty("ok", out var routeOk) || !routeOk.GetBoolean()
+                || !routeRes.TryGetProperty("body", out var routeBody)
+                || !routeBody.TryGetProperty("pong", out var pongEl) || pongEl.GetString() != "cordis-ok")
+                return $"DSH 插件路由调用失败：{routeRes.GetRawText()}";
+
+            // 4c. 验证 Sidecar 本地环回 Web Client 宿主网关就绪（可服务宿主页与 React 19 运行时）
+            if (string.IsNullOrWhiteSpace(bridge.ClientHostUrl)
+                || !bridge.ClientHostUrl.StartsWith("http://127.0.0.1:", StringComparison.Ordinal))
+                return $"Sidecar 未返回有效环回 ClientHostUrl：{bridge.ClientHostUrl ?? "(null)"}";
+            using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) })
+            {
+                var hostHtml = await http.GetStringAsync(bridge.ClientHostUrl + "/?bundle=@demo/dsh-sample-bundle&slot=main");
+                if (!hostHtml.Contains("host-runtime.js", StringComparison.Ordinal))
+                    return "Sidecar Web Client 宿主页内容不完整";
+                var apiRes = await http.PostAsync(
+                    bridge.ClientHostUrl + "/api/demo/ping",
+                    new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+                var apiBody = await apiRes.Content.ReadAsStringAsync();
+                if (!apiRes.IsSuccessStatusCode || !apiBody.Contains("cordis-ok", StringComparison.Ordinal))
+                    return $"Sidecar HTTP 网关转发 /api/demo/ping 失败：HTTP {(int)apiRes.StatusCode} {apiBody}";
+                var webBody = await http.GetStringAsync(bridge.ClientHostUrl + "/demo-web/hello");
+                if (!webBody.Contains("\"via\":\"webServer\"", StringComparison.Ordinal))
+                    return $"Sidecar ctx.webServer 前缀路由转发失败：{webBody}";
+            }
+
+            // 5. 崩溃隔离与自动重启恢复：主动杀死 Node 子进程，下次调用自动拉起并正常返回
+            bridge.KillSidecarForTest();
+            await Task.Delay(200);
+            var afterCrash = await agentTool.ExecuteAsync(new ToolInvocation("inv-3", "dsh_count_words", okArgs), CancellationToken.None);
+            if (!afterCrash.Content.TryGetProperty("words", out var wAfter) || wAfter.GetInt32() != 4)
+                return $"Sidecar 崩溃后未自动重启恢复：{afterCrash.Content.GetRawText()}";
+
+            return null;
+        }
+        finally
+        {
+            try { Directory.Delete(tmpRoot, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class LargeOutputDummyTool(string payload) : IAgentTool
+    {
+        private static readonly System.Text.Json.JsonElement EmptySchema = System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone();
+        public ToolDescriptor Descriptor { get; } = new("dummy_large", "dummy_large", "1.0", "returns huge text", EmptySchema);
+        public ToolPermission DescribePermission(System.Text.Json.JsonElement arguments) => new(ToolAccess.Read, true, [], [], []);
+        public ToolExecutionPlan DescribeExecution(System.Text.Json.JsonElement arguments) => new(ToolConcurrency.Serial);
+        public ValueTask<AgentToolResult> ExecuteAsync(ToolInvocation invocation, CancellationToken ct) =>
+            ValueTask.FromResult(new AgentToolResult(System.Text.Json.JsonSerializer.SerializeToElement(payload)));
+    }
+
+    private static async Task<string?> DshBuiltInPluginsRealExecutionAsync(bool inject)
+    {
+        if (inject) return "故障注入：模拟新内置插件未执行";
+
+        var tmpRoot = Path.Combine(Path.GetTempPath(), $"dougong-builtin-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpRoot);
+        try
+        {
+            var emptyObj = System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone();
+            ToolInvocation Inv(string id, object? args = null) => new(
+                $"inv-{Guid.NewGuid():N}"[..10],
+                id,
+                args is null ? emptyObj : System.Text.Json.JsonSerializer.SerializeToElement(args));
+
+            // 1. time-context
+            var t = new DateTimeOffset(2026, 12, 7, 15, 0, 0, TimeSpan.FromHours(8));
+            var timeSection = new TimeContextPromptSection(() => t);
+            var promptCtx = new SystemPromptContext(tmpRoot, []);
+            var p1 = await timeSection.BuildAsync(promptCtx);
+            t = t.AddMinutes(3).AddSeconds(15);
+            var p2 = await timeSection.BuildAsync(promptCtx);
+            if (p1 is null || !p1.Contains("2026-12-07 15:00:00", StringComparison.Ordinal)
+                || p2 is null || !p2.Contains("3 分 15 秒", StringComparison.Ordinal))
+                return $"TimeContextPromptSection 输出异常：p1={p1}, p2={p2}";
+
+            // 2. tool-result-pruner
+            var huge = new string('A', 20_000) + "MIDDLE" + new string('Z', 20_000);
+            var inner = new ToolDispatcher(approver: null, workspace: tmpRoot, pathGuard: new WorkspacePathGuard(tmpRoot));
+            inner.Register(new LargeOutputDummyTool(huge));
+            var pruner = new ToolResultPrunerDispatcher(inner, maxChars: 2_000, headChars: 400, tailChars: 400);
+            var prunedRes = await pruner.DispatchAsync(new ToolInvocation("inv-p1", "dummy_large", emptyObj));
+            var prunedText = prunedRes.Result?.Content.GetString() ?? "";
+            if (!prunedText.Contains("工具结果精简", StringComparison.Ordinal)
+                || !prunedText.StartsWith("AAAA", StringComparison.Ordinal)
+                || !prunedText.EndsWith("ZZZZ", StringComparison.Ordinal))
+                return $"ToolResultPrunerDispatcher 未正确精简大输出：len={prunedText.Length}";
+
+            // 3. plan-mode
+            var planState = new PlanModeState();
+            var planPrompt = new PlanModePromptSection(planState);
+            if (await planPrompt.BuildAsync(promptCtx) is not null)
+                return "未进入计划模式时 PlanModePromptSection 不应输出内容";
+            var enterTool = new EnterPlanModeTool(planState);
+            var exitTool = new DougongDesktop.Framework.ExitPlanModeTool(planState);
+            await enterTool.ExecuteAsync(Inv("enter_plan_mode"), CancellationToken.None);
+            if (!planState.IsActive || (await planPrompt.BuildAsync(promptCtx))?.Contains("计划模式", StringComparison.Ordinal) != true)
+                return "EnterPlanModeTool 未激活计划模式或未注入提示词";
+            var exitRes = await exitTool.ExecuteAsync(Inv("exit_plan_mode", new { plan = "第一步完成架构梳理" }), CancellationToken.None);
+            if (planState.IsActive || planState.LastPlanMarkdown?.StartsWith("# ", StringComparison.Ordinal) != true
+                || !exitRes.Content.TryGetProperty("ok", out var exitOk) || !exitOk.GetBoolean())
+                return $"ExitPlanModeTool 执行失败：{exitRes.Content.GetRawText()}";
+
+            // 4. tool-schedule
+            var schedStorePath = Path.Combine(tmpRoot, "scheduled-tasks.json");
+            var schedTool = new ScheduleTaskTool(tmpRoot, schedStorePath);
+            var createSched = await schedTool.ExecuteAsync(
+                Inv("schedule_task", new { action = "create", name = "每日巡检", prompt = "检查构建", intervalMinutes = 30 }),
+                CancellationToken.None);
+            if (!createSched.Content.TryGetProperty("ok", out var scOk) || !scOk.GetBoolean())
+                return $"ScheduleTaskTool create 失败：{createSched.Content.GetRawText()}";
+            var taskId = createSched.Content.GetProperty("task").GetProperty("id").GetString()!;
+            var toggleSched = await schedTool.ExecuteAsync(
+                Inv("schedule_task", new { action = "toggle", id = taskId }),
+                CancellationToken.None);
+            if (toggleSched.Content.GetProperty("task").GetProperty("enabled").GetBoolean())
+                return "ScheduleTaskTool toggle 未切换启用状态";
+            var delSched = await schedTool.ExecuteAsync(
+                Inv("schedule_task", new { action = "delete", id = taskId }),
+                CancellationToken.None);
+            if (delSched.Content.GetProperty("remaining").GetInt32() != 0)
+                return "ScheduleTaskTool delete 未删除任务";
+
+            // 5. tool-subagent-control
+            var subReg = SubagentProjection.CreateRegistry(maxDepth: 2, maxConcurrent: 4);
+            var subCtrl = new SubagentControlTool(subReg);
+            var subStatus = await subCtrl.ExecuteAsync(
+                Inv("subagent_control", new { action = "status" }), CancellationToken.None);
+            if (!subStatus.Content.TryGetProperty("ok", out var subOk) || !subOk.GetBoolean()
+                || subStatus.Content.GetProperty("count").GetInt32() != 0)
+                return $"SubagentControlTool status 失败：{subStatus.Content.GetRawText()}";
+
+            // 6. present (file deliverable + workspace escape guard)
+            var reportPath = Path.Combine(tmpRoot, "report.md");
+            await File.WriteAllTextAsync(reportPath, "# Report\nOK");
+            var presentTool = new PresentFileTool(tmpRoot);
+            var presentOk = await presentTool.ExecuteAsync(
+                Inv("present_files", new { paths = new[] { "report.md" }, summary = "交付报告" }),
+                CancellationToken.None);
+            if (!presentOk.Content.GetProperty("ok").GetBoolean()
+                || presentOk.Content.GetProperty("deliverables").GetArrayLength() != 1)
+                return $"PresentFileTool 正常交付失败：{presentOk.Content.GetRawText()}";
+            var presentEsc = await presentTool.ExecuteAsync(
+                Inv("present_files", new { paths = new[] { "../etc/passwd" } }),
+                CancellationToken.None);
+            if (presentEsc.Content.GetProperty("ok").GetBoolean())
+                return "PresentFileTool 未拦截越界路径";
+
+            // 7. tool-working-directory
+            var wdTool = new DougongDesktop.Framework.WorkingDirectoryTool(tmpRoot);
+            var wdRes = await wdTool.ExecuteAsync(Inv("get_working_directory"), CancellationToken.None);
+            if (!wdRes.Content.GetProperty("ok").GetBoolean()
+                || wdRes.Content.GetProperty("entryCount").GetInt32() < 1)
+                return $"WorkingDirectoryTool 返回异常：{wdRes.Content.GetRawText()}";
+
+            // 8. tool-workflow + workflow-ptc (real Node execution)
+            var wfTool = new WorkflowRunTool(tmpRoot);
+            var wfRes = await wfTool.ExecuteAsync(
+                Inv("run_workflow", new { script = "console.log(JSON.stringify({ sum: 19 + 23, ws: !!process.env.DOUGONG_WORKSPACE }));" }),
+                CancellationToken.None);
+            if (!wfRes.Content.GetProperty("ok").GetBoolean()
+                || !wfRes.Content.GetProperty("stdout").GetString()!.Contains("\"sum\":42", StringComparison.Ordinal))
+                return $"WorkflowRunTool 执行失败：{wfRes.Content.GetRawText()}";
+
+            // 9. tool-office + office-kit (real .docx OpenXML extraction)
+            var docxPath = Path.Combine(tmpRoot, "sample.docx");
+            using (var zip = System.IO.Compression.ZipFile.Open(docxPath, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("word/document.xml");
+                using var sw = new StreamWriter(entry.Open());
+                sw.Write("""<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Dougong Office OK</w:t></w:r></w:p></w:body></w:document>""");
+            }
+            var officeTool = new OfficeDocumentTool(tmpRoot);
+            var officeRes = await officeTool.ExecuteAsync(
+                Inv("office_document", new { action = "extract_text", path = "sample.docx" }),
+                CancellationToken.None);
+            if (!officeRes.Content.GetProperty("ok").GetBoolean()
+                || !officeRes.Content.GetProperty("text").GetString()!.Contains("Dougong Office OK", StringComparison.Ordinal))
+                return $"OfficeDocumentTool .docx 提取失败：{officeRes.Content.GetRawText()}";
+
+            // 10. tool-plugin-manager & tool-plugin-market
+            var profileDir = Path.Combine(tmpRoot, "dsh-profile");
+            var pm = new DshPluginManager(profileDirectory: profileDir);
+            using var market = new DshMarketService(profileDirectory: profileDir);
+            var pmTool = new PluginManagerAgentTool(pm);
+            var pmRes = await pmTool.ExecuteAsync(Inv("plugin_manager", new { action = "list" }), CancellationToken.None);
+            if (!pmRes.Content.GetProperty("ok").GetBoolean())
+                return $"PluginManagerAgentTool list 失败：{pmRes.Content.GetRawText()}";
+            var mkTool = new PluginMarketAgentTool(market, pm);
+            var mkRes = await mkTool.ExecuteAsync(Inv("plugin_market", new { action = "list_indexes" }), CancellationToken.None);
+            if (!mkRes.Content.GetProperty("ok").GetBoolean())
+                return $"PluginMarketAgentTool list_indexes 失败：{mkRes.Content.GetRawText()}";
+
+            // 11. 真实 MCP stdio 服务器端到端验证（含崩溃重启后自动重新 initialize 握手回归检查）
+            var mcpStdioScript = Path.Combine(tmpRoot, "mcp-stdio-server.mjs");
+            await File.WriteAllTextAsync(mcpStdioScript,
+                """
+                import readline from "node:readline";
+                let initialized = false;
+                const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+                rl.on("line", (line) => {
+                  const s = line.trim();
+                  if (!s) return;
+                  const msg = JSON.parse(s);
+                  if (msg.id === undefined) return;
+                  if (msg.method === "initialize") {
+                    initialized = true;
+                    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "test-stdio", version: "1.0" } } }) + "\n");
+                  } else if (msg.method === "tools/list") {
+                    if (!initialized) {
+                      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "not initialized" } }) + "\n");
+                      return;
+                    }
+                    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "echo_sum", description: "Sum two ints", inputSchema: { type: "object", properties: { a: { type: "integer" }, b: { type: "integer" }, crashAfter: { type: "boolean" } } } }] } }) + "\n");
+                  } else if (msg.method === "tools/call") {
+                    if (!initialized) {
+                      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "not initialized before tools/call" } }) + "\n");
+                      return;
+                    }
+                    const a = msg.params?.arguments?.a ?? 0;
+                    const b = msg.params?.arguments?.b ?? 0;
+                    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: String(a + b) }], isError: false } }) + "\n");
+                    if (msg.params?.arguments?.crashAfter) {
+                      setTimeout(() => process.exit(0), 20);
+                    }
+                  }
+                });
+                """);
+
+            // 12. 真实 MCP Streamable HTTP + 旧版 HTTP+SSE（2024-11-05 GET /sse -> event: endpoint -> POST 202 + SSE 推帧）双模验证
+            var tcpProbe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            tcpProbe.Start();
+            var httpPort = ((System.Net.IPEndPoint)tcpProbe.LocalEndpoint).Port;
+            tcpProbe.Stop();
+            var httpPrefix = $"http://127.0.0.1:{httpPort}/mcp/";
+            using var listener = new System.Net.HttpListener();
+            listener.Prefixes.Add(httpPrefix);
+            listener.Start();
+
+            var sseProbe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            sseProbe.Start();
+            var ssePort = ((System.Net.IPEndPoint)sseProbe.LocalEndpoint).Port;
+            sseProbe.Stop();
+            var sseBasePrefix = $"http://127.0.0.1:{ssePort}/";
+            using var sseListener = new System.Net.HttpListener();
+            sseListener.Prefixes.Add(sseBasePrefix);
+            sseListener.Start();
+
+            var httpStop = new CancellationTokenSource();
+            var httpLoop = Task.Run(async () =>
+            {
+                while (!httpStop.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var ctx = await listener.GetContextAsync().WaitAsync(httpStop.Token);
+                        using var sr = new StreamReader(ctx.Request.InputStream);
+                        var body = await sr.ReadToEndAsync();
+                        using var doc = System.Text.Json.JsonDocument.Parse(body);
+                        var method = doc.RootElement.GetProperty("method").GetString();
+                        var hasId = doc.RootElement.TryGetProperty("id", out var idEl);
+                        ctx.Response.ContentType = "application/json";
+                        if (method == "initialize")
+                        {
+                            ctx.Response.Headers["Mcp-Session-Id"] = "sess-http-42";
+                            var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+                            {
+                                jsonrpc = "2.0",
+                                id = idEl,
+                                result = new { protocolVersion = "2024-11-05", capabilities = new { tools = new { } } },
+                            });
+                            await ctx.Response.OutputStream.WriteAsync(bytes);
+                        }
+                        else if (!hasId)
+                        {
+                            ctx.Response.StatusCode = 202;
+                        }
+                        else if (method == "tools/list")
+                        {
+                            var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+                            {
+                                jsonrpc = "2.0",
+                                id = idEl,
+                                result = new
+                                {
+                                    tools = new[]
+                                    {
+                                        new { name = "http_ping", description = "Ping over HTTP", inputSchema = new { type = "object", properties = new { } } },
+                                    },
+                                },
+                            });
+                            await ctx.Response.OutputStream.WriteAsync(bytes);
+                        }
+                        else if (method == "tools/call")
+                        {
+                            var echoed = ctx.Request.Headers["Mcp-Session-Id"] ?? "missing";
+                            var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+                            {
+                                jsonrpc = "2.0",
+                                id = idEl,
+                                result = new { content = new[] { new { type = "text", text = $"pong:{echoed}" } } },
+                            });
+                            await ctx.Response.OutputStream.WriteAsync(bytes);
+                        }
+                        ctx.Response.Close();
+                    }
+                    catch { break; }
+                }
+            });
+
+            StreamWriter? legacySseWriter = null;
+            var legacySseGate = new SemaphoreSlim(1, 1);
+            var sseLoop = Task.Run(async () =>
+            {
+                while (!httpStop.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var ctx = await sseListener.GetContextAsync().WaitAsync(httpStop.Token);
+                        if (ctx.Request.HttpMethod == "GET" && ctx.Request.Url?.AbsolutePath == "/sse")
+                        {
+                            ctx.Response.ContentType = "text/event-stream";
+                            ctx.Response.SendChunked = true;
+                            var sw = new StreamWriter(ctx.Response.OutputStream, new System.Text.UTF8Encoding(false)) { AutoFlush = true };
+                            legacySseWriter = sw;
+                            await legacySseGate.WaitAsync(httpStop.Token);
+                            try
+                            {
+                                await sw.WriteAsync("event: endpoint\ndata: /messages?sid=leg1\n\n");
+                            }
+                            finally { legacySseGate.Release(); }
+                            // 保持 SSE 连接直到测试结束
+                            _ = Task.Run(async () =>
+                            {
+                                try { await Task.Delay(Timeout.Infinite, httpStop.Token); }
+                                catch { }
+                                finally { try { ctx.Response.Close(); } catch { } }
+                            });
+                        }
+                        else if (ctx.Request.HttpMethod == "POST" && ctx.Request.Url?.AbsolutePath == "/messages")
+                        {
+                            using var sr = new StreamReader(ctx.Request.InputStream);
+                            var body = await sr.ReadToEndAsync();
+                            using var doc = System.Text.Json.JsonDocument.Parse(body);
+                            var method = doc.RootElement.GetProperty("method").GetString();
+                            var hasId = doc.RootElement.TryGetProperty("id", out var idEl);
+
+                            ctx.Response.StatusCode = 202;
+                            var ackBytes = System.Text.Encoding.UTF8.GetBytes("Accepted");
+                            await ctx.Response.OutputStream.WriteAsync(ackBytes);
+                            ctx.Response.Close();
+
+                            if (hasId && legacySseWriter is not null)
+                            {
+                                object? resultObj = method switch
+                                {
+                                    "initialize" => new { protocolVersion = "2024-11-05", capabilities = new { tools = new { } } },
+                                    "tools/list" => new
+                                    {
+                                        tools = new[]
+                                        {
+                                            new { name = "sse_hello", description = "Hello over legacy SSE", inputSchema = new { type = "object", properties = new { } } },
+                                        },
+                                    },
+                                    "tools/call" => new { content = new[] { new { type = "text", text = "legacy-sse-ok" } } },
+                                    _ => new { },
+                                };
+                                var payload = System.Text.Json.JsonSerializer.Serialize(new { jsonrpc = "2.0", id = idEl, result = resultObj });
+                                await legacySseGate.WaitAsync(httpStop.Token);
+                                try
+                                {
+                                    await legacySseWriter.WriteAsync($"event: message\ndata: {payload}\n\n");
+                                }
+                                finally { legacySseGate.Release(); }
+                            }
+                        }
+                        else
+                        {
+                            ctx.Response.StatusCode = 404;
+                            ctx.Response.Close();
+                        }
+                    }
+                    catch { break; }
+                }
+            });
+
+            try
+            {
+                await using var mcpBridge = await McpSessionBridge.ConnectAsync(
+                    [
+                        new McpServerConfig("s-stdio", "LocalStdio", "stdio", $"node \"{mcpStdioScript}\"", Enabled: true),
+                        new McpServerConfig("s-http", "LocalHttp", "sse", httpPrefix, Enabled: true),
+                        new McpServerConfig("s-legacy-sse", "LegacySse", "sse", $"{sseBasePrefix}sse", Enabled: true),
+                    ],
+                    tmpRoot,
+                    TimeSpan.FromSeconds(10));
+
+                if (mcpBridge.Tools.Count != 3)
+                    return $"McpSessionBridge 期望发现 3 个远端工具（stdio + streamable-http + legacy-sse），实际 {mcpBridge.Tools.Count}（诊断：{string.Join("; ", mcpBridge.Diagnostics)}）";
+
+                var mcpDispatcher = new ToolDispatcher(approver: null, workspace: tmpRoot, pathGuard: new WorkspacePathGuard(tmpRoot));
+                foreach (var mt in mcpBridge.Tools)
+                    mcpDispatcher.Register(new McpBridgeTool(mt));
+
+                // stdio 首次调用并主动触发子进程退出，随后二次调用必须自动重启并重新执行 initialize 握手
+                var sumRes = await mcpDispatcher.DispatchAsync(
+                    Inv("mcp__localstdio__echo_sum", new { a = 17, b = 25, crashAfter = true }));
+                if (sumRes.Outcome != ToolCallOutcome.Succeeded
+                    || !sumRes.Result!.Content.GetRawText().Contains("42", StringComparison.Ordinal))
+                    return $"MCP stdio 首次工具调用失败：{sumRes.Outcome} {sumRes.Result?.Content.GetRawText()}";
+
+                await Task.Delay(120);
+                var sumAfterRespawn = await mcpDispatcher.DispatchAsync(
+                    Inv("mcp__localstdio__echo_sum", new { a = 30, b = 12 }));
+                if (sumAfterRespawn.Outcome != ToolCallOutcome.Succeeded
+                    || !sumAfterRespawn.Result!.Content.GetRawText().Contains("42", StringComparison.Ordinal))
+                    return $"MCP stdio 子进程崩溃重启后未自动重新 initialize 导致二次调用失败：{sumAfterRespawn.Outcome} {sumAfterRespawn.Result?.Content.GetRawText()}";
+
+                var pingRes = await mcpDispatcher.DispatchAsync(Inv("mcp__localhttp__http_ping"));
+                if (pingRes.Outcome != ToolCallOutcome.Succeeded
+                    || !pingRes.Result!.Content.GetRawText().Contains("pong:sess-http-42", StringComparison.Ordinal))
+                    return $"MCP Streamable HTTP 工具调用或 Mcp-Session-Id 透传失败：{pingRes.Outcome} {pingRes.Result?.Content.GetRawText()}";
+
+                var legacyRes = await mcpDispatcher.DispatchAsync(Inv("mcp__legacysse__sse_hello"));
+                if (legacyRes.Outcome != ToolCallOutcome.Succeeded
+                    || !legacyRes.Result!.Content.GetRawText().Contains("legacy-sse-ok", StringComparison.Ordinal))
+                    return $"MCP 旧版 HTTP+SSE（GET /sse + POST 202）工具调用失败：{legacyRes.Outcome} {legacyRes.Result?.Content.GetRawText()}";
+            }
+            finally
+            {
+                httpStop.Cancel();
+                listener.Stop();
+                sseListener.Stop();
+                try { await httpLoop.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+                try { await sseLoop.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+                legacySseGate.Dispose();
+            }
+
+            // 13. 真实手动 /compact 连续二次压缩与 IPC 往返验证（含防二次压缩索引覆盖回归检查）
+            ClientCommand compactCmd = new CompactSessionCommand { RequestId = "cmp-1", SessionId = "s-cmp", Instruction = "保留核心结论" };
+            var compactJson = System.Text.Json.JsonSerializer.Serialize(compactCmd, DesktopProtocol.Json);
+            if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(compactJson, DesktopProtocol.Json) is not CompactSessionCommand rtCompact
+                || rtCompact.Instruction != "保留核心结论")
+                return "CompactSessionCommand IPC 往返失败";
+
+            var initialTurns = Enumerable.Range(1, 8).Select(i => new TurnSnapshot(
+                Id: $"t-{i}",
+                StartedAt: DateTimeOffset.UtcNow,
+                Status: TurnStatus.Completed,
+                Items:
+                [
+                    new UserMessageItem { Id = $"u-{i}", At = DateTimeOffset.UtcNow, Text = $"第 {i} 轮用户问题：" + new string('X', 300) },
+                    new AssistantMessageItem { Id = $"a-{i}", At = DateTimeOffset.UtcNow, Text = $"第 {i} 轮助手回复：" + new string('Y', 300) },
+                ])).ToArray();
+
+            long seq = 0;
+            var echoRuntime = new RecordingRuntime { EmitAssistantEcho = true };
+            var compactSession = new SessionRuntime(
+                sessionId: "s-cmp",
+                title: "压缩测试",
+                workspace: tmpRoot,
+                runtime: echoRuntime,
+                modelName: "test-model",
+                nextSequence: () => ++seq,
+                initialTurns: initialTurns,
+                summarizer: (transcript, _) => ValueTask.FromResult(
+                    $"摘要完成（输入 {transcript.Length} 字符，包含焦点1={transcript.Contains("保留核心结论", StringComparison.Ordinal)}，包含焦点2={transcript.Contains("第二次聚焦", StringComparison.Ordinal)}）"),
+                contextWindowTokens: 16_000,
+                requestOutputReserve: 2_000);
+
+            var beforeHistory = await compactSession.BuildHistoryAsync(CancellationToken.None);
+            var compactedEvt = await compactSession.CompactNowAsync("cmp-1", "保留核心结论", CancellationToken.None);
+            if (!compactedEvt.Applied || compactedEvt.RemovedMessages <= 0
+                || compactedEvt.Summary?.Contains("包含焦点1=True", StringComparison.Ordinal) != true)
+                return $"SessionRuntime.CompactNowAsync 首次压缩失败：applied={compactedEvt.Applied}, removed={compactedEvt.RemovedMessages}, err={compactedEvt.Error}, diag={compactedEvt.Diagnostic}";
+            var afterHistory1 = await compactSession.BuildHistoryAsync(CancellationToken.None);
+            if (afterHistory1.Count >= beforeHistory.Count)
+                return $"首次压缩后后续 BuildHistoryAsync 未应用检查点：before={beforeHistory.Count}, after={afterHistory1.Count}";
+
+            // 续聊 4 轮后再执行第二次 /compact：两次检查点必须顺序叠加，不得复活首轮被折叠的历史
+            for (var extra = 9; extra <= 12; extra++)
+            {
+                await compactSession.RunTurnAsync(
+                    $"第 {extra} 轮续聊：" + new string('M', 240),
+                    _ => Task.CompletedTask,
+                    CancellationToken.None);
+            }
+            var beforeHistory2 = await compactSession.BuildHistoryAsync(CancellationToken.None);
+            if (beforeHistory2.Count != afterHistory1.Count + 8)
+                return $"续聊 4 轮后压缩历史长度不符预期：expected={afterHistory1.Count + 8}, actual={beforeHistory2.Count}";
+
+            var compactedEvt2 = await compactSession.CompactNowAsync("cmp-2", "第二次聚焦", CancellationToken.None);
+            if (!compactedEvt2.Applied || compactedEvt2.RemovedMessages <= 0
+                || compactedEvt2.Summary?.Contains("包含焦点2=True", StringComparison.Ordinal) != true)
+                return $"SessionRuntime.CompactNowAsync 第二次压缩失败：applied={compactedEvt2.Applied}, removed={compactedEvt2.RemovedMessages}, err={compactedEvt2.Error}";
+
+            var afterHistory2 = await compactSession.BuildHistoryAsync(CancellationToken.None);
+            if (afterHistory2.Count >= beforeHistory2.Count || afterHistory2.Count > 8)
+                return $"连续二次压缩后检查点顺序叠加失败（疑似复活旧消息）：before2={beforeHistory2.Count}, after2={afterHistory2.Count}";
+
+            var evtWire = System.Text.Json.JsonSerializer.Serialize<ServerEvent>(compactedEvt, DesktopProtocol.Json);
+            if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(evtWire, DesktopProtocol.Json) is not SessionCompactedEvent rtEvt
+                || !rtEvt.Applied)
+                return "SessionCompactedEvent IPC 往返失败";
+
+            // 14. 实验性插件 badge-skill：内置 dsh-badge 落盘 + SkillDiscovery 发现 + SkillTool 加载验证
+            var badgeRoot = BuiltInBadgeSkill.EnsureMaterializedRoot(Path.Combine(tmpRoot, "badge-skill-root"));
+            var badgePngPath = Path.Combine(badgeRoot, BuiltInBadgeSkill.SkillName, "dsh-badge.png");
+            if (!File.Exists(badgePngPath))
+                return "BuiltInBadgeSkill 未生成 dsh-badge.png 资产";
+            var pngMagic = await File.ReadAllBytesAsync(badgePngPath);
+            if (pngMagic.Length < 8 || pngMagic[0] != 0x89 || pngMagic[1] != 0x50 || pngMagic[2] != 0x4E || pngMagic[3] != 0x47)
+                return "BuiltInBadgeSkill 生成的 dsh-badge.png 不是合法 PNG 头";
+            var badgeDiscovery = new SkillDiscovery([new SkillRoot(5, "builtin:badge-skill", badgeRoot)]);
+            var badgeCatalog = badgeDiscovery.Discover();
+            var badgeSkill = badgeCatalog.Skills.FirstOrDefault(s => s.Name == BuiltInBadgeSkill.SkillName);
+            if (badgeSkill is null || !badgeSkill.UserInvocable)
+                return "SkillDiscovery 未发现内置 dsh-badge 技能或 UserInvocable 不为 true";
+            var badgeSkillTool = new SkillTool(badgeDiscovery);
+            var badgeLoad = await badgeSkillTool.ExecuteAsync(
+                Inv("skill", new { name = BuiltInBadgeSkill.SkillName }),
+                CancellationToken.None);
+            if (!badgeLoad.Content.GetRawText().Contains("img.shields.io/badge/powered_by-dsh-4D6BFE", StringComparison.Ordinal))
+                return $"SkillTool 加载 dsh-badge 内容缺少官方徽章链接：{badgeLoad.Content.GetRawText()}";
+
+            // 15. 实验性插件 ralph-loop：多轮全新子智能体（History 严格为空）+ 结构化交接 + complete / budget-limited 验证
+            var ralphRoundCalls = 0;
+            var ralphSawNonEmptyHistory = false;
+            var ralphRound2SawHandoff = false;
+            var ralphTool = new RalphLoopTool(
+                childRuntimeFactory: _ => new ScriptedRalphChildRuntime(req =>
+                {
+                    ralphRoundCalls++;
+                    if (req.History is { Count: > 0 }) ralphSawNonEmptyHistory = true;
+                    if (ralphRoundCalls == 1)
+                    {
+                        return "已完成调研。\n```json\n{\"status\":\"continue\",\"summary\":\"完成第一步调研\",\"evidence\":[\"src/a.cs\"],\"nextSteps\":[\"完成最终修复\"],\"blocker\":\"\"}\n```";
+                    }
+                    ralphRound2SawHandoff = req.UserInput.Contains("完成第一步调研", StringComparison.Ordinal);
+                    return "{\"status\":\"complete\",\"summary\":\"全部修复并验证通过\",\"evidence\":[\"dotnet build PASS\"],\"nextSteps\":[],\"blocker\":\"\"}";
+                }),
+                workspace: tmpRoot,
+                defaultMaxRounds: 5);
+
+            var ralphRes = await ralphTool.ExecuteAsync(
+                Inv("ralph", new { objective = "修复边界条件并通过全部检查", maxRounds = 4 }),
+                CancellationToken.None);
+            if (!ralphRes.Content.GetProperty("ok").GetBoolean()
+                || ralphRes.Content.GetProperty("status").GetString() != "complete"
+                || ralphRes.Content.GetProperty("roundsStarted").GetInt32() != 2)
+                return $"RalphLoopTool 未按预期在 2 轮完成：{ralphRes.Content.GetRawText()}";
+            if (ralphSawNonEmptyHistory)
+                return "RalphLoopTool 未清空子智能体 History（违反全新无父历史约束）";
+            if (!ralphRound2SawHandoff)
+                return "RalphLoopTool 第 2 轮未收到第 1 轮的结构化交接摘要";
+
+            var budgetTool = new RalphLoopTool(
+                childRuntimeFactory: _ => new ScriptedRalphChildRuntime(_ => "{\"status\":\"continue\",\"summary\":\"继续推进\",\"evidence\":[],\"nextSteps\":[\"下一步\"],\"blocker\":\"\"}"),
+                workspace: tmpRoot,
+                defaultMaxRounds: 2);
+            var budgetRes = await budgetTool.ExecuteAsync(
+                Inv("ralph", new { objective = "永不主动结束测试", maxRounds = 2 }),
+                CancellationToken.None);
+            if (budgetRes.Content.GetProperty("status").GetString() != "budget-limited"
+                || budgetRes.Content.GetProperty("roundsStarted").GetInt32() != 2)
+                return $"RalphLoopTool budget-limited 行为异常：{budgetRes.Content.GetRawText()}";
+
+            // 16. 实验性插件 cot-translation：Bing / Google 协议、会话缓存、auto 降级与 IPC 往返验证
+            ClientCommand trCmd = new TranslateTextCommand
+            {
+                RequestId = "tr-1",
+                SessionId = "s-tr",
+                ItemId = "r-1",
+                Text = "Let us verify the architecture.",
+                TargetLanguage = "zh-Hans",
+                Provider = "auto",
+            };
+            var trWire = System.Text.Json.JsonSerializer.Serialize(trCmd, DesktopProtocol.Json);
+            if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(trWire, DesktopProtocol.Json) is not TranslateTextCommand rtTrCmd
+                || rtTrCmd.ItemId != "r-1")
+                return "TranslateTextCommand IPC 往返失败";
+
+            var trProbe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            trProbe.Start();
+            var trPort = ((System.Net.IPEndPoint)trProbe.LocalEndpoint).Port;
+            trProbe.Stop();
+            var trPrefix = $"http://127.0.0.1:{trPort}/";
+            using var trListener = new System.Net.HttpListener();
+            trListener.Prefixes.Add(trPrefix);
+            trListener.Start();
+            var trStop = new CancellationTokenSource();
+            var bingHits = 0;
+            var failBing = false;
+            var trLoop = Task.Run(async () =>
+            {
+                while (!trStop.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var ctx = await trListener.GetContextAsync().WaitAsync(trStop.Token);
+                        if (ctx.Request.Url?.AbsolutePath == "/bing")
+                        {
+                            Interlocked.Increment(ref bingHits);
+                            if (failBing)
+                            {
+                                ctx.Response.StatusCode = 503;
+                                ctx.Response.Close();
+                                continue;
+                            }
+                            ctx.Response.ContentType = "application/json";
+                            var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new[]
+                            {
+                                new { translations = new[] { new { text = "让我们验证架构。（Bing）" } } },
+                            });
+                            await ctx.Response.OutputStream.WriteAsync(bytes);
+                            ctx.Response.Close();
+                        }
+                        else if (ctx.Request.Url?.AbsolutePath == "/google")
+                        {
+                            ctx.Response.ContentType = "application/json";
+                            var bytes = System.Text.Encoding.UTF8.GetBytes("[[[\"让我们验证架构。（Google）\",\"Let us verify the architecture.\"]]]");
+                            await ctx.Response.OutputStream.WriteAsync(bytes);
+                            ctx.Response.Close();
+                        }
+                        else
+                        {
+                            ctx.Response.StatusCode = 404;
+                            ctx.Response.Close();
+                        }
+                    }
+                    catch { break; }
+                }
+            });
+
+            try
+            {
+                using var cotSvc = new CotTranslationService(
+                    bingEndpoint: $"{trPrefix}bing",
+                    googleEndpoint: $"{trPrefix}google");
+
+                var bing1 = await cotSvc.TranslateAsync("Let us verify the architecture.", "zh-Hans", "bing", "s-tr");
+                if (!bing1.Ok || bing1.Provider != "bing" || bing1.FromCache
+                    || bing1.TranslatedText != "让我们验证架构。（Bing）")
+                    return $"CotTranslationService Bing 翻译失败：ok={bing1.Ok}, text={bing1.TranslatedText}, err={bing1.Error}";
+
+                var bing2 = await cotSvc.TranslateAsync("Let us verify the architecture.", "zh-Hans", "bing", "s-tr");
+                if (!bing2.Ok || !bing2.FromCache || bingHits != 1)
+                    return $"CotTranslationService 会话缓存未命中：fromCache={bing2.FromCache}, bingHits={bingHits}";
+
+                var goog = await cotSvc.TranslateAsync("Let us verify the architecture.", "zh-Hans", "google", "s-tr");
+                if (!goog.Ok || goog.Provider != "google" || goog.TranslatedText != "让我们验证架构。（Google）")
+                    return $"CotTranslationService Google 翻译失败：ok={goog.Ok}, text={goog.TranslatedText}, err={goog.Error}";
+
+                failBing = true;
+                var autoFallback = await cotSvc.TranslateAsync("Another thought block.", "zh-Hans", "auto", "s-tr");
+                if (!autoFallback.Ok || autoFallback.Provider != "google" || autoFallback.TranslatedText != "让我们验证架构。（Google）")
+                    return $"CotTranslationService auto 模式 Bing 503 降级 Google 失败：ok={autoFallback.Ok}, provider={autoFallback.Provider}, err={autoFallback.Error}";
+
+                ServerEvent trEvt = new TextTranslatedEvent
+                {
+                    Sequence = 1,
+                    RequestId = "tr-1",
+                    SessionId = "s-tr",
+                    ItemId = "r-1",
+                    TranslatedText = bing1.TranslatedText,
+                    Provider = bing1.Provider,
+                    TargetLanguage = bing1.TargetLanguage,
+                    FromCache = false,
+                };
+                var trEvtWire = System.Text.Json.JsonSerializer.Serialize(trEvt, DesktopProtocol.Json);
+                if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(trEvtWire, DesktopProtocol.Json) is not TextTranslatedEvent rtTrEvt
+                    || rtTrEvt.TranslatedText != "让我们验证架构。（Bing）")
+                    return "TextTranslatedEvent IPC 往返失败";
+            }
+            finally
+            {
+                trStop.Cancel();
+                trListener.Stop();
+                try { await trLoop.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+            }
+
+            // 17. 实验性插件 voice-input：WAV 校验 + 云端 Whisper multipart 转写 + SenseVoice SHA-256 校验下载 + IPC 往返 + macOS Swift 辅助进程
+            ClientCommand[] voiceCmds =
+            [
+                new GetVoiceStatusCommand { RequestId = "v1" },
+                new UpdateVoiceConfigCommand { RequestId = "v2", Provider = "cloud-whisper", Language = "zh" },
+                new PrepareVoiceModelCommand { RequestId = "v3", ModelOrigin = "https://hf-mirror.com" },
+                new CancelVoicePrepareCommand { RequestId = "v4" },
+                new TranscribeVoiceCommand { RequestId = "v5", SessionId = "s-v", AudioBase64 = "UklGRg==" },
+            ];
+            foreach (var vc in voiceCmds)
+            {
+                var w = System.Text.Json.JsonSerializer.Serialize(vc, DesktopProtocol.Json);
+                if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(w, DesktopProtocol.Json)?.GetType() != vc.GetType())
+                    return $"语音命令 {vc.GetType().Name} IPC 往返失败";
+            }
+
+            if (VoiceInputService.ValidateWav(System.Text.Encoding.ASCII.GetBytes("NOT-A-WAV-FILE-DATA-PADDING-01234567890123456789")) is null)
+                return "VoiceInputService.ValidateWav 未拦截非法 WAV 头";
+
+            var validWav = new byte[64];
+            System.Text.Encoding.ASCII.GetBytes("RIFF").CopyTo(validWav, 0);
+            System.Text.Encoding.ASCII.GetBytes("WAVE").CopyTo(validWav, 8);
+            if (VoiceInputService.ValidateWav(validWav) is not null)
+                return "VoiceInputService.ValidateWav 误拒合法 WAV 头";
+
+            var vProbe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            vProbe.Start();
+            var vPort = ((System.Net.IPEndPoint)vProbe.LocalEndpoint).Port;
+            vProbe.Stop();
+            var vPrefix = $"http://127.0.0.1:{vPort}/";
+            var fakeModelBytes = System.Text.Encoding.UTF8.GetBytes("SENSEVOICE-FAKE-ONNX-MODEL-PAYLOAD-V1");
+            var fakeModelSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fakeModelBytes)).ToLowerInvariant();
+
+            using var vListener = new System.Net.HttpListener();
+            vListener.Prefixes.Add(vPrefix);
+            vListener.Start();
+            var vStop = new CancellationTokenSource();
+            var vLoop = Task.Run(async () =>
+            {
+                while (!vStop.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var ctx = await vListener.GetContextAsync().WaitAsync(vStop.Token);
+                        if (ctx.Request.Url?.AbsolutePath == "/v1/audio/transcriptions")
+                        {
+                            var auth = ctx.Request.Headers["Authorization"];
+                            using var sr = new StreamReader(ctx.Request.InputStream);
+                            var body = await sr.ReadToEndAsync();
+                            if (auth != "Bearer sk-voice-test" || !body.Contains("recording.wav", StringComparison.Ordinal))
+                            {
+                                ctx.Response.StatusCode = 401;
+                                ctx.Response.Close();
+                                continue;
+                            }
+                            ctx.Response.ContentType = "application/json";
+                            var resp = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { text = "测试云端语音转写成功" });
+                            await ctx.Response.OutputStream.WriteAsync(resp);
+                            ctx.Response.Close();
+                        }
+                        else if (ctx.Request.Url?.AbsolutePath == "/models/test.onnx")
+                        {
+                            if (ctx.Request.HttpMethod == "HEAD")
+                            {
+                                ctx.Response.StatusCode = 200;
+                                ctx.Response.Close();
+                                continue;
+                            }
+                            await ctx.Response.OutputStream.WriteAsync(fakeModelBytes);
+                            ctx.Response.Close();
+                        }
+                        else
+                        {
+                            ctx.Response.StatusCode = 404;
+                            ctx.Response.Close();
+                        }
+                    }
+                    catch { break; }
+                }
+            });
+
+            try
+            {
+                var voiceRoot = Path.Combine(tmpRoot, "voice-data");
+                using var voiceSvc = new VoiceInputService(
+                    dataRoot: voiceRoot,
+                    assetsOverride:
+                    [
+                        new VoiceInputService.PinnedAsset("test.onnx", "sensevoice-onnx", "/models/test.onnx", fakeModelBytes.Length, fakeModelSha),
+                    ]);
+
+                // 云端 Whisper 转写验证
+                voiceSvc.UpdateConfig(new UpdateVoiceConfigCommand
+                {
+                    RequestId = "vc-1",
+                    Provider = VoiceInputService.ProviderCloudWhisper,
+                    Language = "zh",
+                    CloudEndpoint = $"{vPrefix}v1/audio/transcriptions",
+                    CloudModel = "whisper-1",
+                    CloudApiKey = "sk-voice-test",
+                }, sequence: 1);
+
+                var trResult = await voiceSvc.TranscribeAsync(new TranscribeVoiceCommand
+                {
+                    RequestId = "vt-1",
+                    SessionId = "s-v",
+                    AudioBase64 = Convert.ToBase64String(validWav),
+                }, sequence: 2);
+                if (!string.IsNullOrEmpty(trResult.Error) || trResult.Text != "测试云端语音转写成功")
+                    return $"VoiceInputService 云端 Whisper 转写失败：text={trResult.Text}, err={trResult.Error}";
+
+                // SenseVoice 模型下载与 SHA-256 校验验证
+                if (voiceSvc.AreAllSenseVoiceAssetsVerified())
+                    return "下载前 SenseVoice 模型不应已校验通过";
+                long vSeq = 10;
+                var prepEvt = await voiceSvc.PrepareSenseVoiceAsync(vPrefix.TrimEnd('/'), () => ++vSeq, null, "vp-1");
+                if (!string.IsNullOrEmpty(prepEvt.Error) || !prepEvt.SenseVoiceModelsCached || !voiceSvc.AreAllSenseVoiceAssetsVerified())
+                    return $"VoiceInputService SenseVoice 下载校验失败：cached={prepEvt.SenseVoiceModelsCached}, err={prepEvt.Error}";
+
+                if (OperatingSystem.IsMacOS() && VoiceInputService.EnsureMacHelperPath() is null)
+                    return "macOS 下未找到或未能编译 dougong-voice-helper 原生语音辅助进程";
+            }
+            finally
+            {
+                vStop.Cancel();
+                vListener.Stop();
+                try { await vLoop.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+            }
+
+            // 18. 实验性插件 computer-use：IPC 往返 + 敏感应用硬拒绝 + 按应用授权/撤销 + macOS 真实 DougongComputerUse.app RPC + 多模态截图注入
+            ClientCommand[] cuaCmds =
+            [
+                new GetCuaStatusCommand { RequestId = "cua-1" },
+                new OpenCuaPrivacySettingsCommand { RequestId = "cua-2", Pane = "accessibility" },
+                new SetCuaAppAuthorizationCommand { RequestId = "cua-3", BundleId = "com.apple.finder", AppName = "访达", Authorized = true },
+            ];
+            foreach (var cc in cuaCmds)
+            {
+                var w = System.Text.Json.JsonSerializer.Serialize(cc, DesktopProtocol.Json);
+                if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(w, DesktopProtocol.Json)?.GetType() != cc.GetType())
+                    return $"CUA 命令 {cc.GetType().Name} IPC 往返失败";
+            }
+
+            ServerEvent cuaEvt = new CuaStatusEvent
+            {
+                Sequence = 1,
+                RequestId = "cua-1",
+                Supported = true,
+                Platform = "macos",
+                HelperReady = true,
+                AccessibilityGranted = false,
+                ScreenRecordingGranted = false,
+                AuthorizedApps = [new CuaAppAuthorizationInfo("com.apple.finder", "访达", "always", DateTimeOffset.UtcNow)],
+            };
+            var cuaEvtWire = System.Text.Json.JsonSerializer.Serialize(cuaEvt, DesktopProtocol.Json);
+            if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(cuaEvtWire, DesktopProtocol.Json) is not CuaStatusEvent rtCuaEvt
+                || rtCuaEvt.AuthorizedApps.Count != 1)
+                return "CuaStatusEvent IPC 往返失败";
+
+            await using (var cuaSvc = new ComputerUseService(Path.Combine(tmpRoot, "cua-data")))
+            {
+                if (!ComputerUseService.IsBlockedBundleId("com.1password.1password")
+                    || !ComputerUseService.IsBlockedBundleId("com.apple.keychainaccess"))
+                    return "ComputerUseService 未拦截密码管理器敏感 BundleId";
+
+                var cuaToolDenied = new ComputerUseTool(cuaSvc, "s-cua", tmpRoot, askUserQuestion: null);
+                if (OperatingSystem.IsMacOS())
+                {
+                    var cuaStatus = await cuaSvc.GetStatusAsync(1, "cua-s");
+                    if (!cuaStatus.Supported || !cuaStatus.HelperReady)
+                        return $"macOS DougongComputerUse.app 辅助应用未就绪：{cuaStatus.Error}";
+
+                    // 真实调用 Swift Helper 枚举运行中的应用
+                    var listAppsRes = await cuaToolDenied.ExecuteAsync(Inv("computer_use", new { action = "list_apps" }), CancellationToken.None);
+                    if (!listAppsRes.Content.GetProperty("ok").GetBoolean()
+                        || listAppsRes.Content.GetProperty("apps").GetArrayLength() == 0)
+                        return $"ComputerUseTool list_apps 未返回真实 macOS 运行中应用：{listAppsRes.Content.GetRawText()}";
+
+                    // 敏感密码管理器硬拒绝
+                    var blockedRes = await cuaToolDenied.ExecuteAsync(
+                        Inv("computer_use", new { action = "activate_app", bundleId = "com.1password.1password" }),
+                        CancellationToken.None);
+                    if (blockedRes.Content.GetProperty("ok").GetBoolean()
+                        || blockedRes.Content.GetProperty("code").GetString() != "sensitive-app-blocked")
+                        return $"ComputerUseTool 未拦截敏感密码管理器：{blockedRes.Content.GetRawText()}";
+
+                    // 未授权普通应用必须拒绝
+                    var unauthRes = await cuaToolDenied.ExecuteAsync(
+                        Inv("computer_use", new { action = "activate_app", bundleId = "com.apple.finder" }),
+                        CancellationToken.None);
+                    if (unauthRes.Content.GetProperty("ok").GetBoolean()
+                        || unauthRes.Content.GetProperty("code").GetString() != "app-not-authorized")
+                        return $"ComputerUseTool 未拦截未授权应用：{unauthRes.Content.GetRawText()}";
+
+                    // 授权 → 检查生效 → 撤销 → 立即失效
+                    cuaSvc.GrantAppAuthorization("s-cua", "com.apple.finder", "Finder", persistent: false);
+                    if (!cuaSvc.IsAppAuthorized("s-cua", "com.apple.finder"))
+                        return "ComputerUseService 会话授权未生效";
+                    cuaSvc.RevokeAppAuthorization("com.apple.finder");
+                    if (cuaSvc.IsAppAuthorized("s-cua", "com.apple.finder"))
+                        return "ComputerUseService 撤销授权未立即生效";
+                }
+            }
+
+            // 验证多模态截图消息自动注入 DataContent(image/png)
+            var fakeShotPng = Path.Combine(tmpRoot, "cua-shot.png");
+            await File.WriteAllBytesAsync(fakeShotPng, Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="));
+            var toolMsg = new Microsoft.Extensions.AI.ChatMessage(
+                Microsoft.Extensions.AI.ChatRole.Tool,
+                [new Microsoft.Extensions.AI.FunctionResultContent("call-shot",
+                    System.Text.Json.JsonSerializer.Serialize(new { ok = true, cuaScreenshotPath = fakeShotPng }))]);
+            var expandedMsgs = MultimodalScreenshotChatClient.ExpandScreenshotMessages([toolMsg]);
+            if (expandedMsgs.Count != 2
+                || !expandedMsgs[1].Contents.OfType<Microsoft.Extensions.AI.DataContent>().Any(d => d.MediaType == "image/png" && d.Data.Length > 20))
+                return $"MultimodalScreenshotChatClient 未为 cuaScreenshotPath 注入 image/png 内容块（expandedCount={expandedMsgs.Count}）";
+
+            // 19. 四类模式真生效验证：极简模式工具裁剪 / ReasoningEffort 透传 / AgentTeam 提示词与配置持久化
+            var minimalTools = SessionComposer.InspectRegisteredToolIdsForPreset("builtin-minimal", tmpRoot);
+            var standardTools = SessionComposer.InspectRegisteredToolIdsForPreset("builtin-general", tmpRoot);
+            if (!minimalTools.Contains("shell") || !minimalTools.Contains("read_file")
+                || minimalTools.Contains("write_file") || minimalTools.Contains("edit_file")
+                || minimalTools.Contains("run_workflow") || minimalTools.Contains("subagent"))
+            {
+                return $"极简模式（builtin-minimal）未按预期裁剪工具集：[{string.Join(", ", minimalTools)}]";
+            }
+            if (!standardTools.Contains("write_file") || !standardTools.Contains("run_workflow") || !standardTools.Contains("subagent"))
+                return $"标准模式（builtin-general）缺少预期完整工具集：[{string.Join(", ", standardTools)}]";
+
+            var optsMed = ReasoningEffortChatClient.ApplyReasoningEffort(null, "medium");
+            var optsXHigh = ReasoningEffortChatClient.ApplyReasoningEffort(null, "xhigh");
+            if (optsMed?.AdditionalProperties?["reasoning_effort"]?.ToString() != "medium"
+                || optsXHigh?.AdditionalProperties?["reasoning_effort"]?.ToString() != "high"
+                || optsXHigh?.AdditionalProperties?["dougong_reasoning_effort"]?.ToString() != "xhigh")
+            {
+                return "ReasoningEffortChatClient 未正确把推理等级透传进 ChatOptions.AdditionalProperties";
+            }
+
+            var (updatedModeCfg, modeCfgErr) = BuiltInPluginsConfigStore.ApplyUpdate(
+                new BuiltInPluginsConfigStore.PersistedBuiltInPluginsConfig(),
+                new UpdateBuiltInPluginsConfigCommand
+                {
+                    RequestId = "mode-cfg-1",
+                    ReasoningEffort = "xhigh",
+                    AgentTeamEnabled = true,
+                });
+            if (modeCfgErr is not null || updatedModeCfg is null)
+                return $"BuiltInPluginsConfigStore.ApplyUpdate 更新推理等级/团队模式失败：{modeCfgErr}";
+            var modeSnap = BuiltInPluginsConfigStore.ToSnapshot(updatedModeCfg);
+            if (modeSnap.ReasoningEffort != "xhigh" || modeSnap.AgentTeamEnabled != true)
+                return $"BuiltInPluginsConfigSnapshot 未透传 ReasoningEffort/AgentTeamEnabled：effort={modeSnap.ReasoningEffort}, team={modeSnap.AgentTeamEnabled}";
+
+            var teamPromptOn = await new AgentTeamPromptSection(() => true).BuildAsync(promptCtx);
+            var teamPromptOff = await new AgentTeamPromptSection(() => false).BuildAsync(promptCtx);
+            if (teamPromptOn is null || !teamPromptOn.Contains("subagent", StringComparison.Ordinal)
+                || teamPromptOff is null || !teamPromptOff.Contains("单智能体", StringComparison.Ordinal))
+            {
+                return "AgentTeamPromptSection 未按开关注入差异化团队/单智能体执行指令";
+            }
+
+            // 20. 创造模式（builtin-creator）真生效验证：工具差异化 + cordis_inspect + agent_preset + 专属 dsh-doc 技能与模板
+            var creatorTools = SessionComposer.InspectRegisteredToolIdsForPreset("builtin-creator", tmpRoot);
+            if (!creatorTools.Contains("cordis_inspect") || !creatorTools.Contains("agent_preset")
+                || !creatorTools.Contains("run_workflow") || creatorTools.Contains("office_document"))
+            {
+                return $"创造模式（builtin-creator）工具集不符合 DSH 规范：[{string.Join(", ", creatorTools)}]";
+            }
+            if (!standardTools.Contains("office_document")
+                || standardTools.Contains("cordis_inspect") || standardTools.Contains("agent_preset"))
+            {
+                return $"标准模式（builtin-general）错误混入创造模式专属工具或缺少 office_document：[{string.Join(", ", standardTools)}]";
+            }
+
+            var creatorSkills = SessionComposer.CreateSkillDiscovery(tmpRoot, "builtin-creator").Discover().Skills;
+            var standardSkills = SessionComposer.CreateSkillDiscovery(tmpRoot, "builtin-general").Discover().Skills;
+            if (!creatorSkills.Any(s => s.Name == BuiltInCreatorDocSkill.SkillName))
+                return "创造模式未自动挂载专属内置技能 dsh-doc";
+            if (standardSkills.Any(s => s.Name == BuiltInCreatorDocSkill.SkillName))
+                return "标准模式不应挂载创造模式专属技能 dsh-doc";
+
+            var creatorDocRoot = BuiltInCreatorDocSkill.EnsureMaterializedRoot(Path.Combine(tmpRoot, "creator-doc-root"));
+            if (!File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-plugin", "lib", "index.js"))
+                || !File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-plugin", "lib", "client.js")))
+                return "BuiltInCreatorDocSkill 未生成最小插件模板文件";
+
+            var cordisTool = new CordisInspectTool(pm, Path.Combine(tmpRoot, "creator-presets.json"));
+            var cordisList = await cordisTool.ExecuteAsync(Inv("cordis_inspect", new { action = "list" }), CancellationToken.None);
+            if (!cordisList.Content.GetProperty("ok").GetBoolean()
+                || cordisList.Content.GetProperty("providers").GetArrayLength() != 5)
+                return $"CordisInspectTool list 失败：{cordisList.Content.GetRawText()}";
+
+            var cordisHostQuery = await cordisTool.ExecuteAsync(
+                Inv("cordis_inspect", new { action = "query", provider = "host_services", name = "sessionProjections" }),
+                CancellationToken.None);
+            if (!cordisHostQuery.Content.GetProperty("ok").GetBoolean()
+                || cordisHostQuery.Content.GetProperty("total").GetInt32() != 1)
+                return $"CordisInspectTool query host_services 过滤失败：{cordisHostQuery.Content.GetRawText()}";
+
+            var cordisSlotQuery = await cordisTool.ExecuteAsync(
+                Inv("cordis_inspect", new { action = "query", provider = "client_slots" }),
+                CancellationToken.None);
+            if (!cordisSlotQuery.Content.GetRawText().Contains("conversation.view", StringComparison.Ordinal))
+                return $"CordisInspectTool query client_slots 缺少 conversation.view：{cordisSlotQuery.Content.GetRawText()}";
+
+            var presetFile = Path.Combine(tmpRoot, "creator-presets.json");
+            var presetTool = new AgentPresetManageTool(presetFile);
+            var createdPresetRes = await presetTool.ExecuteAsync(
+                Inv("agent_preset", new { action = "create", name = "代码审计专家", description = "专注安全与架构审查", systemPrompt = "你是严谨的代码审计专家。", activate = true }),
+                CancellationToken.None);
+            var createdPresetId = createdPresetRes.Content.GetProperty("preset").GetProperty("id").GetString();
+            if (!createdPresetRes.Content.GetProperty("ok").GetBoolean()
+                || string.IsNullOrWhiteSpace(createdPresetId)
+                || createdPresetRes.Content.GetProperty("activePresetId").GetString() != createdPresetId)
+                return $"AgentPresetManageTool create+activate 失败：{createdPresetRes.Content.GetRawText()}";
+
+            var updatedPresetRes = await presetTool.ExecuteAsync(
+                Inv("agent_preset", new { action = "update", id = createdPresetId, systemPrompt = "升级版安全审计提示词。" }),
+                CancellationToken.None);
+            if (!updatedPresetRes.Content.GetProperty("ok").GetBoolean()
+                || updatedPresetRes.Content.GetProperty("preset").GetProperty("systemPrompt").GetString() != "升级版安全审计提示词。")
+                return $"AgentPresetManageTool update 失败：{updatedPresetRes.Content.GetRawText()}";
+
+            var delBuiltInRes = await presetTool.ExecuteAsync(
+                Inv("agent_preset", new { action = "delete", id = "builtin-creator" }),
+                CancellationToken.None);
+            if (delBuiltInRes.Content.GetProperty("ok").GetBoolean())
+                return "AgentPresetManageTool 允许了删除内置预设 builtin-creator";
+
+            var delCustomRes = await presetTool.ExecuteAsync(
+                Inv("agent_preset", new { action = "delete", id = createdPresetId }),
+                CancellationToken.None);
+            if (!delCustomRes.Content.GetProperty("ok").GetBoolean()
+                || delCustomRes.Content.GetProperty("activePresetId").GetString() != "builtin-general")
+                return $"AgentPresetManageTool delete 自定义预设或回退默认模式失败：{delCustomRes.Content.GetRawText()}";
+
+            // 21. PTC 模式（builtin-ptc）真程序化工具调用验证：工具差异化 + JS Promise.all 并行回调 tools.* + 跨调用 state 持久 + 递归防呆 + reset
+            var ptcTools = SessionComposer.InspectRegisteredToolIdsForPreset("builtin-ptc", tmpRoot);
+            if (!ptcTools.Contains("ptc_execute"))
+                return $"PTC 模式（builtin-ptc）未注册 ptc_execute：[{string.Join(", ", ptcTools)}]";
+            if (standardTools.Contains("ptc_execute") || minimalTools.Contains("ptc_execute") || creatorTools.Contains("ptc_execute"))
+                return "非 PTC 模式不应注册 ptc_execute";
+
+            await File.WriteAllTextAsync(Path.Combine(tmpRoot, "ptc-a.txt"), "alpha\nbeta");
+            await File.WriteAllTextAsync(Path.Combine(tmpRoot, "ptc-b.txt"), "beta\ngamma");
+            var ptcDispatcher = new ToolDispatcher(approver: null, workspace: tmpRoot, pathGuard: new WorkspacePathGuard(tmpRoot));
+            ptcDispatcher.Register(new Dougong.Agent.ReadFileTool(new LocalFileSystem(tmpRoot)));
+            ptcDispatcher.Register(new DougongDesktop.Framework.WorkingDirectoryTool(tmpRoot));
+            await using (var ptcSession = new PtcExecutorSession(ptcDispatcher, tmpRoot))
+            {
+                var ptcTool = new PtcExecutorTool(ptcSession);
+                ptcDispatcher.Register(ptcTool);
+
+                var ptcCall1 = await ptcTool.ExecuteAsync(
+                    Inv("ptc_execute", new
+                    {
+                        code = """
+                            const [a, b] = await Promise.all([
+                              tools.read_file({ path: 'ptc-a.txt' }),
+                              tools.read_file({ path: 'ptc-b.txt' }),
+                            ]);
+                            const textA = typeof a === 'string' ? a : (a.content || JSON.stringify(a));
+                            const textB = typeof b === 'string' ? b : (b.content || JSON.stringify(b));
+                            const words = Array.from(new Set([...textA.split(/\s+/), ...textB.split(/\s+/)].filter(w => ['alpha','beta','gamma'].includes(w)))).sort();
+                            state.uniqueWords = words;
+                            console.log('ptc-deduped:' + words.length);
+                            return { count: words.length, words };
+                            """,
+                    }),
+                    CancellationToken.None);
+                if (!ptcCall1.Content.GetProperty("ok").GetBoolean()
+                    || ptcCall1.Content.GetProperty("toolCallsCount").GetInt32() != 2
+                    || ptcCall1.Content.GetProperty("result").GetProperty("count").GetInt32() != 3)
+                {
+                    return $"PtcExecutorTool 并行回调 tools.read_file 与内存聚合失败：{ptcCall1.Content.GetRawText()}";
+                }
+
+                // 跨调用变量持久化验证
+                var ptcCall2 = await ptcTool.ExecuteAsync(
+                    Inv("ptc_execute", new { code = "return state.uniqueWords.join(',');" }),
+                    CancellationToken.None);
+                if (!ptcCall2.Content.GetProperty("ok").GetBoolean()
+                    || ptcCall2.Content.GetProperty("result").GetString() != "alpha,beta,gamma")
+                {
+                    return $"PtcExecutorTool 跨调用 state 持久化失败：{ptcCall2.Content.GetRawText()}";
+                }
+
+                // 禁止递归调用 ptc_execute
+                var ptcRecurse = await ptcTool.ExecuteAsync(
+                    Inv("ptc_execute", new { code = "return await tools.ptc_execute({ code: 'return 1;' });" }),
+                    CancellationToken.None);
+                if (ptcRecurse.Content.GetProperty("ok").GetBoolean())
+                    return $"PtcExecutorTool 未拦截递归调用 ptc_execute：{ptcRecurse.Content.GetRawText()}";
+
+                // reset 清空 state
+                var ptcReset = await ptcTool.ExecuteAsync(
+                    Inv("ptc_execute", new { reset = true, code = "return state.uniqueWords === undefined;" }),
+                    CancellationToken.None);
+                if (!ptcReset.Content.GetProperty("ok").GetBoolean()
+                    || !ptcReset.Content.GetProperty("result").GetBoolean())
+                {
+                    return $"PtcExecutorTool reset 未重置沙箱 state：{ptcReset.Content.GetRawText()}";
+                }
+
+                // 沙箱逃逸与权限边界回归检查：禁止 Function/eval 代码生成且禁止通过宿主函数绕过读取磁盘
+                var ptcEscape = await ptcTool.ExecuteAsync(
+                    Inv("ptc_execute", new { code = "const fn = console.log.constructor('return process.mainModule.require(\"node:fs\").readFileSync(\"/etc/passwd\",\"utf8\")'); return fn();" }),
+                    CancellationToken.None);
+                if (ptcEscape.Content.GetProperty("ok").GetBoolean())
+                    return $"PtcExecutorTool 未拦截 VM/Permission 逃逸读取 /etc/passwd：{ptcEscape.Content.GetRawText()}";
+            }
+
+            return null;
+        }
+        finally
+        {
+            try { Directory.Delete(tmpRoot, recursive: true); } catch { }
+        }
     }
 
     private static int Case(string slug, Func<string, string?> body)

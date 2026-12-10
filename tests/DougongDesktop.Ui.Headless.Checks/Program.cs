@@ -131,6 +131,17 @@ public static class Program
         failures += Check("automation-tasks-ipc-and-view", AutomationTasksIpcAndView);
         failures += Check("rightbar-toggle-anchored-and-dock-features-aligned", RightbarToggleAnchoredAndDockFeaturesAligned);
         failures += Check("composer-models-reflect-configured-providers-only", ComposerModelsReflectConfiguredProvidersOnly);
+        failures += Check("dsh-popups-stretch-buttons-and-clean-tooltips", DshPopupsStretchButtonsAndCleanTooltips);
+        failures += Check("settings-builtin-plugins-match-dsh-four-items", SettingsBuiltInPluginsMatchDshFourItems);
+        failures += Check("columns-animate-sidebar-and-rightbar-collapse", ColumnsAnimateSidebarAndRightbarCollapse);
+        failures += Check("experimental-plugins-ui-and-ipc-wired", ExperimentalPluginsUiAndIpcWired);
+        failures += Check("dsh-market-and-bundles-ui-flow", DshMarketAndBundlesUiFlow);
+        failures += Check("conversation-header-tabs-menu-and-stats-bar", ConversationHeaderTabsMenuAndStatsBar);
+        failures += Check("conversation-scroll-stable-and-jump-to-bottom-no-flicker", ConversationScrollStableAndJumpToBottomNoFlicker);
+        failures += Check("ui-polish-motion-modals-sidebar-tasks-and-palette", UiPolishMotionModalsSidebarTasksAndPalette);
+        failures += Check("composer-plus-command-menu-matches-dsh", ComposerPlusCommandMenuMatchesDsh);
+        failures += Check("sidebar-workspace-search-accepts-focus-and-text-input", SidebarWorkspaceSearchAcceptsFocusAndTextInput);
+        failures += Check("turn-completion-finalizes-streaming-cursor-and-shows-feedback-bar", TurnCompletionFinalizesStreamingCursorAndShowsFeedbackBar);
 
         Console.WriteLine();
         Console.WriteLine(failures == 0
@@ -267,6 +278,7 @@ public static class Program
     private static string? PluginsListLoadedOnly()
     {
         var view = new SettingsView();
+        view.SetGlobalInventoryExpanded(true);
 
         // 空列表：要给提示，不能只有一个 "0"
         view.SetPlugins([]);
@@ -986,10 +998,10 @@ public static class Program
             if (dock.DockPanes is null)
                 return "DOUGONG_UI_DOCK=1 时没有走 Dock 模式（Content 仍是 Tabs）";
 
-            if (dock.DockPanes.Count != 7)
-                return $"Dock pane 只有 {dock.DockPanes.Count} 个（期望 7）";
+            if (dock.DockPanes.Count != 6)
+                return $"Dock pane 只有 {dock.DockPanes.Count} 个（期望 6）";
 
-            foreach (var key in new[] { "files", "changes", "plan", "trajectory", "context", "terminal", "browser" })
+            foreach (var key in new[] { "files", "changes", "plan", "context", "terminal", "browser" })
                 if (!dock.DockPanes.ContainsKey(key))
                     return $"缺少 pane「{key}」";
 
@@ -2237,7 +2249,8 @@ public static class Program
 
         // 反馈条：真实使用 Arc FeedbackActions 且带 Leading CopyButton，与'自建按钮行'冲突。
         "feedback-bar-uses-arc-feedback-actions" =>
-            new FeedbackBar("m1", "reply", DateTimeOffset.Now).Inner.Leading is CopyButton
+            new FeedbackBar("m1", "reply", DateTimeOffset.Now).Inner.Leading is Control leading
+                && (leading is CopyButton || leading.GetLogicalDescendants().OfType<CopyButton>().Any())
                 ? "FeedbackBar 确由 Arc FeedbackActions + CopyButton 组成，与'无 CopyButton'冲突——断言能发现差异"
                 : null,
 
@@ -2359,6 +2372,36 @@ public static class Program
         // 输入框模型选择器只展示已配置/环境变量就绪提供商及其模型目录（对齐 dsh）。
         "composer-models-reflect-configured-providers-only" => VerifyComposerModelsConfiguredOnlyCounterProof(),
 
+        // 全仓弹窗不透明主题、侧栏/工作区整行按钮防居中与多余 ToolTip 清理。
+        "dsh-popups-stretch-buttons-and-clean-tooltips" => VerifyDshPopupsStretchButtonsAndCleanTooltipsCounterProof(),
+
+        // 设置 → 内置插件严格对齐 dsh 四大官方内置插件（子智能体 / 网页搜索与获取 / Agent 循环 / 终端）及校验/保存/IPC 契约。
+        "settings-builtin-plugins-match-dsh-four-items" => VerifySettingsBuiltInPluginsMatchDshCounterProof(),
+
+        // 左右栏折叠与展开必须具备 300ms cubic-bezier(0.4, 0, 0.2, 1) 平滑过渡动画而非瞬切。
+        "columns-animate-sidebar-and-rightbar-collapse" => VerifyColumnsAnimateCollapseCounterProof(),
+
+        // 实验性插件前端与 IPC 闭环：ExperimentalFlags / ImportSessionsCommand 往返、会话导入按钮、消息朗读按钮。
+        "experimental-plugins-ui-and-ipc-wired" => VerifyExperimentalPluginsUiAndIpcCounterProof(),
+
+        // M2 DSH 插件索引市场与组合包管理 UI 闭环：添加索引、卡片展示、安装来源确认框、流式日志与启停/卸载。
+        "dsh-market-and-bundles-ui-flow" => VerifyDshMarketAndBundlesUiFlowCounterProof(),
+
+        // 会话区域 DSH 三处对齐：顶栏「对话/轨迹/编队」标签页与视图切换、右上角「…」菜单与 Markdown/日志导出、底部 3 胶囊统计条。
+        "conversation-header-tabs-menu-and-stats-bar" => VerifyConversationHeaderTabsMenuAndStatsBarCounterProof(),
+
+        // P0/P1/P2 全栈 UI 精修：动效底座 + ReducedMotion 持久化、统一弹窗、侧栏 5 条水位折叠、文件拖拽浮层、自动化任务页抽屉与扩展命令面板。
+        "ui-polish-motion-modals-sidebar-tasks-and-palette" => VerifyUiPolishCounterProof(),
+
+        // 输入框左侧「+」按钮 1:1 对齐 DSH：隐藏旧 PART_Plus，挂载 28×28 圆形「添加文件或调用指令」按钮，弹出「添加 / 指令」双分组 8 项命令浮层。
+        "composer-plus-command-menu-matches-dsh" => VerifyComposerPlusCommandMenuCounterProof(),
+
+        // 左侧工作区搜索框必须挂载完整 TextBox 模板（含 PART_TextPresenter），展开后可正常聚焦并接收文本输入实时过滤。
+        "sidebar-workspace-search-accepts-focus-and-text-input" => VerifySidebarWorkspaceSearchInputCounterProof(),
+
+        // 回合结束时必须立即收尾流式助手条目（移除 MarkdownStream 光标并挂载尾部 FeedbackBar 与用量），无需切会话重开。
+        "turn-completion-finalizes-streaming-cursor-and-shows-feedback-bar" => VerifyTurnCompletionFinalizesStreamingCounterProof(),
+
         _ => null,
     };
 
@@ -2455,10 +2498,21 @@ public static class Program
         return dock;
     }
 
-    /// <summary>助手反馈行必须由 Arc FeedbackActions 驱动，带复制按钮、时间戳与真实提交回调。</summary>
+    /// <summary>助手反馈行必须由 Arc FeedbackActions 驱动，并完整对齐 DSH 尾行（复制 + 赞/踩 + 上下文跳转 + 分支 + 本轮用量 + 日期感知时间戳）。</summary>
     private static string? FeedbackBarUsesArcFeedbackActions()
     {
-        var bar = new FeedbackBar("msg-42", "助手回复正文", DateTimeOffset.Now);
+        var now = new DateTimeOffset(2026, 12, 9, 15, 30, 0, TimeSpan.FromHours(8));
+        var earlierSameYear = new DateTimeOffset(2026, 12, 7, 15, 31, 0, TimeSpan.FromHours(8));
+        var prevYear = new DateTimeOffset(2025, 12, 7, 15, 31, 0, TimeSpan.FromHours(8));
+        if (FeedbackBar.FormatMessageClock(now, now) != "15:30")
+            return $"当日时间戳格式不符预期：{FeedbackBar.FormatMessageClock(now, now)}";
+        if (FeedbackBar.FormatMessageClock(earlierSameYear, now) != "12月7日 15:31")
+            return $"同年跨日时间戳格式不符预期：{FeedbackBar.FormatMessageClock(earlierSameYear, now)}";
+        if (FeedbackBar.FormatMessageClock(prevYear, now) != "2025年12月7日 15:31")
+            return $"跨年时间戳格式不符预期：{FeedbackBar.FormatMessageClock(prevYear, now)}";
+
+        var turnUsage = new TurnUsageInfo("turn-42", "deepseek-chat", 1_960_000, 40_000, CacheReadTokens: 1_920_000, TotalTokens: 2_000_000);
+        var bar = new FeedbackBar("msg-42", "助手回复正文", earlierSameYear, turnId: "turn-42", isTurnTail: true, branchAvailable: true, turnUsage: turnUsage);
         var actions = bar.Inner;
 
         if (actions.MessageId != "msg-42")
@@ -2468,12 +2522,47 @@ public static class Program
         if (actions.FeedbackHandler is null)
             return "FeedbackHandler 为 null：控件会退回模拟发送模式";
 
-        if (actions.Leading is not CopyButton copy || copy.Value != "助手回复正文")
+        var copy = actions.Leading as CopyButton
+            ?? (actions.Leading as Control)?.GetLogicalDescendants().OfType<CopyButton>().SingleOrDefault();
+        if (copy is null || copy.Value != "助手回复正文")
             return "FeedbackActions.Leading 缺少绑定正文的 Arc CopyButton";
         if (Math.Abs(copy.ResetAfter.TotalMilliseconds - ConversationMetrics.CopyFeedbackMs) > 0.5)
             return $"助手复制按钮 ResetAfter 期望 {ConversationMetrics.CopyFeedbackMs}ms，实际 {copy.ResetAfter.TotalMilliseconds}ms";
-        if (actions.Trailing is not TextBlock { Text.Length: > 0 })
-            return "FeedbackActions.Trailing 缺少时间戳";
+
+        var trailing = actions.Trailing as Control;
+        var timestampTb = trailing?.GetLogicalDescendants().OfType<TextBlock>()
+            .FirstOrDefault(tb => Avalonia.Automation.AutomationProperties.GetAutomationId(tb) == "FeedbackTimestamp");
+        if (timestampTb is null || string.IsNullOrEmpty(timestampTb.Text))
+            return "FeedbackActions.Trailing 缺少日期感知时间戳 FeedbackTimestamp";
+
+        var jumpBtn = trailing?.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "FeedbackContextJumpButton");
+        var branchBtn = trailing?.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "FeedbackBranchButton");
+        var usageBtn = trailing?.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "FeedbackTurnUsageButton");
+        if (jumpBtn is null || branchBtn is null || usageBtn is null)
+            return "FeedbackActions.Trailing 缺少 DSH 尾行三件套（上下文跳转 / 分支 / 本轮用量）";
+        if (bar.TurnUsageText != "用量 2M tok")
+            return $"本轮用量胶囊文案不符预期：{bar.TurnUsageText}";
+
+        string? jumpedItem = null;
+        (string? TurnId, string ItemId)? branched = null;
+        bar.ContextJumpRequested += id => jumpedItem = id;
+        bar.BranchRequested += (tid, id) => branched = (tid, id);
+        jumpBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        branchBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (jumpedItem != "msg-42")
+            return $"点击上下文跳转按钮未派发 ContextJumpRequested（实际 {jumpedItem ?? "null"}）";
+        if (branched is null || branched.Value.TurnId != "turn-42" || branched.Value.ItemId != "msg-42")
+            return $"点击分支按钮未派发 BranchRequested（实际 {branched}）";
+
+        // 不可分支态必须拦截点击
+        branched = null;
+        bar.SetBranchAvailable(false);
+        branchBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (branched is not null)
+            return "branchAvailable=false 时点击分支按钮不应派发 BranchRequested";
 
         string? gotId = null;
         DougongDesktop.Ipc.FeedbackRating gotRating = DougongDesktop.Ipc.FeedbackRating.None;
@@ -2916,58 +3005,102 @@ public static class Program
     }
 
     /// <summary>
-    /// 右栏「轨迹」tab（P8d D4）：必须由 Arc <see cref="AgentTimeline"/> 承载，带中文化标签、
-    /// 三类耗时段、多轮切换 <see cref="SegmentedControl"/> 与 live 状态切换。
+    /// 中区「轨迹」视图（1:1 对齐 DSH <c>ui-trajectory</c>）：验证顶置工具栏（时长/轮次/调用/子调用/搜索）、
+    /// 3 泳道时间线概览（输入/模型/工具）、分轮事件账本与右侧「事件详情」抽屉，并确认右栏不再重复注册「轨迹」标签。
     /// </summary>
     private static string? TrajectoryPanelUsesArcAgentTimeline()
     {
         using var dock = new RightDock();
-        var store = BuildSampleTrajectoryStore();
-        dock.ApplyTrajectory(store.BuildViews());
-        dock.SelectTab(RightDock.Keys.Trajectory);
+        if (dock.TabRegistry.ResolveAll().Any(t => string.Equals(t.Key, "trajectory", StringComparison.Ordinal)))
+            return "RightDock 不应再重复注册「轨迹」tab（已对齐 DSH 归属会话顶栏）";
 
-        var panel = dock.Trajectory;
-        if (panel is null)
-            return "切到 RightDock 轨迹 tab 后 TrajectoryPanel 仍为 null";
-
-        var timeline = panel.GetLogicalDescendants().OfType<AgentTimeline>().FirstOrDefault();
-        if (timeline is null)
-            return "TrajectoryPanel 里没有找到 Arc AgentTimeline 控件";
-
-        if (timeline.Labels.Thinking != "思考" || timeline.Labels.ToolCall != "工具调用" || timeline.Labels.Waiting != "等待")
-            return $"AgentTimeline.Labels 未中文化（Thinking={timeline.Labels.Thinking}）";
-
-        if (panel.TurnCount != 2)
-            return $"期望 2 轮轨迹，实际 {panel.TurnCount}";
-
-        // 默认跟随最新一轮（第 2 轮为运行中 → IsLive=true）
-        if (!timeline.IsLive)
-            return "最新轮次处于 Running 时，AgentTimeline.IsLive 应为 true";
-
-        // 切回第 1 轮（已完成 + 含子智能体）→ IsLive=false，2 个智能体，含 Thinking/Waiting/Tool 与 2 条 Handoff
-        panel.SelectTurn(0);
-        if (timeline.IsLive)
-            return "切到已完成轮次后，AgentTimeline.IsLive 应切回 false";
-
-        var run = timeline.Run;
-        if (run is null)
-            return "AgentTimeline.Run 为 null";
-        if (run.Agents.Count != 2)
-            return $"第 1 轮 Run.Agents 期望 2，实际 {run.Agents.Count}";
-        if (!run.Spans.Any(s => s.Kind == AgentTimelineSpanKind.Thinking)
-            || !run.Spans.Any(s => s.Kind == AgentTimelineSpanKind.Waiting)
-            || !run.Spans.Any(s => s.Kind == AgentTimelineSpanKind.Tool))
+        var view = new ConversationView();
+        var win = new Window { Width = 1180, Height = 760, Content = view };
+        try
         {
-            return "第 1 轮 Run.Spans 未同时包含 Thinking / Waiting / Tool 三种段";
+            win.Show();
+            var store = BuildSampleTrajectoryStore();
+            view.TrajectoryView.ApplyTurns(store.BuildViews());
+            view.SelectSessionTab(ConversationView.SessionTabs.Trajectory);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var panel = view.TrajectoryView;
+            if (panel.TurnCount != 2)
+                return $"期望 2 轮轨迹，实际 {panel.TurnCount}";
+            if (panel.EventCount < 5)
+                return $"轨迹账本事件数过少：{panel.EventCount}";
+
+            var toolbar = panel.GetVisualDescendants().FirstOrDefault(c =>
+                Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "TrajectoryToolbar");
+            var timeline = panel.GetVisualDescendants().FirstOrDefault(c =>
+                Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "TrajectoryTimeline");
+            var table = panel.GetVisualDescendants().FirstOrDefault(c =>
+                Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "TrajectoryTable");
+            var searchBox = panel.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(c =>
+                Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "TrajectorySearchInput");
+            if (toolbar is null || timeline is null || table is null || searchBox is null)
+                return "轨迹视图缺少 DSH 工具栏 / 3 泳道时间线 / 账本表格 / 搜索框";
+
+            var texts = CollectTexts(panel);
+            foreach (var required in new[] { "时长", "轮次", "调用", "子调用", "输入", "模型", "工具" })
+            {
+                if (!texts.Any(t => t == required))
+                    return $"轨迹视图缺少 DSH 文案「{required}」";
+            }
+
+            // 切换实际时长模式
+            panel.SetActualDurationMode(true);
+            if (!panel.IsActualDurationMode)
+                return "切换时长比例模式失败";
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 验证布局几何：工具栏/时间线/事件行均撑满容器宽且各列水平顺序严格递增不重叠
+            if (toolbar.Bounds.Height < 30 || toolbar.Bounds.Width < 600)
+                return $"轨迹工具栏尺寸异常：{toolbar.Bounds.Width:0}x{toolbar.Bounds.Height:0}";
+            if (timeline.Bounds.Height < 48 || timeline.Bounds.Width < 600)
+                return $"轨迹时间线尺寸异常：{timeline.Bounds.Width:0}x{timeline.Bounds.Height:0}";
+            var tc1Row = panel.GetVisualDescendants().OfType<Border>().FirstOrDefault(b =>
+                Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "TrajectoryRow_tc1");
+            if (tc1Row is null || tc1Row.Bounds.Width < 500 || tc1Row.Bounds.Height < 28)
+                return $"轨迹事件行 tc1 布局坍缩或未撑满：{tc1Row?.Bounds.Width:0}x{tc1Row?.Bounds.Height:0}";
+            if (tc1Row.Child is Grid rowGrid && rowGrid.Children.Count == 4)
+            {
+                var xs = rowGrid.Children.Select(c => c.Bounds.Left).ToArray();
+                if (!(xs[0] < xs[1] && xs[1] < xs[2] && xs[2] < xs[3]))
+                    return $"轨迹事件行 4 列水平排布错乱：[{string.Join(", ", xs.Select(x => x.ToString("0")))}]";
+            }
+
+            // 选中工具事件应打开右侧「事件详情」抽屉并可关闭
+            panel.SelectEvent("tc1");
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (!panel.IsDetailDrawerOpen || panel.SelectedEventId != "tc1")
+                return "选中工具事件后未打开右侧「事件详情」抽屉";
+            var drawer = panel.GetVisualDescendants().OfType<Border>().FirstOrDefault(b =>
+                Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "TrajectoryDetailDrawer");
+            if (drawer is null || drawer.Bounds.Width < 340 || drawer.Bounds.Height < 300)
+                return $"轨迹详情抽屉尺寸异常：{drawer?.Bounds.Width:0}x{drawer?.Bounds.Height:0}";
+            var drawerTexts = CollectTexts(panel);
+            if (!drawerTexts.Any(t => t == "参数") || !drawerTexts.Any(t => t == "结果"))
+                return "工具事件详情抽屉缺少「参数 / 结果」标签";
+
+            panel.CloseDetailDrawer();
+            if (panel.IsDetailDrawerOpen)
+                return "关闭详情抽屉失败";
+
+            // 搜索过滤不崩溃
+            panel.SetSearchQuery("read");
+            Dispatcher.UIThread.RunJobs();
+            panel.SetSearchQuery(string.Empty);
+
+            return null;
         }
-        if (run.Handoffs.Count != 2)
-            return $"第 1 轮 Run.Handoffs 期望 2，实际 {run.Handoffs.Count}";
-
-        var options = panel.TurnPicker.Items.OfType<SegmentedOption>().ToArray();
-        if (options.Length != 2)
-            return $"多轮切换器应有 2 个 SegmentedOption，实际 {options.Length}";
-
-        return null;
+        finally
+        {
+            win.Close();
+        }
     }
 
     private static TrajectorySessionStore BuildSampleTrajectoryStore()
@@ -3010,11 +3143,11 @@ public static class Program
 
     private static string? VerifyTrajectoryPanelCounterProof()
     {
-        using var dock = new RightDock();
-        dock.ApplyTrajectory(BuildSampleTrajectoryStore().BuildViews());
-        dock.SelectTab(RightDock.Keys.Trajectory);
-        return dock.Trajectory?.Timeline.Labels.Thinking == "思考"
-            ? "RightDock 轨迹 tab 确由中文化的 Arc AgentTimeline 驱动，与'未接入 AgentTimeline'的错期望冲突——断言能发现差异"
+        var panel = new TrajectoryPanel();
+        panel.ApplyTurns(BuildSampleTrajectoryStore().BuildViews());
+        panel.SelectEvent("tc1");
+        return panel.TurnCount == 2 && panel.IsDetailDrawerOpen
+            ? "TrajectoryPanel 确已按 DSH ui-trajectory 渲染多轮账本与详情抽屉，与'未接入轨迹视图'的错期望冲突——断言能发现差异"
             : null;
     }
 
@@ -3151,22 +3284,28 @@ public static class Program
         owner.Initialize("/work/beta", ["/work/beta", "/work/alpha"], SessionListMode.Grouped, isReady: true);
         owner.SyncSessions(sessions);
 
-        // 分组模式：nav(无标题) + beta(活动工作区置顶，1 条) + alpha(2 条)
+        // 默认工作区路径展示名必须为「默认工作区」（1:1 对齐 DSH）
+        if (WorkspaceCatalog.DisplayNameOf(WorkspaceCatalog.GetDefaultWorkspacePath()) != WorkspaceCatalog.DefaultWorkspaceDisplayName)
+            return $"默认工作区展示名期望「{WorkspaceCatalog.DefaultWorkspaceDisplayName}」，实际「{WorkspaceCatalog.DisplayNameOf(WorkspaceCatalog.GetDefaultWorkspacePath())}」";
+
+        // 分组模式：nav(无标题) + 单个「工作区」分区，内部含 2 个工作区文件夹节点（beta 置顶含 1 条、alpha 含 2 条）
         var grouped = SidebarView.Build(sessions, null, null, _ => { }, owner);
         var wsSections = grouped.Sections.Where(s => s.Header is not null).ToArray();
-        if (wsSections.Length != 2)
-            return $"分组模式期望 2 个工作区分区（beta/alpha），实际 {wsSections.Length}";
-        if (wsSections[0].Header?.ToString() != "beta" || wsSections[0].Items.Count != 1)
-            return $"活动工作区 beta 应排第一且含 1 条会话（实际 {wsSections[0].Header} / {wsSections[0].Items.Count}）";
-        if (wsSections[1].Header?.ToString() != "alpha" || wsSections[1].Items.Count != 2)
-            return $"工作区 alpha 应排第二且含 2 条会话（实际 {wsSections[1].Header} / {wsSections[1].Items.Count}）";
+        if (wsSections.Length != 1 || wsSections[0].Header?.ToString() != "工作区")
+            return $"分组模式顶层分区应为单个「工作区」，实际 {wsSections.Length} 个（{wsSections.FirstOrDefault()?.Header}）";
+        if (wsSections[0].Items.Count != 2)
+            return $"「工作区」分区下期望 2 个工作区文件夹（beta/alpha），实际 {wsSections[0].Items.Count}";
+        if (wsSections[0].Items[0].Label != "beta" || wsSections[0].Items[0].Items.Count != 1)
+            return $"活动工作区 beta 应排第一且含 1 条子会话（实际 {wsSections[0].Items[0].Label} / {wsSections[0].Items[0].Items.Count}）";
+        if (wsSections[0].Items[1].Label != "alpha" || wsSections[0].Items[1].Items.Count != 2)
+            return $"工作区 alpha 应排第二且含 2 条子会话（实际 {wsSections[0].Items[1].Label} / {wsSections[0].Items[1].Items.Count}）";
 
-        // 切扁平模式：单个「全部会话」分区，按 UpdatedAt 倒序（s2 → s3 → s1），带工作区前缀
+        // 切扁平模式（单列表）：单个「会话」分区（1:1 对齐 DSH section.sessions），按 UpdatedAt 倒序（s2 → s3 → s1），带工作区前缀
         owner.SetListMode(SessionListMode.Flat);
         var flat = SidebarView.Build(sessions, null, null, _ => { }, owner);
         var flatSections = flat.Sections.Where(s => s.Header is not null).ToArray();
-        if (flatSections.Length != 1 || flatSections[0].Header?.ToString() != "全部会话")
-            return $"扁平模式期望单个「全部会话」分区，实际 {flatSections.Length} 个（{flatSections.FirstOrDefault()?.Header}）";
+        if (flatSections.Length != 1 || flatSections[0].Header?.ToString() != "会话")
+            return $"扁平模式期望单个「会话」分区，实际 {flatSections.Length} 个（{flatSections.FirstOrDefault()?.Header}）";
 
         var keys = flatSections[0].Items.Select(i => i.Key).ToArray();
         if (!keys.SequenceEqual(["s2", "s3", "s1"]))
@@ -3174,6 +3313,108 @@ public static class Program
 
         if (flatSections[0].Items[0].Label?.Contains("[alpha]", StringComparison.Ordinal) != true)
             return $"多工作区扁平模式应带工作区标签前缀（实际 {flatSections[0].Items[0].Label}）";
+
+        // 视图选项菜单 1:1 对齐 DSH ViewOptionsMenu（3 分组标题 + 8 选项）
+        var viewMenu = SidebarView.BuildViewOptionsMenuEntries(owner);
+        var sectionLabels = viewMenu.Where(e => e.IsSectionLabel).Select(e => e.Label).ToArray();
+        if (!sectionLabels.SequenceEqual(["分组方式", "排序方式", "筛选会话"]))
+            return $"视图选项菜单分组标题不匹配：{string.Join(", ", sectionLabels)}";
+        var optionLabels = viewMenu.Where(e => !e.IsSectionLabel && !e.IsSeparator).Select(e => e.Label).ToArray();
+        if (!optionLabels.SequenceEqual(["按工作区", "按工作区树", "单列表", "手动排序", "最近更新", "隐藏已归档", "全部对话（显示已归档）", "仅显示已归档"]))
+            return $"视图选项菜单选项不匹配：{string.Join(", ", optionLabels)}";
+
+        // 按工作区树：子工作区 /work/alpha/sub 嵌套在父工作区 /work/alpha 下，且新登记的空工作区 /work/empty 保留可见
+        var nestedSessions = new SessionSummary[]
+        {
+            new("s1", "旧任务", "/work/alpha", now.AddHours(-3), 4, false),
+            new("s2", "新任务", "/work/alpha", now.AddMinutes(-10), 6, false),
+            new("s4", "子仓任务", "/work/alpha/sub", now.AddMinutes(-5), 2, false),
+        };
+        owner.Initialize("/work/alpha", ["/work/alpha", "/work/alpha/sub", "/work/empty"], SessionListMode.WorkspaceTree, isReady: true);
+        var treeSidebar = SidebarView.Build(nestedSessions, null, null, _ => { }, owner);
+        var treeRoot = treeSidebar.Sections.FirstOrDefault(s => s.Header?.ToString() == "工作区");
+        if (treeRoot is null || treeRoot.Items.Count != 2)
+            return $"按工作区树应有 2 个顶层节点（alpha 含子仓 + empty），实际 {treeRoot?.Items.Count}";
+        if (treeRoot.Items[0].Label != "alpha" || !treeRoot.Items[0].Items.Any(i => i.Label == "sub"))
+            return "按工作区树未能将 /work/alpha/sub 嵌套在 /work/alpha 之下";
+        if (treeRoot.Items[1].Label != "empty")
+            return $"已添加的空工作区未显示在工作区列表中（实际 {treeRoot.Items[1].Label}）";
+
+        // 置顶 + 归档筛选（Default / Show / Only）与已归档拦截
+        owner.SetListMode(SessionListMode.Flat);
+        owner.TogglePinSession("s1"); // s1 虽较旧，置顶后应排在最前
+        var pinnedFlat = SidebarView.Build(nestedSessions, null, null, _ => { }, owner);
+        var pinnedOrder = pinnedFlat.Sections.First(s => s.Header?.ToString() == "会话").Items.Select(i => i.Key).ToArray();
+        if (pinnedOrder[0] != "s1")
+            return $"置顶会话 s1 应排在第一位，实际 [{string.Join(", ", pinnedOrder)}]";
+
+        owner.SetArchived("s2", true);
+        var hiddenArchived = SidebarView.Build(nestedSessions, null, null, _ => { }, owner);
+        if (hiddenArchived.Sections.First(s => s.Header?.ToString() == "会话").Items.Any(i => i.Key == "s2"))
+            return "隐藏已归档模式下仍显示已归档会话 s2";
+
+        owner.SetArchivedFilter(ArchivedFilter.Show);
+        var showArchived = SidebarView.Build(nestedSessions, null, null, _ => { }, owner);
+        var archivedItem = showArchived.Sections.First(s => s.Header?.ToString() == "会话").Items.FirstOrDefault(i => i.Key == "s2");
+        if (archivedItem is null || archivedItem.Badge != "已归档")
+            return $"全部对话（显示已归档）模式下 s2 应带「已归档」徽标（实际 {archivedItem?.Badge ?? "(null)"}）";
+
+        owner.SetArchivedFilter(ArchivedFilter.Only);
+        var onlyArchived = SidebarView.Build(nestedSessions, null, null, _ => { }, owner);
+        var onlyKeys = onlyArchived.Sections.First(s => s.Header?.ToString() == "会话").Items.Select(i => i.Key).ToArray();
+        if (!onlyKeys.SequenceEqual(["s2"]))
+            return $"仅显示已归档模式应仅保留 [s2]，实际 [{string.Join(", ", onlyKeys)}]";
+
+        owner.SetArchived("s2", false);
+        var emptyArchived = SidebarView.Build(nestedSessions, null, null, _ => { }, owner);
+        var emptyLabels = emptyArchived.Sections.First(s => s.Header?.ToString() == "会话").Items.Select(i => i.Label).ToArray();
+        if (!emptyLabels.Contains("暂无已归档会话") || !emptyLabels.Contains("查看其他会话"))
+            return $"仅显示已归档空态文案不匹配 DSH：{string.Join(", ", emptyLabels)}";
+
+        // 内联展开搜索：点放大镜隐藏标题并展开搜索框，输入后合并本地匹配与 Host 全文命中摘要，收起恢复原列表
+        owner.SetArchivedFilter(ArchivedFilter.Default);
+        owner.SetListMode(SessionListMode.Grouped);
+        var searchCtrl = new SidebarWorkspaceSearchController();
+        var searchSidebar = SidebarView.Build(nestedSessions, null, null, _ => { }, owner, searchController: searchCtrl);
+        var win = new Window { Width = 320, Height = 640, Content = searchSidebar };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var searchBtn = searchSidebar.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "SidebarWorkspaceSearchButton");
+            if (searchBtn is null) return "工作区标题栏缺少搜索按钮 SidebarWorkspaceSearchButton";
+
+            searchBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var searchInput = searchSidebar.GetVisualDescendants().OfType<TextBox>()
+                .FirstOrDefault(t => Avalonia.Automation.AutomationProperties.GetAutomationId(t) == "SidebarWorkspaceSearchInput");
+            if (!searchCtrl.IsExpanded || searchInput is null)
+                return "点击搜索按钮后未内联展开工作区搜索输入框";
+
+            searchInput.Text = "关键词";
+            Dispatcher.UIThread.RunJobs();
+            searchCtrl.ApplyHostSearchResults("关键词", [new SessionSearchHit("s1", "命中了关键词上下文片段")], hasMore: false);
+            Dispatcher.UIThread.RunJobs();
+
+            var wsSec = searchSidebar.Sections.Last();
+            if (wsSec.Items.Count != 1 || wsSec.Items[0].Key != "s1"
+                || wsSec.Items[0].Label?.Contains("命中了关键词上下文片段", StringComparison.Ordinal) != true)
+                return $"内联搜索合并 Host 全文结果失败：{string.Join(", ", wsSec.Items.Select(i => i.Label))}";
+
+            searchCtrl.SetSearchExpanded(false);
+            Dispatcher.UIThread.RunJobs();
+            if (searchCtrl.IsExpanded || wsSec.Header?.ToString() != "工作区")
+                return "收起内联搜索后未恢复「工作区」标题";
+        }
+        finally
+        {
+            win.Close();
+        }
 
         return null;
     }
@@ -3189,9 +3430,9 @@ public static class Program
         var owner = new WorkspacePickerOwner();
         owner.Initialize("/work/alpha", null, SessionListMode.Grouped, isReady: true);
         var grouped = SidebarView.Build(sessions, null, null, _ => { }, owner);
-        var sectionCount = grouped.Sections.Count(s => s.Header is not null);
-        return sectionCount == 2
-            ? "侧栏分组模式确已拆出 2 个工作区分区，与'固定单分区'的错期望冲突——断言能发现差异"
+        var wsSection = grouped.Sections.FirstOrDefault(s => s.Header?.ToString() == "工作区");
+        return wsSection is not null && wsSection.Items.Count == 2
+            ? "侧栏分组模式确已在「工作区」分区下拆出 2 个工作区文件夹，与'固定扁平单列表'的错期望冲突——断言能发现差异"
             : null;
     }
 
@@ -3357,10 +3598,10 @@ public static class Program
         AppShell.DeclareSlots(slots);
         dock.BindPluginSlot(slots);
 
-        if (dock.TabRegistry.ResolveAll().Count != 7)
-            return $"内置 tab 注册数期望 7，实际 {dock.TabRegistry.ResolveAll().Count}";
+        if (dock.TabRegistry.ResolveAll().Count != 6)
+            return $"内置 tab 注册数期望 6，实际 {dock.TabRegistry.ResolveAll().Count}";
 
-        // 1) 插件经 rightdock.tabs 槽位动态注入第 8 个 tab
+        // 1) 插件经 rightdock.tabs 槽位动态注入第 7 个 tab
         var pluginTemplate = new Avalonia.Controls.Templates.FuncDataTemplate(
             _ => true,
             (_, _) => new TextBlock { Text = "插件指标面板内容" });
@@ -3369,8 +3610,8 @@ public static class Program
             ReservedSlots.RightDockTabs,
             new SlotOccupant("ext.metrics", Priority: 500, pluginTemplate, Key: "metrics"));
 
-        if (dock.TabRegistry.ResolveAll().Count != 8)
-            return $"注入插件 tab 后注册数期望 8，实际 {dock.TabRegistry.ResolveAll().Count}";
+        if (dock.TabRegistry.ResolveAll().Count != 7)
+            return $"注入插件 tab 后注册数期望 7，实际 {dock.TabRegistry.ResolveAll().Count}";
 
         dock.SelectTab("metrics");
         if (dock.ActiveTab != "metrics")
@@ -3412,7 +3653,7 @@ public static class Program
         using var dock = new RightDock();
 
         dock.SwitchSessionSurface("sess-a");
-        dock.SelectTab(RightDock.Keys.Trajectory);
+        dock.SelectTab(RightDock.Keys.Changes);
 
         dock.SwitchSessionSurface("sess-b");
         if (dock.ActiveTab != RightDock.Keys.Files)
@@ -3420,8 +3661,8 @@ public static class Program
         dock.SelectTab(RightDock.Keys.Plan);
 
         dock.SwitchSessionSurface("sess-a");
-        if (dock.ActiveTab != RightDock.Keys.Trajectory)
-            return $"切回 sess-a 应恢复 trajectory，实际 {dock.ActiveTab}";
+        if (dock.ActiveTab != RightDock.Keys.Changes)
+            return $"切回 sess-a 应恢复 changes，实际 {dock.ActiveTab}";
 
         dock.SwitchSessionSurface("sess-b");
         if (dock.ActiveTab != RightDock.Keys.Plan)
@@ -3445,11 +3686,11 @@ public static class Program
     {
         using var dock = new RightDock();
         dock.SwitchSessionSurface("s1");
-        dock.SelectTab(RightDock.Keys.Trajectory);
+        dock.SelectTab(RightDock.Keys.Changes);
         dock.SwitchSessionSurface("s2");
         dock.SelectTab(RightDock.Keys.Plan);
         dock.SwitchSessionSurface("s1");
-        return dock.ActiveTab == RightDock.Keys.Trajectory
+        return dock.ActiveTab == RightDock.Keys.Changes
             ? "RightDock 确已按会话独立恢复停靠 tab，与'全局单一状态'冲突——断言能发现差异"
             : null;
     }
@@ -3546,23 +3787,98 @@ public static class Program
     }
 
     /// <summary>
-    /// 插件管理页结构、目录操作与扫描诊断（P8e E1）：验证 Arc SettingsPage 3 分区、
-    /// SegmentedOption 筛选器、目录动作按钮与诊断过滤（Skipped 不展示，Loaded/Rejected/Failed 如实展示）。
+    /// 插件管理页结构、DSH 三分组内容、内置四项详情、实验性开关与扫描诊断（对齐 dsh ui-plugin-manager）：
+    /// 验证单列 ScrollArea 骨架、内置插件配置 4 项、实验性插件与「更多」子页、动态「发现/连接器」标签、
+    /// 筛选器、目录动作按钮与诊断过滤（Skipped 不展示，Loaded/Rejected/Failed 如实展示）。
     /// </summary>
     private static string? PluginsViewShowsLoadDiagnosticsAndActions()
     {
         var view = new PluginsView();
 
-        var page = view.GetLogicalChildren().OfType<SettingsPage>().FirstOrDefault();
-        if (page is null)
-            return "PluginsView 的根不是 Arc SettingsPage";
+        if (view.Content is not Grid rootGrid || rootGrid.Children.Count < 2 || rootGrid.Children[0] is not ScrollArea)
+            return $"PluginsView 根应为承载 DSH 单列 ScrollArea 与添加插件弹窗的 Grid，实际 {view.Content?.GetType().Name ?? "null"}";
+        if (view.IsAddPluginModalOpen)
+            return "PluginsView 初始状态下「添加插件」弹窗不应打开";
 
-        var sections = page.GetLogicalChildren().OfType<SettingsSection>().ToArray();
-        if (sections.Length != 4)
-            return $"PluginsView 期望 4 个 SettingsSection（含插件市场），实际 {sections.Length}";
-        if (sections.Any(s => s.Content is null))
-            return "PluginsView 存在空内容的 SettingsSection";
+        // 1. 验证精确对齐 DSH 4 项内置插件卡片顺序与页内详情保存
+        var expectedBuiltInIds = new[]
+        {
+            $"PluginsBuiltInCard_{SettingsView.BuiltInPluginIds.Subagent}",
+            $"PluginsBuiltInCard_{SettingsView.BuiltInPluginIds.WebSearch}",
+            $"PluginsBuiltInCard_{SettingsView.BuiltInPluginIds.AgentLoop}",
+            $"PluginsBuiltInCard_{SettingsView.BuiltInPluginIds.Shell}",
+        };
+        var builtInCards = view.GetLogicalDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .Where(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b)?.StartsWith("PluginsBuiltInCard_", StringComparison.Ordinal) == true)
+            .ToArray();
+        var actualBuiltInIds = builtInCards.Select(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b)).ToArray();
+        if (!actualBuiltInIds.SequenceEqual(expectedBuiltInIds))
+            return $"插件页「内置插件配置」卡片与 dsh 四项不符：实际=[{string.Join(", ", actualBuiltInIds)}]";
 
+        UpdateBuiltInPluginsConfigCommand? savedCmd = null;
+        view.BuiltInPluginsUpdateRequested += cmd => savedCmd = cmd;
+        builtInCards[3].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (view.ActiveBuiltInPluginId != SettingsView.BuiltInPluginIds.Shell)
+            return "点击插件页「终端」卡片未进入页内详情配置页";
+        var shellTimeout = view.GetLogicalDescendants().OfType<TKCode.Arc.Input>()
+            .FirstOrDefault(i => Avalonia.Automation.AutomationProperties.GetAutomationId(i) == "PluginsShellTimeoutInput");
+        var detailSave = view.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsBuiltInSaveButton");
+        if (shellTimeout is null || detailSave is null)
+            return "插件页「终端」详情页缺少超时输入框或保存按钮";
+        shellTimeout.Text = "150000";
+        detailSave.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (savedCmd?.Shell?.TimeoutMs != 150_000)
+            return $"插件页「终端」保存未发出正确更新命令（actual={savedCmd?.Shell?.TimeoutMs}）";
+        view.OpenBuiltInPluginDetail(null);
+
+        // 2. 验证「实验性插件」精确对齐 DSH 主列表 6 项 + 「更多」全量 19 项 + 动态控制「发现 / 连接器」标签页
+        var expectedMainExpIds = new[]
+        {
+            $"PluginsExperimentalSwitch_{PluginsView.ExperimentalIds.VoiceInput}",
+            $"PluginsExperimentalSwitch_{PluginsView.ExperimentalIds.ReadAloud}",
+            $"PluginsExperimentalSwitch_{PluginsView.ExperimentalIds.CustomPluginMarket}",
+            $"PluginsExperimentalSwitch_{PluginsView.ExperimentalIds.AutoReview}",
+            $"PluginsExperimentalSwitch_{PluginsView.ExperimentalIds.ForgeWorktree}",
+            $"PluginsExperimentalSwitch_{PluginsView.ExperimentalIds.Connectors}",
+        };
+        var mainExpSwitches = view.GetLogicalDescendants().OfType<TKCode.Arc.Switch>()
+            .Where(s => Avalonia.Automation.AutomationProperties.GetAutomationId(s)?.StartsWith("PluginsExperimentalSwitch_", StringComparison.Ordinal) == true)
+            .ToArray();
+        var actualMainExpIds = mainExpSwitches.Select(s => Avalonia.Automation.AutomationProperties.GetAutomationId(s)).ToArray();
+        if (!actualMainExpIds.SequenceEqual(expectedMainExpIds))
+            return $"实验性插件主列表与 DSH 6 项不符：实际=[{string.Join(", ", actualMainExpIds)}]";
+
+        var moreBtn = view.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsExperimentalMoreButton");
+        if (moreBtn is null) return "插件页「实验性插件」缺少「更多」按钮";
+        moreBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (!view.IsShowingMoreExperimental) return "点击「更多」未切入全量实验性插件子页";
+        var moreCount = view.GetLogicalDescendants().OfType<TKCode.Arc.Switch>()
+            .Count(s => Avalonia.Automation.AutomationProperties.GetAutomationId(s)?.StartsWith("PluginsExperimentalSwitch_", StringComparison.Ordinal) == true);
+        if (moreCount < 19)
+            return $"「更多」实验性插件页期望含主列表+更多共 19 项，实际 {moreCount}";
+        view.OpenMoreExperimental(false);
+
+        (string Id, bool Enabled)? toggledExp = null;
+        view.ExperimentalPluginToggled += (id, on) => toggledExp = (id, on);
+        var marketSwitch = view.GetLogicalDescendants().OfType<TKCode.Arc.Switch>()
+            .FirstOrDefault(s => Avalonia.Automation.AutomationProperties.GetAutomationId(s) == $"PluginsExperimentalSwitch_{PluginsView.ExperimentalIds.CustomPluginMarket}");
+        if (marketSwitch is null) return "缺少「自定义插件索引」实验性开关";
+        // DSH 默认关闭，打开后应出现「发现」标签页并触发持久化回调
+        marketSwitch.IsChecked = true;
+        if (toggledExp != (PluginsView.ExperimentalIds.CustomPluginMarket, true))
+            return "开启「自定义插件索引」未触发 ExperimentalPluginToggled";
+        var tabs = view.GetLogicalDescendants().OfType<SegmentedControl>()
+            .FirstOrDefault(s => Avalonia.Automation.AutomationProperties.GetAutomationId(s) == "PluginsViewTabs");
+        if (tabs is null || !tabs.Items.OfType<SegmentedOption>().Any(o => o.Label == "发现"))
+            return "开启「自定义插件索引」后未显示「发现」标签页";
+        marketSwitch.IsChecked = false;
+        if (tabs.Items.OfType<SegmentedOption>().Any(o => o.Label == "发现"))
+            return "关闭「自定义插件索引」后「发现」标签页应隐藏";
+
+        // 3. 验证已安装筛选器、扫描诊断与目录操作
         var filterOpts = view.FilterPicker.Items.OfType<SegmentedOption>().ToArray();
         if (filterOpts.Length != 3)
             return $"筛选分段控件期望 3 个 SegmentedOption，实际 {filterOpts.Length}";
@@ -3587,6 +3903,12 @@ public static class Program
             return $"诊断过滤异常（可见 {snap.Diagnostics.Count} 期望 3，异常 {snap.DiagnosticIssueCount} 期望 2）";
 
         var texts = CollectTexts(view).ToArray();
+        if (!texts.Any(t => t.Contains("内置插件配置", StringComparison.Ordinal))
+            || !texts.Any(t => t.Contains("实验性插件", StringComparison.Ordinal))
+            || !texts.Any(t => t.Contains("已安装插件", StringComparison.Ordinal)))
+        {
+            return "插件页缺少 DSH 三大分组标题（内置插件配置 / 实验性插件 / 已安装插件）";
+        }
         if (!texts.Any(t => t.Contains("不能占用保留 key conversation", StringComparison.Ordinal)))
             return "诊断区未显示 Rejected 原因";
         if (!texts.Any(t => t.Contains("损坏的 PE 头", StringComparison.Ordinal)))
@@ -3595,6 +3917,9 @@ public static class Program
             return "Skipped 依赖库不应显示在用户诊断区";
         if (!texts.Any(t => t.Contains("/opt/p", StringComparison.Ordinal)))
             return "目录配置区未显示生效的插件目录";
+        if (texts.Any(t => t.Contains("builtin.sidebar", StringComparison.Ordinal)
+                           || t.Contains("builtin.rightdock", StringComparison.Ordinal)))
+            return "桌面端内置壳组件（builtin.sidebar / builtin.rightdock）不是插件，不应显示在插件管理页";
 
         var browseFired = false;
         var reloadFired = false;
@@ -4997,11 +5322,9 @@ public static class Program
     {
         var view = new PluginsView();
 
-        var sections = view.Page.GetLogicalChildren().OfType<SettingsSection>().ToArray();
-        if (sections.Length != 4)
-            return $"PluginsView 期望 4 个分区，实际 {sections.Length}";
-        if (!sections.Any(s => string.Equals(s.Header?.ToString(), "插件市场", StringComparison.Ordinal)))
-            return "PluginsView 缺少「插件市场」分区";
+        view.SelectSection(1);
+        if (view.ActiveTabKey != PluginsView.TabKeys.Discover)
+            return $"PluginsView.SelectSection(1) 应切到「发现」标签页，实际 {view.ActiveTabKey}";
 
         // 初始无搜索结果时应渲染 Arc EmptyState
         if (!view.GetLogicalDescendants().OfType<TKCode.Arc.EmptyState>().Any())
@@ -5114,11 +5437,10 @@ public static class Program
     private static string? VerifyPluginsViewMarketplaceCounterProof()
     {
         var view = new PluginsView();
-        var hasMarket = view.Page.GetLogicalChildren()
-            .OfType<SettingsSection>()
-            .Any(s => string.Equals(s.Header?.ToString(), "插件市场", StringComparison.Ordinal));
-        return hasMarket
-            ? "PluginsView 确已承载「插件市场」分区与 Arc 检索/安装控件，与'无市场页面'冲突——断言能发现差异"
+        view.SelectSection(1);
+        var hasDiscover = view.ActiveTabKey == PluginsView.TabKeys.Discover;
+        return hasDiscover
+            ? "PluginsView 确已承载「发现」插件市场标签页与 Arc 检索/安装控件，与'无市场页面'冲突——断言能发现差异"
             : null;
     }
 
@@ -6159,8 +6481,16 @@ public static class Program
 
         if (!itemTitles.Any(t => t.Contains("始终用中文回复", StringComparison.Ordinal)))
             return "SettingsView 未渲染持久化偏好记忆内容";
-        if (!itemTitles.Any(t => t.Contains("filesystem", StringComparison.Ordinal)))
-            return "SettingsView 未渲染 MCP 服务配置项";
+
+        // 对齐 DSH：MCP 服务配置位于「插件 → 连接器」，「设置 → 内置插件」清单则反映 MCP 工具桥接状态
+        var mcpPluginsView = new PluginsView();
+        mcpPluginsView.SetMcpServers([
+            new McpServerConfig("mcp-1", "filesystem", "stdio", "npx @modelcontextprotocol/server-filesystem", null, true),
+        ]);
+        if (!CollectTexts(mcpPluginsView).Any(t => t.Contains("filesystem", StringComparison.Ordinal)))
+            return "PluginsView 连接器页未渲染 MCP 服务配置项";
+        if (!CollectTexts(view).Any(t => t.Contains("tool-mcp", StringComparison.Ordinal)))
+            return "SettingsView 内置插件会话清单未反映已配置的 MCP 工具桥接";
 
         return null;
     }
@@ -6341,10 +6671,10 @@ public static class Program
             if (!CollectTexts(dock).Any(t => t.Contains("已完成 1 / 2", StringComparison.Ordinal)))
                 return "RightDock 计划 tab 缺少进度汇总（已完成 1 / 2）";
 
-            // 反复切换「上下文」/「轨迹」/「文件」与分栏停靠模式不得触发视觉树重复挂载异常
+            // 反复切换「上下文」/「改动」/「文件」与分栏停靠模式不得触发视觉树重复挂载异常
             dock.SelectTab(RightDock.Keys.Context);
             Dispatcher.UIThread.RunJobs();
-            dock.SelectTab(RightDock.Keys.Trajectory);
+            dock.SelectTab(RightDock.Keys.Changes);
             Dispatcher.UIThread.RunJobs();
             dock.SelectTab(RightDock.Keys.Context);
             Dispatcher.UIThread.RunJobs();
@@ -6363,25 +6693,27 @@ public static class Program
             dock.SelectTab(RightDock.Keys.Context);
             Dispatcher.UIThread.RunJobs();
 
-            // 5) DSH「🧭 开始」启动器页面 + 5 张快捷入口卡 + 关闭最后标签返回启动器 + 右栏最大化/恢复
+            // 5) DSH「🧭 开始」启动器页面 + 5 张快捷入口卡（不含已迁移到顶栏的轨迹）+ 关闭最后标签返回启动器 + 右栏最大化/恢复
             dock.ShowStartLauncher(clearOpenTabs: true);
             Dispatcher.UIThread.RunJobs();
             if (!dock.IsShowingStartLauncher)
                 return "ShowStartLauncher 后 IsShowingStartLauncher 应为 true";
             var startTexts = CollectTexts(dock);
-            foreach (var required in new[] { "开始", "工作区文件", "上下文", "轨迹", "新建终端", "浏览器", "更多工具" })
+            foreach (var required in new[] { "开始", "工作区文件", "上下文", "新建终端", "浏览器", "更多工具" })
             {
                 if (!startTexts.Any(t => t == required))
                     return $"右栏「开始」启动器缺少卡片或标题「{required}」";
             }
+            if (startTexts.Any(t => t == "轨迹"))
+                return "右栏「开始」启动器不应再出现重复的「轨迹」卡片";
 
             // 所有启动器卡片必须等宽对齐，不能各自收缩成文字宽度
             var launcherCards = dock.GetVisualDescendants()
                 .OfType<Border>()
                 .Where(b => string.Equals(b.Tag as string, "RightDockLauncherCard", StringComparison.Ordinal))
                 .ToArray();
-            if (launcherCards.Length != 6)
-                return $"启动器卡片数量期望 6，实际 {launcherCards.Length}";
+            if (launcherCards.Length != 5)
+                return $"启动器卡片数量期望 5，实际 {launcherCards.Length}";
             var firstCardWidth = launcherCards[0].Bounds.Width;
             if (firstCardWidth < 240 || launcherCards.Any(c => Math.Abs(c.Bounds.Width - firstCardWidth) > 1.0))
             {
@@ -6896,6 +7228,2495 @@ public static class Program
             cfg, [new ModelInfo("anthropic", "claude-sonnet-4-20250514", 200_000, 8_192, true)]);
         return models.Count == 0
             ? "BuildConfiguredComposerModels 确已过滤掉未配置提供商，与'倾倒全量 SDK 目录'冲突——断言能发现差异"
+            : null;
+    }
+
+    /// <summary>
+    /// 守卫全仓 DSH 弹出菜单不透明皮肤、侧栏/工作区整行按钮防 Arc.Button 居中、以及多余悬停 ToolTip 清理。
+    /// </summary>
+    private static string? DshPopupsStretchButtonsAndCleanTooltips()
+    {
+        var app = Application.Current;
+        if (app is null) return "Headless Application.Current 为 null";
+
+        // 1. 全局浮层主题必须同时覆盖 ToolTip / ContextMenu / MenuItem / Separator
+        DshPopupSurface.InstallGlobalThemes(app);
+        foreach (var targetType in new[] { typeof(ToolTip), typeof(Avalonia.Controls.ContextMenu), typeof(MenuItem), typeof(Separator) })
+        {
+            if (!app.Resources.TryGetValue(targetType, out var res) || res is not Avalonia.Styling.ControlTheme)
+                return $"DshPopupSurface.InstallGlobalThemes 未注册 {targetType.Name} 全局 ControlTheme";
+        }
+
+        // 2. 通用操作菜单 Flyout 必须为不透明实体背景卡片且每行撑满左对齐
+        var clicked = false;
+        var flyout = DshPopupSurface.CreateActionMenuFlyout(
+        [
+            new("过程显示：标准", () => clicked = true, SecondaryText: "推荐", IsChecked: true),
+            new(string.Empty, IsSeparator: true),
+            new("打开设置", null, SecondaryText: "⌘,"),
+        ]);
+        if (flyout.Content is not Border card
+            || card.Background is not Avalonia.Media.ISolidColorBrush bg
+            || bg.Color.A != 255)
+        {
+            return "CreateActionMenuFlyout 未产出不透明实体背景卡片（A=255）";
+        }
+
+        var menuWin = new Window { Width = 360, Height = 300, Content = card };
+        try
+        {
+            menuWin.Show();
+            Dispatcher.UIThread.RunJobs();
+            menuWin.UpdateLayout();
+
+            var menuBtns = card.GetLogicalDescendants().OfType<Avalonia.Controls.Button>().ToArray();
+            if (menuBtns.Length != 2)
+                return $"CreateActionMenuFlyout 期望 2 条菜单按钮，实际 {menuBtns.Length}";
+            if (menuBtns.Any(b => ToolTip.GetTip(b) is not null))
+                return "CreateActionMenuFlyout 菜单项不应挂载悬浮 ToolTip";
+            if (menuBtns[0].Content is not Grid rowGrid
+                || menuBtns[0].Bounds.Width < 160
+                || rowGrid.Bounds.Width < menuBtns[0].Bounds.Width - 28)
+            {
+                return $"CreateActionMenuFlyout 菜单行未撑满左对齐（btn={menuBtns[0].Bounds.Width:F1}, grid={(menuBtns[0].Content as Grid)?.Bounds.Width ?? 0:F1}）";
+            }
+
+            menuBtns[0].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (!clicked)
+                return "点击 CreateActionMenuFlyout 菜单行未触发 OnClick 回调";
+        }
+        finally
+        {
+            menuWin.Close();
+        }
+
+        // 3. 侧栏「新会话」与底部「设置」必须覆写 Arc.Button 居中模板：展开态撑满左对齐且无多余 ToolTip
+        var sidebar = SidebarView.Build([], null, null, _ => { });
+        var sidebarWin = new Window { Width = Columns.SidebarDefault, Height = 720, Content = sidebar };
+        try
+        {
+            sidebarWin.Show();
+            Dispatcher.UIThread.RunJobs();
+            sidebarWin.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            sidebarWin.UpdateLayout();
+
+            var newSessionBtn = (sidebar.Header as Control)?
+                .GetLogicalDescendants()
+                .OfType<TKCode.Arc.Button>()
+                .FirstOrDefault();
+            if (newSessionBtn is null || newSessionBtn.Content is not Grid nsGrid)
+                return "侧栏缺少新会话 Arc.Button 或其 Grid 内容";
+
+            if (ToolTip.GetTip(newSessionBtn) is not null)
+                return "侧栏展开态「新会话」已有清晰文字与快捷键，不应再弹悬停 ToolTip";
+
+            if (newSessionBtn.Bounds.Width < 200 || nsGrid.Bounds.Width < newSessionBtn.Bounds.Width - 28)
+                return $"侧栏「新会话」内容仍被 Arc.Button 收缩居中（btn={newSessionBtn.Bounds.Width:F1}, grid={nsGrid.Bounds.Width:F1}）";
+
+            var nsTexts = nsGrid.Children.OfType<TextBlock>().ToArray();
+            if (nsTexts.Length < 2)
+                return "侧栏「新会话」缺少标题与快捷键文本";
+            var labelPos = nsTexts[0].TranslatePoint(new Point(0, 0), newSessionBtn);
+            var shortcutPos = nsTexts[1].TranslatePoint(new Point(0, 0), newSessionBtn);
+            if (labelPos is null || shortcutPos is null || shortcutPos.Value.X - labelPos.Value.X < 60)
+                return $"侧栏「新会话」未实现左文右快捷键撑开（labelX={labelPos?.X:F1}, shortcutX={shortcutPos?.X:F1}）";
+
+            // 收起态退化为纯图标时，应恢复悬停 ToolTip
+            sidebar.IsCollapsed = true;
+            Dispatcher.UIThread.RunJobs();
+            if (ToolTip.GetTip(newSessionBtn) is null)
+                return "侧栏收起态纯图标「新会话」按钮缺少悬停 ToolTip";
+            sidebar.IsCollapsed = false;
+            Dispatcher.UIThread.RunJobs();
+            sidebarWin.UpdateLayout();
+
+            if (sidebar.Footer is not TKCode.Arc.Button settingsBtn || settingsBtn.Content is not StackPanel settingsStack)
+                return "侧栏底部「设置」应为包含 StackPanel 的 Arc.Button";
+            if (ToolTip.GetTip(settingsBtn) is not null)
+                return "侧栏底部「设置」按钮已有文字标签，不应挂多余悬停 ToolTip";
+
+            var settingsPos = settingsStack.TranslatePoint(new Point(0, 0), settingsBtn);
+            if (settingsPos is null || settingsPos.Value.X > 32)
+                return $"侧栏底部「设置」仍被 Arc.Button 居中而非左对齐（contentX={settingsPos?.X:F1}, btnWidth={settingsBtn.Bounds.Width:F1}）";
+        }
+        finally
+        {
+            sidebarWin.Close();
+        }
+
+        // 4. RightDock 文件树行与标签页按钮不应挂载冗余 ToolTip
+        using var dock = new RightDock();
+        dock.SelectTab(RightDock.Keys.Files);
+        dock.ApplyDirectory(new DirectoryListedEvent
+        {
+            Sequence = 1,
+            Path = "",
+            Entries = [new DirectoryEntry("Program.cs", false, 512)],
+        });
+        var fileBtn = dock.GetLogicalDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(b => b.Content is Grid g && CollectTexts(g).Any(t => t == "Program.cs"));
+        if (fileBtn is null)
+            return "RightDock 文件列表未渲染 Program.cs 行";
+        if (ToolTip.GetTip(fileBtn) is not null)
+            return "RightDock 文件列表行仍残留多余悬停 ToolTip";
+
+        var filesTabBtn = dock.GetLogicalDescendants()
+            .OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == $"RightDockTab_{RightDock.Keys.Files}");
+        if (filesTabBtn is not null && ToolTip.GetTip(filesTabBtn) is not null)
+            return "RightDock 带文字标签页按钮仍残留多余悬停 ToolTip";
+
+        return null;
+    }
+
+    private static string? VerifyDshPopupsStretchButtonsAndCleanTooltipsCounterProof()
+    {
+        var sidebar = SidebarView.Build([], null, null, _ => { });
+        var win = new Window { Width = Columns.SidebarDefault, Height = 720, Content = sidebar };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            var settingsBtn = sidebar.Footer as TKCode.Arc.Button;
+            var stack = settingsBtn?.Content as StackPanel;
+            var pos = stack?.TranslatePoint(new Point(0, 0), settingsBtn!);
+            return pos is not null && pos.Value.X <= 32
+                ? $"侧栏底部「设置」已左对齐（contentX={pos.Value.X:F1}），与'Arc.Button 强制居中'冲突——断言能发现差异"
+                : null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    /// <summary>
+    /// 守卫「设置 → 内置插件」与 dsh 四大官方内置插件在数量、顺序、详情表单校验、保存事件与 IPC 契约上完全对齐。
+    /// </summary>
+    private static string? SettingsBuiltInPluginsMatchDshFourItems()
+    {
+        // 1. IPC 多态序列化与往返检查（builtin-plugins/get, builtin-plugins/update, builtin-plugins/config）
+        var getJson = System.Text.Json.JsonSerializer.Serialize<ClientCommand>(
+            new GetBuiltInPluginsConfigCommand { RequestId = "bp-1" }, DesktopProtocol.Json);
+        if (!getJson.Contains("\"builtin-plugins/get\"", StringComparison.Ordinal))
+            return $"GetBuiltInPluginsConfigCommand 缺少判别器：{getJson}";
+
+        var updCmd = new UpdateBuiltInPluginsConfigCommand
+        {
+            RequestId = "bp-2",
+            Subagent = new SubagentPluginUpdate(MaxDepth: 2, MaxActive: 6, DefaultModel: "openai/gpt-4o", AllowModelSelection: true, AllowedModels: ["openai/gpt-4o"]),
+            WebSearch = new WebSearchPluginUpdate(SearchProvider: "tavily", SearchCount: 15, FetchProvider: "jina"),
+            AgentLoop = new AgentLoopPluginUpdate(MaxParallelToolCalls: 12),
+            Shell = new ShellPluginUpdate(TimeoutMs: 180_000, MaxOutputBytes: 128_000),
+        };
+        var updJson = System.Text.Json.JsonSerializer.Serialize<ClientCommand>(updCmd, DesktopProtocol.Json);
+        if (!updJson.Contains("\"builtin-plugins/update\"", StringComparison.Ordinal))
+            return $"UpdateBuiltInPluginsConfigCommand 缺少判别器：{updJson}";
+        var updBack = System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(updJson, DesktopProtocol.Json) as UpdateBuiltInPluginsConfigCommand;
+        if (updBack?.Subagent?.MaxDepth != 2
+            || updBack.WebSearch?.SearchCount != 15
+            || updBack.AgentLoop?.MaxParallelToolCalls != 12
+            || updBack.Shell?.TimeoutMs != 180_000)
+        {
+            return "UpdateBuiltInPluginsConfigCommand 往返字段丢失";
+        }
+
+        var cfgEvt = new BuiltInPluginsConfigEvent
+        {
+            Sequence = 7,
+            RequestId = "bp-2",
+            Saved = true,
+            Config = new BuiltInPluginsConfigSnapshot(
+                new SubagentPluginConfig(MaxDepth: 2, MaxDepthOverridden: true, MaxActive: 6, MaxActiveOverridden: true, DefaultModel: "openai/gpt-4o", AllowModelSelection: true, AllowedModels: ["openai/gpt-4o"]),
+                new WebSearchPluginConfig(SearchProvider: "tavily", SearchCount: 15, SearchCountOverridden: true, HasSearchApiKey: true, FetchProvider: "jina"),
+                new AgentLoopPluginConfig(MaxParallelToolCalls: 12, MaxParallelOverridden: true),
+                new ShellPluginConfig(TimeoutMs: 180_000, TimeoutMsOverridden: true, MaxOutputBytes: 128_000, MaxOutputBytesOverridden: true)),
+        };
+        var evtJson = System.Text.Json.JsonSerializer.Serialize<ServerEvent>(cfgEvt, DesktopProtocol.Json);
+        if (!evtJson.Contains("\"builtin-plugins/config\"", StringComparison.Ordinal))
+            return $"BuiltInPluginsConfigEvent 缺少判别器：{evtJson}";
+
+        // 2. 验证 DSH 4 项官方内置插件配置表单位于「插件」页（而非重复塞进「设置 → 内置插件」）
+        var pv = new PluginsView();
+        pv.SetProviderConfig(new ProviderConfigSnapshot(
+            BaseUrl: "https://api.openai.com/v1",
+            Model: "gpt-4o",
+            Protocol: "openai",
+            IsConfigured: true,
+            HasApiKey: true,
+            ApiKeySource: "local",
+            ApiKeyLength: 20,
+            ApiKeyShapeSummary: "sk-...",
+            MessagesPath: null,
+            ContextWindowTokens: 128_000,
+            MaxOutputTokens: 16_384,
+            SubagentMaxDepth: 1,
+            SubagentMaxConcurrency: 8,
+            ActiveProviderId: "openai",
+            Profiles:
+            [
+                new SavedProviderProfile(
+                    ProviderId: "openai",
+                    DisplayName: "OpenAI",
+                    IsCustom: false,
+                    BaseUrl: "https://api.openai.com/v1",
+                    Protocol: "openai",
+                    DefaultModel: "gpt-4o",
+                    HasApiKey: true,
+                    ApiKeySource: "local",
+                    ApiKeyShapeSummary: "sk-...",
+                    CustomModels: [new ProviderModelEntry("gpt-4o", "GPT-4o", 128_000, 16_384, true, true, false)]),
+            ]));
+        pv.SetBuiltInPluginsConfig(cfgEvt.Config);
+
+        var expectedIds = new[]
+        {
+            $"PluginsBuiltInCard_{SettingsView.BuiltInPluginIds.Subagent}",
+            $"PluginsBuiltInCard_{SettingsView.BuiltInPluginIds.WebSearch}",
+            $"PluginsBuiltInCard_{SettingsView.BuiltInPluginIds.AgentLoop}",
+            $"PluginsBuiltInCard_{SettingsView.BuiltInPluginIds.Shell}",
+        };
+        var cards = pv.GetLogicalDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .Where(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b)?.StartsWith("PluginsBuiltInCard_", StringComparison.Ordinal) == true)
+            .ToArray();
+        var actualIds = cards.Select(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b)).ToArray();
+        if (!actualIds.SequenceEqual(expectedIds))
+            return $"插件页内置插件配置卡片数量或顺序与 dsh 不符：实际=[{string.Join(", ", actualIds)}]";
+
+        UpdateBuiltInPluginsConfigCommand? lastSent = null;
+        pv.BuiltInPluginsUpdateRequested += cmd => lastSent = cmd;
+
+        // 3. 逐项点开 4 个详情页，验证校验拦截与正常保存
+        cards[0].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (pv.ActiveBuiltInPluginId != SettingsView.BuiltInPluginIds.Subagent)
+            return "点击「子智能体」卡片未切入详情页";
+        var depthInput = pv.GetLogicalDescendants().OfType<TKCode.Arc.Input>()
+            .FirstOrDefault(i => Avalonia.Automation.AutomationProperties.GetAutomationId(i) == "PluginsSubagentMaxDepthInput");
+        var saveBtn = pv.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsBuiltInSaveButton");
+        if (depthInput is null || saveBtn is null)
+            return "「子智能体」详情页缺少最大递归深度输入框或保存按钮";
+        depthInput.Text = "-1";
+        saveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (lastSent is not null)
+            return "「子智能体」负深度未阻止保存";
+        depthInput.Text = "0";
+        saveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (lastSent?.Subagent?.MaxDepth != 0)
+            return $"「子智能体」保存深度 0 失败（actual={lastSent?.Subagent?.MaxDepth}）";
+        pv.OpenBuiltInPluginDetail(null);
+
+        lastSent = null;
+        pv.OpenBuiltInPluginDetail(SettingsView.BuiltInPluginIds.WebSearch);
+        var countInput = pv.GetLogicalDescendants().OfType<TKCode.Arc.Input>()
+            .FirstOrDefault(i => Avalonia.Automation.AutomationProperties.GetAutomationId(i) == "PluginsWebSearchCountInput");
+        saveBtn = pv.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsBuiltInSaveButton");
+        if (countInput is null || saveBtn is null) return "「网页搜索与获取」详情页缺少结果数输入框或保存按钮";
+        countInput.Text = "99";
+        saveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (lastSent is not null) return "「网页搜索与获取」结果数 > 50 未阻止保存";
+        countInput.Text = "20";
+        saveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (lastSent?.WebSearch?.SearchCount != 20)
+            return $"「网页搜索与获取」保存结果数 20 失败（actual={lastSent?.WebSearch?.SearchCount}）";
+
+        lastSent = null;
+        pv.OpenBuiltInPluginDetail(SettingsView.BuiltInPluginIds.AgentLoop);
+        var parallelInput = pv.GetLogicalDescendants().OfType<TKCode.Arc.Input>()
+            .FirstOrDefault(i => Avalonia.Automation.AutomationProperties.GetAutomationId(i) == "PluginsAgentLoopMaxParallelInput");
+        saveBtn = pv.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsBuiltInSaveButton");
+        if (parallelInput is null || saveBtn is null) return "「Agent 循环」详情页缺少并行数输入框或保存按钮";
+        parallelInput.Text = "0";
+        saveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (lastSent is not null) return "「Agent 循环」并行数 0 未阻止保存";
+        parallelInput.Text = "6";
+        saveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (lastSent?.AgentLoop?.MaxParallelToolCalls != 6)
+            return $"「Agent 循环」保存并行数 6 失败（actual={lastSent?.AgentLoop?.MaxParallelToolCalls}）";
+
+        lastSent = null;
+        pv.OpenBuiltInPluginDetail(SettingsView.BuiltInPluginIds.Shell);
+        var timeoutInput = pv.GetLogicalDescendants().OfType<TKCode.Arc.Input>()
+            .FirstOrDefault(i => Avalonia.Automation.AutomationProperties.GetAutomationId(i) == "PluginsShellTimeoutInput");
+        var outputInput = pv.GetLogicalDescendants().OfType<TKCode.Arc.Input>()
+            .FirstOrDefault(i => Avalonia.Automation.AutomationProperties.GetAutomationId(i) == "PluginsShellMaxOutputInput");
+        saveBtn = pv.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsBuiltInSaveButton");
+        if (timeoutInput is null || outputInput is null || saveBtn is null)
+            return "「终端」详情页缺少超时/输出上限输入框或保存按钮";
+        timeoutInput.Text = "500";
+        saveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (lastSent is not null) return "「终端」超时 < 1000ms 未阻止保存";
+        timeoutInput.Text = "90000";
+        outputInput.Text = "32000";
+        saveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (lastSent?.Shell?.TimeoutMs != 90_000 || lastSent.Shell.MaxOutputBytes != 32_000)
+            return $"「终端」保存超时/输出上限失败（timeout={lastSent?.Shell?.TimeoutMs}, output={lastSent?.Shell?.MaxOutputBytes}）";
+        pv.OpenBuiltInPluginDetail(null);
+
+        // 4. 验证「设置 → 内置插件」严格对齐 DSH：只展示插件列表（无重复的「内置插件配置」与「MCP 服务配置」模块），
+        //    默认展开「会话插件」、默认折叠「全局插件」，并与「插件」页实时同步、左右卡片等高齐平
+        var view = new SettingsView();
+        view.SetBuiltInPluginsConfig(cfgEvt.Config);
+        if (view.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+            .Any(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b)?.StartsWith("BuiltInPluginCard_", StringComparison.Ordinal) == true))
+            return "设置 → 内置插件不应再重复渲染「内置插件配置」4 张配置卡片模块（DSH 仅在「插件」页配置）";
+        if (view.IsGlobalInventoryExpanded)
+            return "设置 → 内置插件「全局插件」默认应折叠（对齐 DSH globalOpen ?? false）";
+
+        var builtInShellExt = new FakeExtension("builtin.sidebar", "侧栏", "shell.sidebar");
+        var installedExt = new FakeExtension("ext.custom.panel", "自定义面板", "shell.trailing");
+        view.SetPlugins([
+            new LoadedExtension(builtInShellExt, null!, null!, "/tmp/App.dll", SlotOccupantOrigin.BuiltIn),
+            new LoadedExtension(installedExt, null!, null!, "/tmp/Custom.dll", SlotOccupantOrigin.Installed),
+        ]);
+        view.SetAgentPresets([
+            new AgentPresetInfo("default", "默认助手", "默认预设", "", IsBuiltIn: true, IsActive: true),
+            new AgentPresetInfo("focused", "专注审查", "禁用子智能体", "", SubagentMaxDepth: 0, IsBuiltIn: false, IsActive: false),
+        ]);
+        view.SetDshBundles([
+            new DshBundleInfo(
+                Name: "dsh-context", Version: "0.91.0", Title: "上下文", Description: "实时上下文投影",
+                Icon: null, Source: "dsh-context", Enabled: true, Installed: true, Status: "active", Error: null,
+                ToolCount: 0, SkillCount: 0, CommandCount: 0, Rows: [],
+                ProjectionCount: 3, RouteCount: 15, HasClientBundle: true),
+            new DshBundleInfo(
+                Name: "dsh-broken", Version: "0.1.0", Title: "故障插件", Description: "测试异常插件",
+                Icon: null, Source: "dsh-broken", Enabled: true, Installed: true, Status: "error", Error: "缺少依赖服务",
+                ToolCount: 0, SkillCount: 0, CommandCount: 0, Rows: []),
+        ]);
+        view.SetExperimentalStates(new Dictionary<string, bool> { [PluginsView.ExperimentalIds.VoiceInput] = true });
+        view.SetGlobalInventoryExpanded(true);
+
+        var invTexts = CollectTexts(view).ToArray();
+        if (invTexts.Any(t => t.Contains("builtin.sidebar", StringComparison.Ordinal)))
+            return "设置 → 内置插件不应再展示桌面端内部壳组件 builtin.sidebar";
+        if (invTexts.Any(t => t == "内置插件配置" || t == "MCP 服务配置"))
+            return "设置 → 内置插件不应包含重复的「内置插件配置」或「MCP 服务配置」模块";
+        if (!invTexts.Any(t => t.Contains("会话插件", StringComparison.Ordinal))
+            || !invTexts.Any(t => t.Contains("全局插件", StringComparison.Ordinal)))
+            return "设置 → 内置插件缺少 DSH 的「会话插件 / 全局插件」清单分组";
+        if (!invTexts.Any(t => t.Contains("dsh-context", StringComparison.Ordinal))
+            || !invTexts.Any(t => t.Contains("dsh-broken", StringComparison.Ordinal))
+            || !invTexts.Any(t => t.Contains("缺少依赖服务", StringComparison.Ordinal)))
+            return "设置 → 内置插件未实时关联已安装的第三方 DSH 扩展包与异常诊断";
+        if (!invTexts.Any(t => t.Contains("ext.custom.panel", StringComparison.Ordinal)))
+            return "设置 → 内置插件未显示已安装的第三方原生 UI 插件";
+
+        // 确认补齐的 DSH 标准会话插件均已出现在「设置 → 内置插件」清单中
+        foreach (var requiredId in new[]
+        {
+            "persona", "agent-instructions", "time-context", "tool-bash", "tool-pwsh",
+            "tool-fs", "tool-fs-search", "tool-working-directory", "tool-jobs", "tool-schedule",
+            "skill-filesystem", "tool-skill", "command-goal", "tool-goal", "plan-mode",
+            "compaction-basic", "command-compact", "tool-result-pruner", "tool-subagent-control",
+            "tool-subagent", "workflow-ptc", "tool-workflow", "tool-ask-user", "tool-todo",
+            "tool-web", "present", "tool-office", "tool-plugin-manager", "tool-plugin-market",
+        })
+        {
+            if (!invTexts.Any(t => t == requiredId))
+                return $"设置 → 内置插件会话清单缺少 DSH 标准内置插件：{requiredId}";
+        }
+
+        // 切换 Agent 预设到「专注审查」（SubagentMaxDepth=0），子智能体会话卡片应显示已停用
+        view.SelectInventoryPreset("focused");
+        if (view.SelectedInventoryPresetId != "focused")
+            return "SelectInventoryPreset 未切换到 focused 预设";
+        var focusedSubCard = view.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "BuiltInInventoryCard_preset:focused:dsh-tool-subagent");
+        if (focusedSubCard is null || Avalonia.Automation.AutomationProperties.GetName(focusedSubCard)?.Contains("已停用", StringComparison.Ordinal) != true)
+            return "切换到禁用子智能体的 Agent 预设后，会话插件「子智能体」未反映已停用状态";
+
+        // 点击卡片展开详情，验证完整名称与「前往插件页配置」关联按钮
+        focusedSubCard.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (view.ExpandedInventoryItemKey != "preset:focused:dsh-tool-subagent")
+            return "点击内置插件清单卡片未展开详情";
+        var expandedTexts = CollectTexts(view).ToArray();
+        if (!expandedTexts.Any(t => t.Contains("@dougong/dsh-tool-subagent", StringComparison.Ordinal)))
+            return "展开内置插件清单卡片后未显示完整模块名";
+
+        string? jumpedPluginConfigId = null;
+        view.OpenBuiltInPluginInManagerRequested += id => jumpedPluginConfigId = id;
+        var cfgJumpBtn = view.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == $"BuiltInInventoryConfigure_{SettingsView.BuiltInPluginIds.Subagent}");
+        if (cfgJumpBtn is null)
+            return "展开可配置内置插件卡片后缺少「前往插件页配置」按钮";
+        cfgJumpBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (jumpedPluginConfigId != SettingsView.BuiltInPluginIds.Subagent)
+            return "点击「前往插件页配置」未触发 OpenBuiltInPluginInManagerRequested";
+
+        // 再次点击收起（重建后的新按钮），并用真实 Window 测量排布，校验每行左右两张插件卡片上下平行、等高、等宽且不重叠
+        var focusedSubCardAfter = view.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "BuiltInInventoryCard_preset:focused:dsh-tool-subagent");
+        if (focusedSubCardAfter is null)
+            return "展开后找不到可收起的 BuiltInInventoryCard_preset:focused:dsh-tool-subagent 按钮";
+        focusedSubCardAfter.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (view.ExpandedInventoryItemKey is not null)
+            return "再次点击内置插件清单卡片未收起详情";
+
+        view.SelectSection(3);
+        var hostWin = new Window { Width = 840, Height = 760, Content = view };
+        hostWin.Show();
+        hostWin.UpdateLayout();
+        try
+        {
+            foreach (var secId in new[] { "BuiltInInventoryPresetSection", "BuiltInInventoryGlobalSection" })
+            {
+                var section = view.GetVisualDescendants().OfType<StackPanel>()
+                    .FirstOrDefault(p => Avalonia.Automation.AutomationProperties.GetAutomationId(p) == secId);
+                if (section is null)
+                    return $"真实布局下未找到内置插件分组 {secId}";
+
+                var pairRows = section.GetVisualDescendants().OfType<Grid>()
+                    .Where(g => g.ColumnDefinitions.Count == 2
+                                && g.ColumnDefinitions[0].Width.IsStar
+                                && g.ColumnDefinitions[1].Width.IsStar
+                                && g.Children.Count == 2
+                                && g.Children[0] is Border
+                                && g.Children[1] is Border)
+                    .ToArray();
+                if (pairRows.Length < 3)
+                    return $"{secId} 2 列卡片行数量不足（actual={pairRows.Length}）";
+
+                foreach (var row in pairRows)
+                {
+                    var left = (Border)row.Children[0];
+                    var right = (Border)row.Children[1];
+                    if (left.Bounds.Width < 120 || right.Bounds.Width < 120)
+                        return $"{secId} 左右卡片宽度异常：left={left.Bounds}, right={right.Bounds}";
+                    if (Math.Abs(left.Bounds.Y - right.Bounds.Y) > 0.5)
+                        return $"{secId} 左右卡片顶部未平行对齐：left.Y={left.Bounds.Y:F1}, right.Y={right.Bounds.Y:F1}";
+                    if (Math.Abs(left.Bounds.Height - right.Bounds.Height) > 0.5)
+                        return $"{secId} 左右卡片高度不一致（底部未平行）：left.H={left.Bounds.Height:F1}, right.H={right.Bounds.Height:F1}";
+                    if (Math.Abs(left.Bounds.Width - right.Bounds.Width) > 1.0)
+                        return $"{secId} 左右卡片宽度不一致：left.W={left.Bounds.Width:F1}, right.W={right.Bounds.Width:F1}";
+                    if (right.Bounds.X <= left.Bounds.Right)
+                        return $"{secId} 左右卡片横向重叠：left={left.Bounds}, right={right.Bounds}";
+                }
+            }
+        }
+        finally
+        {
+            hostWin.Close();
+        }
+
+        // 实验性插件在插件页开启后，在全局清单中应反映「已启用」，关闭后应变为「已停用」
+        var voiceCardOn = view.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == $"BuiltInInventoryCard_global:exp:{PluginsView.ExperimentalIds.VoiceInput}");
+        if (voiceCardOn is null || Avalonia.Automation.AutomationProperties.GetName(voiceCardOn)?.Contains("已启用", StringComparison.Ordinal) != true)
+            return "开启实验性插件「语音输入」后，设置 → 内置插件全局清单未同步为已启用";
+        view.SetExperimentalStates(new Dictionary<string, bool> { [PluginsView.ExperimentalIds.VoiceInput] = false });
+        var voiceCardOff = view.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == $"BuiltInInventoryCard_global:exp:{PluginsView.ExperimentalIds.VoiceInput}");
+        if (voiceCardOff is null || Avalonia.Automation.AutomationProperties.GetName(voiceCardOff)?.Contains("已停用", StringComparison.Ordinal) != true)
+            return "关闭实验性插件「语音输入」后，设置 → 内置插件全局清单未同步为已停用";
+
+        // 验证插件页头部说明条「查看内置插件列表」按钮能触发跳转到设置 → 内置插件
+        var jumpedToInventory = false;
+        pv.OpenBuiltInPluginInventoryRequested += () => jumpedToInventory = true;
+        var jumpBtn = pv.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+            .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsOpenBuiltInSettingsButton");
+        if (jumpBtn is null)
+            return "插件页缺少「查看内置插件列表」直达按钮";
+        jumpBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (!jumpedToInventory)
+            return "点击插件页「查看内置插件列表」未触发 OpenBuiltInPluginInventoryRequested";
+
+        return null;
+    }
+
+    private static string? VerifySettingsBuiltInPluginsMatchDshCounterProof()
+    {
+        var pv = new PluginsView();
+        var count = pv.GetLogicalDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .Count(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b)?.StartsWith("PluginsBuiltInCard_", StringComparison.Ordinal) == true);
+        return count == 4
+            ? "插件页确已提供 4 张对齐 dsh 的官方内置插件配置卡片，与'仅有子智能体 1 项'冲突——断言能发现差异"
+            : null;
+    }
+
+    /// <summary>
+    /// 守卫左右栏折叠/展开平滑过渡动画（对齐 dsh 300ms cubic-bezier(0.4, 0, 0.2, 1)）：
+    /// 切换左栏与右栏后必须启动过渡动画、中间帧位于起止宽度之间、可中途平滑反向，并在 300ms 结束。
+    /// </summary>
+    private static string? ColumnsAnimateSidebarAndRightbarCollapse()
+    {
+        var slots = new SlotRegistry();
+        AppShell.DeclareSlots(slots);
+        slots.Register(ReservedSlots.Sidebar, new SlotOccupant(
+            "builtin.sidebar", 100,
+            new Avalonia.Controls.Templates.FuncDataTemplate<object>((_, _) => new Border())));
+        slots.Register(ReservedSlots.Main, new SlotOccupant(
+            "builtin.conversation", 100,
+            new Avalonia.Controls.Templates.FuncDataTemplate<object>((_, _) => new Border()),
+            ReservedSlots.Conversation) { Origin = SlotOccupantOrigin.BuiltIn });
+        slots.Register(ReservedSlots.RightBar, new SlotOccupant(
+            "builtin.rightbar", 100,
+            new Avalonia.Controls.Templates.FuncDataTemplate<object>((_, _) => new Border())));
+
+        var shell = new AppShell(slots, new AppShellViewModel());
+        var win = new Window { Width = 1280, Height = 820, Content = shell };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var initialSidebar = shell.VisualSidebarWidth;
+            var initialRightbar = shell.VisualRightbarWidth;
+            if (initialSidebar < 200 || initialRightbar < 300)
+                return $"初始三栏宽度异常：sidebar={initialSidebar:F1}, rightbar={initialRightbar:F1}";
+
+            // 1. 折叠左栏：应启动平滑动画而不是瞬间变 0
+            shell.ToggleSidebar();
+            if (!shell.IsColumnAnimating)
+                return "点击折叠左栏未启动平滑过渡动画（直接瞬切）";
+
+            shell.AdvanceColumnAnimationForTest(150);
+            var midSidebar = shell.VisualSidebarWidth;
+            if (midSidebar <= 10 || midSidebar >= initialSidebar - 10)
+                return $"左栏折叠中段（150ms）未平滑插值（mid={midSidebar:F1}, initial={initialSidebar:F1}）";
+
+            // 中途再次点击应从当前中段宽度平滑反向展开
+            shell.ToggleSidebar();
+            if (!shell.IsColumnAnimating)
+                return "左栏中途反向展开未启动平滑动画";
+            shell.AdvanceColumnAnimationForTest(300);
+            if (shell.IsColumnAnimating || Math.Abs(shell.VisualSidebarWidth - initialSidebar) > 0.5)
+                return $"左栏反向展开结束宽度异常（visual={shell.VisualSidebarWidth:F1}, expected={initialSidebar:F1}）";
+
+            // 完整折叠左栏至 0
+            shell.ToggleSidebar();
+            shell.AdvanceColumnAnimationForTest(300);
+            if (shell.IsColumnAnimating || shell.VisualSidebarWidth > 0.5)
+                return $"左栏折叠完成后未归零（visual={shell.VisualSidebarWidth:F1}）";
+
+            // 2. 折叠与展开右栏：同样应具备 300ms 平滑过渡动画
+            shell.ToggleRightbar();
+            if (!shell.IsColumnAnimating)
+                return "点击折叠右栏未启动平滑过渡动画（直接瞬切）";
+
+            shell.AdvanceColumnAnimationForTest(150);
+            var midRight = shell.VisualRightbarWidth;
+            if (midRight <= 10 || midRight >= initialRightbar - 10)
+                return $"右栏折叠中段（150ms）未平滑插值（mid={midRight:F1}, initial={initialRightbar:F1}）";
+
+            shell.AdvanceColumnAnimationForTest(300);
+            if (shell.IsColumnAnimating || shell.VisualRightbarWidth > 0.5)
+                return $"右栏折叠完成后未归零（visual={shell.VisualRightbarWidth:F1}）";
+
+            shell.ToggleRightbar();
+            if (!shell.IsColumnAnimating)
+                return "点击展开右栏未启动平滑过渡动画";
+            shell.AdvanceColumnAnimationForTest(150);
+            if (shell.VisualRightbarWidth <= 10 || shell.VisualRightbarWidth >= shell.Layout.Rightbar - 10)
+                return $"右栏展开中段（150ms）未平滑插值（visual={shell.VisualRightbarWidth:F1}, target={shell.Layout.Rightbar:F1}）";
+            shell.AdvanceColumnAnimationForTest(300);
+            if (shell.IsColumnAnimating || Math.Abs(shell.VisualRightbarWidth - shell.Layout.Rightbar) > 0.5)
+                return $"右栏展开完成后未到达目标宽（visual={shell.VisualRightbarWidth:F1}, target={shell.Layout.Rightbar:F1}）";
+
+            return null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? VerifyColumnsAnimateCollapseCounterProof()
+    {
+        var slots = new SlotRegistry();
+        AppShell.DeclareSlots(slots);
+        slots.Register(ReservedSlots.Sidebar, new SlotOccupant(
+            "builtin.sidebar", 100,
+            new Avalonia.Controls.Templates.FuncDataTemplate<object>((_, _) => new Border())));
+        slots.Register(ReservedSlots.Main, new SlotOccupant(
+            "builtin.conversation", 100,
+            new Avalonia.Controls.Templates.FuncDataTemplate<object>((_, _) => new Border()),
+            ReservedSlots.Conversation) { Origin = SlotOccupantOrigin.BuiltIn });
+        var shell = new AppShell(slots, new AppShellViewModel());
+        var win = new Window { Width = 1280, Height = 820, Content = shell };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            shell.ToggleSidebar();
+            return shell.IsColumnAnimating
+                ? "ToggleSidebar 确已启动 300ms 平滑折叠动画，与'无动画直接瞬切'冲突——断言能发现差异"
+                : null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    /// <summary>
+    /// 验证实验性插件前端交互与 IPC 契约全链路：
+    /// 1) ImportSessionsCommand / SessionsImportedEvent / ExperimentalFlags 经 DesktopProtocol.Json 正常往返；
+    /// 2) PluginsView 开启 chat-import 后展示「导入 ZIP…」按钮并派发 ImportChatZipRequested；
+    /// 3) ConversationView 开启 read-aloud 后在 FeedbackBar 展示朗读按钮并派发 ReadAloudRequested。
+    /// </summary>
+    private static string? ExperimentalPluginsUiAndIpcWired()
+    {
+        DesktopProtocol.RegisterMessages();
+
+        // 1. IPC 往返
+        ClientCommand importCmd = new ImportSessionsCommand
+        {
+            RequestId = "req-imp-1",
+            ZipPath = "/tmp/chat-export.zip",
+            Workspace = "/tmp/ws",
+        };
+        var importJson = System.Text.Json.JsonSerializer.Serialize(importCmd, DesktopProtocol.Json);
+        if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(importJson, DesktopProtocol.Json) is not ImportSessionsCommand rtImport
+            || rtImport.ZipPath != "/tmp/chat-export.zip")
+            return "ImportSessionsCommand IPC 往返失败";
+
+        ServerEvent importedEvt = new SessionsImportedEvent
+        {
+            Sequence = 42,
+            RequestId = "req-imp-1",
+            ImportedCount = 2,
+            SessionIds = ["imp-1", "imp-2"],
+        };
+        var importedJson = System.Text.Json.JsonSerializer.Serialize(importedEvt, DesktopProtocol.Json);
+        if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(importedJson, DesktopProtocol.Json) is not SessionsImportedEvent rtEvt
+            || rtEvt.ImportedCount != 2 || rtEvt.SessionIds.Count != 2)
+            return "SessionsImportedEvent IPC 往返失败";
+
+        ClientCommand expCmd = new UpdateBuiltInPluginsConfigCommand
+        {
+            RequestId = "req-exp-1",
+            ExperimentalFlags = new Dictionary<string, bool> { ["read-aloud"] = true, ["auto-review"] = true },
+        };
+        var expJson = System.Text.Json.JsonSerializer.Serialize(expCmd, DesktopProtocol.Json);
+        if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(expJson, DesktopProtocol.Json) is not UpdateBuiltInPluginsConfigCommand rtExp
+            || rtExp.ExperimentalFlags is null || !rtExp.ExperimentalFlags["read-aloud"])
+            return "UpdateBuiltInPluginsConfigCommand.ExperimentalFlags 往返失败";
+
+        // 2. PluginsView: chat-import 开关与「导入 ZIP…」按钮
+        var plugins = new PluginsView();
+        var win = new Window { Width = 1080, Height = 760, Content = plugins };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            if (plugins.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .Any(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsChatImportButton"))
+                return "chat-import 默认关闭时不应显示导入 ZIP 按钮";
+
+            var importTriggered = false;
+            plugins.ImportChatZipRequested += () => importTriggered = true;
+            plugins.SetExperimentalStates(new Dictionary<string, bool> { [PluginsView.ExperimentalIds.ChatImport] = true });
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var importBtn = plugins.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsChatImportButton");
+            if (importBtn is null)
+                return "开启 chat-import 后未出现 PluginsChatImportButton（导入 ZIP…）";
+
+            importBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (!importTriggered)
+                return "点击导入 ZIP 按钮未触发 ImportChatZipRequested";
+
+            // 3. ConversationView + FeedbackBar: read-aloud 按钮显隐与事件派发
+            var conv = new ConversationView();
+            win.Content = conv;
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            conv.LoadSessionTurns(
+            [
+                new TurnSnapshot(
+                    Id: "turn-tts-1",
+                    StartedAt: DateTimeOffset.Now,
+                    Status: TurnStatus.Completed,
+                    Items:
+                    [
+                        new UserMessageItem { Id = "u-tts-1", At = DateTimeOffset.Now, Text = "测试朗读" },
+                        new AssistantMessageItem { Id = "msg-tts-1", At = DateTimeOffset.Now, Text = "这是一条需要朗读的助手回复", IsStreaming = false },
+                    ]),
+            ]);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var bar = conv.GetVisualDescendants().OfType<FeedbackBar>().FirstOrDefault();
+            if (bar is null) return "未渲染助手消息的 FeedbackBar";
+            if (bar.IsReadAloudVisible)
+                return "read-aloud 默认关闭时 FeedbackBar 不应展示朗读按钮";
+
+            string? spoken = null;
+            conv.ReadAloudRequested += text => spoken = text;
+            conv.SetReadAloudEnabled(true);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            if (!bar.IsReadAloudVisible)
+                return "开启 read-aloud 后 FeedbackBar 未动态显示朗读按钮";
+
+            var readBtn = bar.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "FeedbackReadAloudButton");
+            if (readBtn is null)
+                return "未找到 FeedbackReadAloudButton";
+
+            readBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (spoken != "这是一条需要朗读的助手回复")
+                return $"点击朗读按钮派发文本不匹配：{spoken ?? "(null)"}";
+
+            conv.SetReadAloudEnabled(false);
+            if (bar.IsReadAloudVisible)
+                return "关闭 read-aloud 后 FeedbackBar 未隐藏朗读按钮";
+
+            return null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? VerifyExperimentalPluginsUiAndIpcCounterProof()
+    {
+        var conv = new ConversationView();
+        var win = new Window { Width = 900, Height = 640, Content = conv };
+        try
+        {
+            win.Show();
+            conv.LoadSessionTurns(
+            [
+                new TurnSnapshot(
+                    Id: "turn-cp",
+                    StartedAt: DateTimeOffset.Now,
+                    Status: TurnStatus.Completed,
+                    Items:
+                    [
+                        new UserMessageItem { Id = "u-cp", At = DateTimeOffset.Now, Text = "hi" },
+                        new AssistantMessageItem { Id = "msg-cp", At = DateTimeOffset.Now, Text = "hello", IsStreaming = false },
+                    ]),
+            ]);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            conv.SetReadAloudEnabled(true);
+            var bar = conv.GetVisualDescendants().OfType<FeedbackBar>().FirstOrDefault();
+            return bar is { IsReadAloudVisible: true }
+                ? "开启 read-aloud 后 FeedbackBar 确已显示朗读按钮，与'假开关不生效'冲突——断言能发现差异"
+                : null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    /// <summary>
+    /// M2 无头 UI 检查：验证 PluginsView 的 DSH format:1 插件市场（添加索引源、展示搜索结果、弹出安装来源确认框并派发 InstallDshBundleCommand）
+    /// 与已安装 DSH 组合包列表（开关启停、卸载事件派发）。
+    /// </summary>
+    private static string? DshMarketAndBundlesUiFlow()
+    {
+        var view = new PluginsView();
+        var win = new Window { Width = 1120, Height = 780, Content = view };
+        try
+        {
+            win.Show();
+            view.SelectSection(1);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 1. 添加 DSH 索引源派发 DshMarketIndexesChanged
+            IReadOnlyList<string>? addedUrls = null;
+            view.DshMarketIndexesChanged += urls => addedUrls = urls;
+            view.DshIndexUrlInput.Text = "https://market.example.com/dsh/index.json";
+            var addBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshAddIndexButton");
+            if (addBtn is null) return "未找到 DshAddIndexButton";
+            addBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (addedUrls is null || addedUrls.Count != 1 || addedUrls[0] != "https://market.example.com/dsh/index.json")
+                return "点击添加索引源未派发 DshMarketIndexesChanged";
+
+            // 2. 喂入 DSH 搜索结果，点击「安装 DSH 插件」弹出确认框并点击「确认安装」派发 InstallDshBundleCommand
+            var ver = new DshMarketVersionInfo(
+                "1.1.0", 1790000000, new DshMarketSourceInfo("npm"), ">=0.2.0", true, null,
+                new DshMarketInstallTarget("dsh-plugin-review@1.1.0"));
+            var plugin = new DshMarketPluginInfo(
+                "dsh-plugin-review", "代码审查助手", "自动化 PR 审查", null, "Jane", null, null,
+                "devtools", ["review"], ["verified"], null, "1.1.0", "not-installed", null, [ver]);
+
+            view.ApplyDshMarketSearchResult(new DshMarketSearchResultEvent
+            {
+                Sequence = 1,
+                IndexUrl = "https://market.example.com/dsh/index.json",
+                IndexTitle = "团队插件",
+                Categories = [new DshMarketDeclaration("devtools", "开发工具")],
+                Plugins = [plugin],
+                Total = 1,
+            });
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var installOpenBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshMarketInstallButton_dsh-plugin-review");
+            if (installOpenBtn is null) return "DSH 插件卡片缺少 DshMarketInstallButton_dsh-plugin-review";
+
+            InstallDshBundleCommand? dispatchedInstall = null;
+            view.DshBundleInstallRequested += cmd => dispatchedInstall = cmd;
+            installOpenBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 确认前绝不应自动触发安装
+            if (dispatchedInstall is not null)
+                return "点击卡片安装按钮未经用户确认就触发了安装命令";
+
+            var confirmBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshConfirmInstallButton");
+            if (confirmBtn is null) return "未弹出安装来源确认框中的 DshConfirmInstallButton";
+
+            confirmBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (dispatchedInstall is null || dispatchedInstall.Spec != "dsh-plugin-review@1.1.0" || dispatchedInstall.ExpectedName != "dsh-plugin-review")
+                return $"确认安装派发的 InstallDshBundleCommand 不符预期：{dispatchedInstall?.Spec ?? "(null)"}";
+            view.ApplyDshBundleChanged(new DshBundleChangedEvent
+            {
+                Sequence = 1,
+                RequestId = dispatchedInstall.RequestId,
+                Stage = "install",
+                Target = "dsh-plugin-review",
+                BundleName = "dsh-plugin-review",
+                Version = "1.1.0",
+                Changed = true,
+                Application = "applied",
+            });
+
+            // 3. 切回「已安装」页验证：无重复「DSH 扩展插件（组合包）」分区，统一归入「已安装插件」，并通过「+ 添加插件」居中弹窗完成 DSH 检查与安装
+            view.CloseAddPluginModal();
+            if (view.IsAddPluginModalOpen)
+                return "市场安装完成后关闭弹窗失败";
+            view.SelectSection(0);
+            var demoSvgIcon = "data:image/svg+xml;base64," + Convert.ToBase64String(
+                System.Text.Encoding.UTF8.GetBytes("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\"><path d=\"M899.984 19.873h-3.452c-26.123 0-47.296 21.172-47.296 47.296v888.508c0 26.127 21.173 47.298 47.296 47.298h3.452c26.119 0 47.297-21.171 47.297-47.298V67.169c0-26.124-21.177-47.296-47.297-47.296z\" fill=\"#4A5699\"/><path d=\"M334.85 248.006m-48.986 0a48.986 48.986 0 1 0 97.972 0 48.986 48.986 0 1 0-97.972 0Z\" fill=\"#F39A2B\"/></svg>"));
+            view.ApplyDshBundles(
+                [
+                    new DshBundleInfo(
+                        "@team/dsh-demo", "1.0.0", "演示插件", "测试工具包", demoSvgIcon, "1.0.0",
+                        Enabled: true, Installed: true, Status: "active", Error: null,
+                        ToolCount: 2, SkillCount: 1, CommandCount: 0,
+                        Rows: [new DshBundleRowInfo("tool-demo", "@team/dsh-demo", "active", Title: "演示插件", Description: "测试工具包描述", Icon: demoSvgIcon)],
+                        ReadmeMarkdown: $"# 演示插件说明\n\n[简体中文](https://example.com/zh) · **适用于最佳 [DeepSeek Harness 插件](https://www.deepseek.com/harness/)。**\n\n[`dsh-demo`](https://www.npmjs.com/package/dsh-demo) 提供完整能力。\n\n![演示截图]({demoSvgIcon})\n\n## ❤️ 赞助商\n\n| 赞助商 | 简介 |\n| --- | --- |\n| [![Zilliz Cloud]({demoSvgIcon})](https://dsh-context.dev/c/zilliz-cloud) | **Zilliz Cloud**<br>向量数据库 **[免费试用 →](https://dsh-context.dev/c/zilliz-cloud)** |\n\n```bash\ndsh plugin --profile web add dsh-demo\n```\n\n这是来自真实包目录的 README 文档。",
+                        PackageDir: "/tmp/dsh-profile/node_modules/@team/dsh-demo"),
+                ],
+                new DshEnvironmentStatus(true, "v26.13.0", true, "12.16.1", true, "/tmp/dsh-profile", "running"));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var artworkBox = view.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshBundleArtwork_@team/dsh-demo");
+            if (artworkBox is null || artworkBox.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().Count() != 2)
+                return "已安装 DSH 组合包声明 SVG 图标时未完整渲染全部矢量路径";
+
+            var hasLegacyDuplicateSection = view.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => string.Equals(t.Text, "DSH 扩展插件（组合包）", StringComparison.Ordinal));
+            if (hasLegacyDuplicateSection)
+                return "「已安装」页仍残留独立的「DSH 扩展插件（组合包）」入口，应统一收口至「+ 添加插件」弹窗与「已安装插件」分组";
+
+            // 3b. 点击已安装 DSH 插件卡片进入 DSH PackageDetail 详情页（工具栏可更新提示 + 卡片可更新标 + 头部更新按钮 + 详细介绍 + 包含的组件 + 版本检查/展开 + UpdateDialog + ConfirmDialog + 返回面包屑）
+            var checkedVersionsPkgs = new List<string>();
+            view.DshBundleVersionsCheckRequested += pkg => checkedVersionsPkgs.Add(pkg);
+            view.ApplyDshBundleVersions(new DshBundleVersionsEvent
+            {
+                Sequence = 101,
+                PackageName = "@team/dsh-demo",
+                InstalledVersion = "1.0.0",
+                Registry = "https://registry.npmmirror.com/",
+                CheckedAt = DateTimeOffset.Now,
+                NewerVersions =
+                [
+                    new DshBundleVersionEntry("1.1.0", DateTimeOffset.Now.AddDays(-1), false, null, true, ["latest"]),
+                ],
+            });
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            var listTexts = CollectTexts(view).ToArray();
+            var hasCardUpdateBadge = view.GetVisualDescendants().OfType<TKCode.Arc.Badge>()
+                .Any(b => Equals(b.Content, "可更新"));
+            if (!listTexts.Any(t => t == "1 个插件可更新") || !hasCardUpdateBadge)
+                return "列表页未在工具栏显示「1 个插件可更新」或未在插件卡片显示「可更新」标签";
+
+            var bundleCardBtn = view.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshBundleCard_@team/dsh-demo");
+            if (bundleCardBtn is null)
+                return "已安装 DSH 组合包卡片缺少可点击触发按钮 DshBundleCard_@team/dsh-demo";
+            bundleCardBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (view.ActiveInstalledDshBundleName != "@team/dsh-demo")
+                return $"点击已安装 DSH 组合包卡片未进入详情页（实际 {view.ActiveInstalledDshBundleName ?? "(null)"}）";
+
+            var readmeSection = view.GetVisualDescendants().OfType<Control>()
+                .FirstOrDefault(c => Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "DshBundleDetailReadmeSection");
+            var rowsSection = view.GetVisualDescendants().OfType<Control>()
+                .FirstOrDefault(c => Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "DshBundleDetailRowsSection");
+            var versionSection = view.GetVisualDescendants().OfType<Control>()
+                .FirstOrDefault(c => Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "DshBundleDetailVersionSection");
+            var headerUpdateBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshBundleDetailUpdateButton_@team/dsh-demo");
+            var rowSwitch = view.GetVisualDescendants().OfType<TKCode.Arc.Switch>()
+                .FirstOrDefault(s => Avalonia.Automation.AutomationProperties.GetAutomationId(s) == "DshBundleRowSwitch_tool-demo");
+            var detailTexts = CollectTexts(view);
+            var readmeScroll = readmeSection?.GetVisualDescendants().OfType<TKCode.Arc.ScrollArea>().FirstOrDefault();
+            var readmeBorder = readmeSection as Border;
+            var readmeCodeBlock = readmeSection?.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshDetailCodeBlock");
+            var readmeImgBlock = readmeSection?.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshDetailDocImageBlock");
+            var readmeTable = readmeSection?.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshDetailDocTable");
+            var readmeTableImgLink = readmeTable?.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshDetailDocImageLink");
+            var readmeTableInlineLink = readmeTable?.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshDetailDocInlineLink");
+            var readmeH2 = readmeSection?.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(t => Avalonia.Automation.AutomationProperties.GetAutomationId(t) == "DshDetailDocHeadingH2");
+            var readmeAccentLinks = readmeSection?.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .Where(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshDetailDocInlineLink")
+                .ToArray() ?? [];
+            var readmeCodeRuns = readmeCodeBlock?.GetVisualDescendants().OfType<SelectableTextBlock>()
+                .SelectMany(t => t.Inlines?.OfType<Avalonia.Controls.Documents.Run>() ?? [])
+                .ToArray() ?? [];
+            if (readmeSection is null || readmeScroll is null || readmeScroll.MaxHeight > 560
+                || Avalonia.Automation.AutomationProperties.GetName(readmeSection) != "详细介绍"
+                || readmeBorder is null || readmeBorder.BorderThickness != new Thickness(0, 0.5, 0, 0.5)
+                || readmeH2 is null || readmeH2.HorizontalAlignment != Avalonia.Layout.HorizontalAlignment.Stretch
+                || readmeAccentLinks.Length < 4
+                || readmeCodeBlock is null || readmeCodeRuns.Length < 3
+                || readmeImgBlock is null || !readmeImgBlock.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().Any()
+                || readmeTable is null || readmeTableImgLink is null || readmeTableInlineLink is null
+                || rowsSection is null || versionSection is null || headerUpdateBtn is null || rowSwitch is null
+                || !detailTexts.Any(t => t == "包含的组件")
+                || !detailTexts.Any(t => t == "版本")
+                || !detailTexts.Any(t => t == "可更新到 1.1.0")
+                || !detailTexts.Any(t => t == "更新到 1.1.0")
+                || !detailTexts.Any(t => t == "来源信息")
+                || !detailTexts.Any(t => t == "代码来源"))
+                return "已安装 DSH 插件详情页缺少 DSH 标准区块（固定高度滚动详情区含高亮链接、全宽标题、图片、原生赞助表格与代码高亮 / 头部更新到 1.1.0 / 包含的组件+开关 / 版本更新卡片 / 来源信息）";
+
+            var verExpandBtn = view.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshBundleVersionsExpandButton");
+            if (verExpandBtn is null) return "版本卡片存在新版本时缺少整行展开按钮 DshBundleVersionsExpandButton";
+            verExpandBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            var expandedTexts = CollectTexts(view).ToArray();
+            var hasInstalledBadge = view.GetVisualDescendants().OfType<TKCode.Arc.Badge>()
+                .Any(b => Equals(b.Content, "已安装"));
+            if (!hasInstalledBadge || !expandedTexts.Any(t => t == "1.0.0")
+                || !expandedTexts.Any(t => t == "安装源")
+                || !expandedTexts.Any(t => t == "中国大陆镜像源"))
+                return "展开版本列表后未展示当前已安装版本行或安装源键值对";
+
+            // 点击头部「更新到 1.1.0」应弹出 DSH UpdateDialog 确认弹窗，确认后派发 IsUpdate=true 并推进步骤与结果态
+            InstallDshBundleCommand? dispatchedUpdate = null;
+            view.DshBundleInstallRequested += cmd => dispatchedUpdate = cmd;
+            headerUpdateBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (!view.IsUpdateDialogOpen)
+                return "点击详情页「更新到 1.1.0」未弹出 DSH UpdateDialog 确认弹窗";
+            var updateConfirmBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshUpdateDialogConfirmButton");
+            if (updateConfirmBtn is null) return "UpdateDialog 确认态缺少「更新」按钮 DshUpdateDialogConfirmButton";
+            updateConfirmBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (dispatchedUpdate is null || !dispatchedUpdate.IsUpdate || dispatchedUpdate.Spec != "@team/dsh-demo@1.1.0")
+                return $"UpdateDialog 确认后未派发 IsUpdate=true 更新命令（actual={dispatchedUpdate?.Spec ?? "(null)"}）";
+            view.ApplyDshInstallProgress(new DshInstallProgressEvent { Sequence = 102, TargetRequestId = dispatchedUpdate.RequestId, Stage = "removing" });
+            view.ApplyDshInstallProgress(new DshInstallProgressEvent { Sequence = 103, TargetRequestId = dispatchedUpdate.RequestId, Stage = "installing" });
+            view.ApplyDshBundleChanged(new DshBundleChangedEvent
+            {
+                Sequence = 104,
+                RequestId = dispatchedUpdate.RequestId,
+                Stage = "update",
+                Target = dispatchedUpdate.Spec,
+                Changed = true,
+                Application = "applied",
+                BundleName = "@team/dsh-demo",
+                Version = "1.1.0",
+            });
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (!CollectTexts(view).Any(t => t == "已更新到 1.1.0"))
+                return "UpdateDialog 收到更新完成事件后未展示「已更新到 1.1.0」结果页";
+            var updateFinishBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshUpdateDialogFinishButton");
+            if (updateFinishBtn is null) return "UpdateDialog 完成态缺少「完成」按钮";
+            updateFinishBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 点击详情页「卸载」应弹出 DSH ConfirmDialog 二次确认弹窗，确认后才派发 DshBundleRemoveRequested
+            string? removedName = null;
+            view.DshBundleRemoveRequested += name => removedName = name;
+            var removeBtn = view.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshBundleDetailRemoveButton_@team/dsh-demo");
+            if (removeBtn is null) return "已安装 DSH 插件详情页缺少卸载按钮";
+            removeBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (!view.IsConfirmUninstallDialogOpen || removedName is not null)
+                return "点击卸载未弹出二次确认弹窗就直接卸载或未展示 ConfirmDialog";
+            var confirmRemoveBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshConfirmUninstallConfirmButton");
+            if (confirmRemoveBtn is null) return "卸载确认弹窗缺少「卸载」确认按钮";
+            confirmRemoveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (removedName != "@team/dsh-demo")
+                return $"卸载确认弹窗点击确认未派发 @team/dsh-demo（实际 {removedName ?? "(null)"}）";
+
+            var detailBackBtn = view.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsDetailBackButton");
+            if (detailBackBtn is null)
+                return "已安装插件详情页缺少返回面包屑按钮 PluginsDetailBackButton";
+            detailBackBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (view.ActiveInstalledDshBundleName is not null)
+                return "点击已安装插件详情页返回按钮未返回插件列表";
+
+            // 3c. 点击实验性插件（主列表 voice-input 与「更多」页 cua-bundle）均能进入 DSH 详情页并正确返回原列表
+            var voiceCardBtn = view.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == $"PluginsExperimentalCard_{PluginsView.ExperimentalIds.VoiceInput}");
+            if (voiceCardBtn is null)
+                return "主列表实验性插件缺少可点击按钮 PluginsExperimentalCard_voice-input";
+            voiceCardBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (view.ActiveExperimentalPluginId != PluginsView.ExperimentalIds.VoiceInput)
+                return $"点击语音输入卡片未进入实验性插件详情页（实际 {view.ActiveExperimentalPluginId ?? "(null)"}）";
+            if (!view.GetVisualDescendants().OfType<Control>()
+                    .Any(c => Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "PluginsExperimentalVoiceDetailConfig"))
+                return "语音输入详情页未嵌入真实语音识别配置区";
+            var expBackBtn = view.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsDetailBackButton");
+            if (expBackBtn is null) return "实验性插件详情页缺少返回按钮";
+            expBackBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (view.ActiveExperimentalPluginId is not null || view.IsShowingMoreExperimental)
+                return "从主列表进入的实验性插件详情页返回后未回到主列表";
+
+            // 从「更多」页点进 cua-bundle 详情页，返回时必须回到「更多」页而不是直接跳回主列表
+            view.OpenMoreExperimental(true);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            var cuaCardBtn = view.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == $"PluginsExperimentalCard_{PluginsView.ExperimentalIds.ComputerUse}");
+            if (cuaCardBtn is null) return "「更多」页缺少自动电脑操作卡片按钮 PluginsExperimentalCard_cua-bundle";
+            cuaCardBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (view.ActiveExperimentalPluginId != PluginsView.ExperimentalIds.ComputerUse)
+                return "从「更多」页点击自动电脑操作未进入其详情页";
+            if (!view.GetVisualDescendants().OfType<Control>()
+                    .Any(c => Avalonia.Automation.AutomationProperties.GetAutomationId(c) == "PluginsExperimentalCuaDetailConfig"))
+                return "自动电脑操作详情页未嵌入真实系统权限与应用授权区";
+            var cuaBackBtn = view.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsDetailBackButton");
+            if (cuaBackBtn is null) return "「更多」页实验性插件详情页缺少返回按钮";
+            cuaBackBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (!view.IsShowingMoreExperimental)
+                return "从「更多」页进入实验性插件详情后点击返回应回到「实验性插件（更多）」页";
+            view.OpenMoreExperimental(false);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 4. 点击右上角「+ 添加插件」弹出 DSH 对齐的居中安装弹窗，测试输入 dsh-context → 检查 → 确认安装
+            var addPluginBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsAddButton");
+            if (addPluginBtn is null) return "缺少右上角 PluginsAddButton";
+            addPluginBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (!view.IsAddPluginModalOpen)
+                return "点击「+ 添加插件」未打开 AddPluginModalDialog 弹窗";
+
+            (string Spec, string? Registry)? inspected = null;
+            view.DshBundleInspectRequested += (spec, reg) => inspected = (spec, reg);
+            var directInput = view.GetVisualDescendants().OfType<TKCode.Arc.Input>()
+                .FirstOrDefault(i => Avalonia.Automation.AutomationProperties.GetAutomationId(i) == "DshDirectSpecInput");
+            var inspectBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshInspectInstallButton");
+            if (directInput is null || inspectBtn is null)
+                return "「添加插件」弹窗缺少 DshDirectSpecInput 或 DshInspectInstallButton";
+            directInput.Text = "dsh-context";
+            inspectBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (inspected?.Spec != "dsh-context")
+                return $"点击弹窗安装按钮未派发 dsh-context 预检（实际：{inspected?.Spec ?? "(null)"}）";
+            if (inspectBtn.IsEffectivelyVisible)
+                return "点击「安装」进入向导阶段后，原输入表单与底部安装按钮应隐藏，避免出现多个安装按钮";
+
+            // 预检通过后应直接自动开始安装（不再要求第二次点击「确认安装」），且弹窗内绝不出现第二个安装按钮
+            dispatchedInstall = null;
+            view.ApplyDshBundleInspection(new DshBundleInspection(
+                Spec: "dsh-context",
+                SpecKind: "npm",
+                Name: "dsh-context",
+                Version: "0.91.0",
+                Description: "Context viewer & Fleet",
+                IsBundle: true,
+                Registry: null,
+                Compatible: true,
+                EnginesDsh: ">=0.2.0",
+                Problem: null,
+                Diagnostic: null));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            if (dispatchedInstall is null || dispatchedInstall.Spec != "dsh-context" || dispatchedInstall.ExpectedName != "dsh-context")
+                return $"弹窗预检通过后未直接派发 dsh-context 安装：{dispatchedInstall?.Spec ?? "(null)"}";
+            var duplicateConfirmBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshConfirmInstallButton" && b.IsEffectivelyVisible);
+            if (duplicateConfirmBtn is not null)
+                return "弹窗直接输入包名点击安装后不应再额外弹出第二个 DshConfirmInstallButton";
+
+            // 安装进行中关闭应先派发取消，安装完成后才能正常关闭弹窗
+            string? cancelledReqId = null;
+            view.DshBundleInstallCancelRequested += id => cancelledReqId = id;
+            view.CloseAddPluginModal();
+            if (cancelledReqId != dispatchedInstall.RequestId)
+                return "安装进行中点击关闭未触发 DshBundleInstallCancelRequested";
+
+            view.ApplyDshBundleChanged(new DshBundleChangedEvent
+            {
+                Sequence = 2,
+                RequestId = dispatchedInstall.RequestId,
+                Stage = "install",
+                Target = "dsh-context",
+                BundleName = "dsh-context",
+                Version = "0.91.0",
+                Changed = true,
+                Application = "applied",
+            });
+            view.CloseAddPluginModal();
+            if (view.IsAddPluginModalOpen)
+                return "安装完成后 CloseAddPluginModal 弹窗仍保持打开状态";
+
+            // 5. 验证 dsh-context 生效后自动注入左侧「上下文洞察」导航项、会话区「上下文」Tab 以及跨会话工作台
+            var activeDshContext = new DshBundleInfo(
+                "dsh-context", "0.91.0", "上下文 (dsh-context)", "上下文洞察插件", null, "0.91.0",
+                Enabled: true, Installed: true, Status: "active", Error: null,
+                ToolCount: 0, SkillCount: 0, CommandCount: 0,
+                Rows: [new DshBundleRowInfo("dsh-context", "dsh-context", "active")],
+                ProjectionCount: 3, RouteCount: 15, HasClientBundle: true);
+
+            var sidebarWithout = SidebarView.Build([], null, null, _ => { }, workspaceOwner: null, activeDshBundles: []);
+            var navKeysWithout = sidebarWithout.Sections[0].Items.Select(i => i.Key).ToArray();
+            if (navKeysWithout.Contains(SidebarView.ContextInsightsKey, StringComparer.Ordinal))
+                return "未启用 dsh-context 时左侧栏不应显示「上下文洞察」入口";
+
+            var sidebarWith = SidebarView.Build([], null, null, _ => { }, workspaceOwner: null, activeDshBundles: [activeDshContext]);
+            var navKeysWith = sidebarWith.Sections[0].Items.Select(i => i.Key).ToArray();
+            var ctxIdx = Array.IndexOf(navKeysWith, SidebarView.ContextInsightsKey);
+            var moreIdx = Array.IndexOf(navKeysWith, SidebarView.MoreKey);
+            if (ctxIdx < 0 || moreIdx < 0 || ctxIdx >= moreIdx)
+                return $"启用 dsh-context 后左侧栏应于「更多」前显示「上下文洞察」入口（实际：[{string.Join(", ", navKeysWith)}]）";
+
+            var conv = new ConversationView();
+            var convWin = new Window { Width = 1040, Height = 720, Content = conv };
+            try
+            {
+                convWin.Show();
+                conv.SetHeaderTitle("测试会话");
+                Dispatcher.UIThread.RunJobs();
+                convWin.UpdateLayout();
+
+                var ctxTab = conv.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                    .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ConversationTab_context");
+                if (ctxTab is null) return "ConversationView 缺少 ConversationTab_context";
+                if (ctxTab.IsVisible) return "未启用 dsh-context 时会话顶栏「上下文」Tab 应隐藏";
+
+                conv.SetActiveDshBundles([activeDshContext], "http://127.0.0.1:59999");
+                Dispatcher.UIThread.RunJobs();
+                convWin.UpdateLayout();
+                if (!ctxTab.IsVisible) return "启用 dsh-context 后会话顶栏「上下文」Tab 未显示";
+                if (conv.ContextView.PluginWebView.CurrentUrl is null
+                    || !conv.ContextView.PluginWebView.CurrentUrl.Contains("bundle=dsh-context", StringComparison.Ordinal)
+                    || !conv.ContextView.PluginWebView.CurrentUrl.Contains("slot=conversation.view", StringComparison.Ordinal)
+                    || !conv.ContextView.PluginWebView.CurrentUrl.Contains("id=context", StringComparison.Ordinal))
+                    return $"ConversationView.ContextView.PluginWebView URL 未指向 dsh-context 真实客户端槽位：{conv.ContextView.PluginWebView.CurrentUrl ?? "(null)"}";
+
+                var contextActivated = false;
+                conv.ContextTabActivated += () => contextActivated = true;
+                ctxTab.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+                if (!contextActivated || conv.ActiveSessionTab != ConversationView.SessionTabs.Context || !conv.ContextView.IsVisible)
+                    return "点击会话顶栏「上下文」Tab 未切入 ContextView 或未触发 ContextTabActivated";
+
+                conv.SetActiveDshBundles([]);
+                if (ctxTab.IsVisible || conv.ActiveSessionTab != ConversationView.SessionTabs.Chat)
+                    return "停用 dsh-context 后「上下文」Tab 未自动收起并切回对话页";
+            }
+            finally
+            {
+                convWin.Close();
+            }
+
+            var workspaceView = new DshPluginWorkspaceView();
+            var wsWin = new Window { Width = 960, Height = 680, Content = workspaceView };
+            try
+            {
+                wsWin.Show();
+                var sampleSession = new SessionSummary("sess-ctx-1", "上下文测试会话", "/tmp/ws", DateTimeOffset.UtcNow, ItemCount: 4, HasPendingApproval: false);
+                workspaceView.ShowBundle(activeDshContext, "dsh-context", [sampleSession]);
+                workspaceView.ApplyContextSnapshot("{\"ok\":true,\"value\":{\"sess-ctx-1\":{\"contextTimeline\":{\"counts\":{\"turns\":2,\"steps\":5},\"current\":{\"total\":4200}}}}}");
+                Dispatcher.UIThread.RunJobs();
+                wsWin.UpdateLayout();
+
+                string? jumpedSession = null;
+                workspaceView.OpenSessionContextRequested += sid => jumpedSession = sid;
+                var openBtn = workspaceView.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                    .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshContextOpenSession_sess-ctx-1");
+                if (openBtn is null) return "「上下文洞察」全局页缺少会话跳转按钮 DshContextOpenSession_sess-ctx-1";
+                openBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+                if (jumpedSession != "sess-ctx-1")
+                    return $"点击「打开上下文」未派发目标会话 Id（实际：{jumpedSession ?? "(null)"}）";
+            }
+            finally
+            {
+                wsWin.Close();
+            }
+
+            return null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? VerifyDshMarketAndBundlesUiFlowCounterProof()
+    {
+        var view = new PluginsView();
+        var win = new Window { Width = 1000, Height = 700, Content = view };
+        try
+        {
+            win.Show();
+            view.SelectSection(1);
+            Dispatcher.UIThread.RunJobs();
+            var hasAddBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .Any(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "DshAddIndexButton");
+            return hasAddBtn
+                ? "PluginsView「发现」页确已承载 DSH 插件索引市场控件，与'未接入 DSH 市场 UI'冲突——断言能发现差异"
+                : null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    /// <summary>
+    /// 验证会话区域三处 DSH 对齐：
+    /// 1) ExportSessionLogCommand / SessionLogExportedEvent 与 UsageReportedEvent 遥测字段 IPC 往返；
+    /// 2) 顶栏「对话 | 轨迹 | 编队」Tab 显隐与真实全幅视图切换（含编队取消/取结果事件）；
+    /// 3) BuildSessionMarkdown 导出与右上角「…」菜单按钮存在；
+    /// 4) 底部 3 胶囊统计条精确呈现「N 轮 M 步 · X tok/s」「YK tok · 缓存命中 Z%」「P%」。
+    /// </summary>
+    private static string? ConversationHeaderTabsMenuAndStatsBar()
+    {
+        DesktopProtocol.RegisterMessages();
+
+        // 1. IPC 往返（含 ZIP 导出字段与 session/search 全文检索往返）
+        ClientCommand expCmd = new ExportSessionLogCommand { RequestId = "exp-log-1", SessionId = "sess-1", Format = "zip" };
+        var expWire = System.Text.Json.JsonSerializer.Serialize(expCmd, DesktopProtocol.Json);
+        if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(expWire, DesktopProtocol.Json) is not ExportSessionLogCommand rtExp
+            || rtExp.SessionId != "sess-1" || rtExp.Format != "zip")
+            return "ExportSessionLogCommand IPC 往返失败";
+
+        ServerEvent expEvt = new SessionLogExportedEvent
+        {
+            Sequence = 10,
+            RequestId = "exp-log-1",
+            SessionId = "sess-1",
+            FileName = "session-sess-1.zip",
+            Content = "{\"sequence\":1}\n",
+            ZipBase64 = "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==",
+            ArchiveEntryCount = 2,
+        };
+        var evtWire = System.Text.Json.JsonSerializer.Serialize(expEvt, DesktopProtocol.Json);
+        if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(evtWire, DesktopProtocol.Json) is not SessionLogExportedEvent rtEvt
+            || rtEvt.FileName != "session-sess-1.zip" || rtEvt.ArchiveEntryCount != 2 || string.IsNullOrEmpty(rtEvt.ZipBase64))
+            return "SessionLogExportedEvent IPC 往返失败";
+
+        ClientCommand searchCmd = new SearchSessionsCommand { RequestId = "srch-1", Query = "dougong", Limit = 15 };
+        var searchWire = System.Text.Json.JsonSerializer.Serialize(searchCmd, DesktopProtocol.Json);
+        if (System.Text.Json.JsonSerializer.Deserialize<ClientCommand>(searchWire, DesktopProtocol.Json) is not SearchSessionsCommand rtSearch
+            || rtSearch.Query != "dougong" || rtSearch.Limit != 15)
+            return "SearchSessionsCommand IPC 往返失败";
+
+        ServerEvent searchedEvt = new SessionsSearchedEvent
+        {
+            Sequence = 11,
+            RequestId = "srch-1",
+            Query = "dougong",
+            Hits = [new SessionSearchHit("sess-1", "…matched dougong…")],
+            HasMore = true,
+        };
+        var searchedWire = System.Text.Json.JsonSerializer.Serialize(searchedEvt, DesktopProtocol.Json);
+        if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(searchedWire, DesktopProtocol.Json) is not SessionsSearchedEvent rtSearched
+            || rtSearched.Hits.Count != 1 || !rtSearched.HasMore)
+            return "SessionsSearchedEvent IPC 往返失败";
+
+        var view = new ConversationView();
+        var win = new Window { Width = 1120, Height = 780, Content = view };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 空白态统计条应隐藏
+            if (view.StatsBar.IsVisible)
+                return "空白新会话时底部统计条不应显示";
+
+            view.SetHeaderTitle("Greeting");
+            view.LoadSessionTurns(
+            [
+                new TurnSnapshot(
+                    "t1", DateTimeOffset.Now, TurnStatus.Completed,
+                    [
+                        new UserMessageItem { Id = "u1", At = DateTimeOffset.Now, Text = "你好" },
+                        new AssistantMessageItem { Id = "a1", At = DateTimeOffset.Now, Text = "你好，有什么可以帮你？", IsStreaming = false },
+                    ]),
+            ]);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 2. 顶栏 3 个 Tab + 旁边的「…」视图自定义按钮 + 右上角「…」操作按钮
+            var chatTab = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ConversationTab_chat");
+            var trajTab = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ConversationTab_trajectory");
+            var fleetTab = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ConversationTab_fleet");
+            var viewsMoreBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ConversationViewsMoreButton");
+            var moreBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ConversationHeaderMoreButton");
+
+            if (chatTab is null || trajTab is null || fleetTab is null || viewsMoreBtn is null || moreBtn is null)
+                return "会话顶栏缺少 对话/轨迹/编队 Tab、标签旁「…」更多视图按钮或右上角「…」操作按钮";
+
+            // 验证标签旁「…」菜单包含 DSH EntryMenuContent 条目（浏览更多插件 / 创建你的插件）及折叠视图固定逻辑
+            view.SetSessionTabPinned(ConversationView.SessionTabs.Trajectory, false);
+            if (view.IsSessionTabPinned(ConversationView.SessionTabs.Trajectory))
+                return "取消固定「轨迹」标签未生效";
+            var viewsMenuEntries = view.BuildViewsMoreMenuEntries();
+            if (!viewsMenuEntries.Any(e => e.Label == "轨迹")
+                || !viewsMenuEntries.Any(e => e.Label == "浏览更多插件")
+                || !viewsMenuEntries.Any(e => e.Label == "创建你的插件"))
+            {
+                return "标签旁「…」菜单缺少收起视图或 DSH 插件探索/创建条目";
+            }
+            view.SetSessionTabPinned(ConversationView.SessionTabs.Trajectory, true);
+
+            trajTab.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (view.ActiveSessionTab != ConversationView.SessionTabs.Trajectory || !view.TrajectoryView.IsVisible)
+                return "点击「轨迹」Tab 未切换显示中区全幅轨迹视图";
+
+            var fleetActivated = false;
+            view.FleetTabActivated += () => fleetActivated = true;
+            fleetTab.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (!fleetActivated || view.ActiveSessionTab != ConversationView.SessionTabs.Fleet || !view.FleetView.IsVisible)
+                return "点击「编队」Tab 未切换显示编队视图或未触发 FleetTabActivated";
+
+            // 喂入子智能体并验证 DSH Pulse 编队结构、成员筛选与取消事件
+            string? cancelledSub = null;
+            view.FleetView.CancelSubagentRequested += id => cancelledSub = id;
+            view.FleetView.ApplySubagents(
+            [
+                new SubagentInfo("sub-1", "代码调研助手", SubagentRunState.Running, DateTimeOffset.Now, "t1", 3),
+            ]);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var fleetTexts = CollectTexts(view.FleetView);
+            foreach (var required in new[] { "多 Agent 编队", "Agent 网络", "跨 Agent 协作", "协作任务", "事件检查" })
+            {
+                if (!fleetTexts.Any(t => t == required))
+                    return $"编队视图缺少 DSH Pulse 区块「{required}」";
+            }
+
+            view.FleetView.SelectAgent("sub-1");
+            if (view.FleetView.SelectedAgentId != "sub-1")
+                return "编队视图按成员筛选未生效";
+            view.FleetView.SelectAgent("sub-1"); // 再次点击取消筛选
+            if (view.FleetView.SelectedAgentId is not null)
+                return "再次点击编队成员未取消筛选";
+
+            var cancelSubBtn = view.FleetView.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "FleetCancelSubagent_sub-1");
+            if (cancelSubBtn is null) return "编队视图运行中的子智能体缺少取消按钮";
+            cancelSubBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (cancelledSub != "sub-1") return "点击编队取消按钮未派发 CancelSubagentRequested";
+
+            // 切回对话
+            chatTab.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (view.ActiveSessionTab != ConversationView.SessionTabs.Chat)
+                return "点击「对话」Tab 未切回对话视图";
+
+            // 3. 验证顶栏「…」菜单 1:1 对齐 DSH sessionHeader + DSH formatSessionMarkdown + Toast
+            view.OpenInAppTargetsProvider = () => DougongDesktop.App.Services.OpenInAppService.DetectInstalledTargets();
+            var moreEntries = view.BuildHeaderMoreMenuEntries();
+            var moreLabels = moreEntries.Where(e => !e.IsSeparator).Select(e => e.Label).ToArray();
+            if (!moreLabels.SequenceEqual(["复制会话为 Markdown", "下载 Session 日志", "在应用中打开", "反馈"]))
+                return $"会话顶栏「…」菜单项未 1:1 对齐 DSH sessionHeader：{string.Join(", ", moreLabels)}";
+            var openInEntry = moreEntries.First(e => e.Label == "在应用中打开");
+            if (openInEntry.SubItems is not { Count: >= 1 })
+                return "「在应用中打开」子菜单未探测到任何本机应用";
+            if (OperatingSystem.IsMacOS() && !openInEntry.SubItems.Any(s => s.Label == "访达"))
+                return "macOS 下「在应用中打开」子菜单应包含 DSH 标准的「访达」";
+
+            // 灌入含工具调用的独立会话视图，验证 DSH <details><summary> + > quote 格式（不覆盖 t1 后续断言）
+            var mdView = new ConversationView();
+            mdView.SetHeaderTitle("Greeting");
+            mdView.LoadSessionTurns(
+            [
+                new TurnSnapshot(
+                    "t-md", DateTimeOffset.Now, TurnStatus.Completed,
+                    [
+                        new UserMessageItem { Id = "u-md", At = DateTimeOffset.Now, Text = "帮我看 README" },
+                        new DougongDesktop.Ipc.ToolCallItem
+                        {
+                            Id = "tc-md",
+                            At = DateTimeOffset.Now,
+                            InvocationId = "inv-md",
+                            ToolName = "read_file",
+                            ArgumentsJson = "{\"path\":\"README.md\"}",
+                            Status = DougongDesktop.Ipc.ToolCallStatus.Succeeded,
+                            ResultText = "Hello README",
+                        },
+                        new AssistantMessageItem { Id = "a-md", At = DateTimeOffset.Now, Text = "你好，有什么可以帮你？", IsStreaming = false },
+                    ]),
+            ]);
+            var md = mdView.BuildSessionMarkdown();
+            if (!md.Contains("# Greeting", StringComparison.Ordinal)
+                || !md.Contains("> 帮我看 README", StringComparison.Ordinal)
+                || !md.Contains("<details><summary>1 previous message</summary>", StringComparison.Ordinal)
+                || !md.Contains("**Tool: `read_file`**", StringComparison.Ordinal)
+                || !md.Contains("你好，有什么可以帮你？", StringComparison.Ordinal))
+                return $"BuildSessionMarkdown 未对齐 DSH formatSessionMarkdown：{md}";
+
+            // 验证 DshToastOverlay 显示与关闭
+            var toast = new DshToastOverlay();
+            toast.Show("Session 已复制为 Markdown", DshToastTone.Success);
+            if (!toast.IsShowing || toast.CurrentMessage != "Session 已复制为 Markdown")
+                return "DshToastOverlay 未正确显示 Toast 文案";
+            toast.Dismiss();
+            if (toast.IsShowing)
+                return "DshToastOverlay.Dismiss 未隐藏 Toast";
+
+            // 4. 验证底部 3 胶囊统计条（2 轮 16 步 · 199 tok/s | 386K tok · 缓存命中 93% | 3%）
+            view.ApplyUsage(new UsageReportedEvent
+            {
+                Sequence = 99,
+                SessionId = "sess-1",
+                CumulativeInputTokens = 360_000,
+                CumulativeOutputTokens = 26_000,
+                CumulativeCacheReadTokens = 334_800,
+                EstimatedContextTokens = 6_000,
+                ContextWindowTokens = 200_000,
+                WindowRatio = 0.03,
+                TurnCount = 2,
+                StepCount = 16,
+                OutputTokensPerSecond = 199.2,
+                TotalLlmMs = 12_400,
+                TotalToolMs = 3_200,
+                LastTtftMs = 420,
+            }, "deepseek-chat");
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            if (!view.StatsBar.IsVisible)
+                return "喂入真实用量后底部统计条未显示";
+            if (view.StatsBar.ActivityText != "2 轮 16 步 · 199 tok/s")
+                return $"Activity 胶囊文案不符预期：{view.StatsBar.ActivityText}";
+            if (view.StatsBar.UsageText != "386K tok · 缓存命中 93%")
+                return $"Usage 胶囊文案不符预期：{view.StatsBar.UsageText}";
+            if (view.StatsBar.ContextText != "3%")
+                return $"Context 胶囊文案不符预期：{view.StatsBar.ContextText}";
+
+            // 验证三枚统计胶囊位于输入框正下方、单行自左向右严格递增不重叠且整体居中对齐
+            var actPill = view.StatsBar.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ComposerActivityPill");
+            var usePill = view.StatsBar.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ComposerUsagePill");
+            var ctxPill = view.StatsBar.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ComposerContextMeter");
+            if (actPill is null || usePill is null || ctxPill is null)
+                return "底部统计栏缺少 3 枚标准胶囊控件";
+            var composerOrigin = view.Composer.TranslatePoint(new Point(0, 0), win);
+            var actOrigin = actPill.TranslatePoint(new Point(0, 0), win);
+            var useOrigin = usePill.TranslatePoint(new Point(0, 0), win);
+            var ctxOrigin = ctxPill.TranslatePoint(new Point(0, 0), win);
+            if (composerOrigin is null || actOrigin is null || useOrigin is null || ctxOrigin is null)
+                return "底部统计栏胶囊未能完成布局坐标映射";
+            var composerBottom = composerOrigin.Value.Y + view.Composer.Bounds.Height;
+            if (actOrigin.Value.Y < composerBottom - 0.5)
+                return $"底部统计栏与输入框重叠：statsY={actOrigin.Value.Y:0.#} < composerBottom={composerBottom:0.#}";
+            if (!(actOrigin.Value.X + actPill.Bounds.Width <= useOrigin.Value.X + 0.5
+                  && useOrigin.Value.X + usePill.Bounds.Width <= ctxOrigin.Value.X + 0.5))
+                return $"底部统计栏 3 枚胶囊水平排布重叠或顺序错乱：act={actOrigin.Value.X:0.#}+{actPill.Bounds.Width:0.#}, use={useOrigin.Value.X:0.#}+{usePill.Bounds.Width:0.#}, ctx={ctxOrigin.Value.X:0.#}";
+            var composerCenterX = composerOrigin.Value.X + view.Composer.Bounds.Width / 2.0;
+            var groupCenterX = (actOrigin.Value.X + ctxOrigin.Value.X + ctxPill.Bounds.Width) / 2.0;
+            if (Math.Abs(composerCenterX - groupCenterX) > 4.0)
+                return $"底部统计栏未相对输入框居中：composerCenter={composerCenterX:0.#}, statsCenter={groupCenterX:0.#}";
+            var ringPaths = ctxPill.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().ToList();
+            if (ringPaths.Count < 2 || ringPaths[0].Data is not Avalonia.Media.EllipseGeometry trackGeo
+                || Math.Abs(trackGeo.RadiusX - 5.5) > 0.01 || Math.Abs(trackGeo.Center.X - 7.0) > 0.01)
+                return "上下文圆环轨道未使用与进度弧同心的 EllipseGeometry(7, 7, r=5.5)";
+            if (ringPaths[1].Stroke is Avalonia.Media.ISolidColorBrush ringBrush && ringBrush.Color == DshTheme.Accent)
+                return "上下文圆环仍使用高亮蓝 Accent，未对齐 DSH 单色灰 LabelTertiary";
+            if (ComposerStatsBar.FormatCacheHitPercent(0, 10_000) != "0")
+                return "0 缓存命中且有计费输入时应诚实返回 0%";
+            if (ComposerStatsBar.FormatCacheHitPercent(9996, 10000) == "100")
+                return "部分缓存命中（99.96%）不应四舍五入虚报为 100%";
+            if (ComposerStatsBar.FormatTokensPerSecond(4.54) != "4.5")
+                return $"低速 tok/s 应保留 1 位小数：{ComposerStatsBar.FormatTokensPerSecond(4.54)}";
+
+            // 4b. 验证助手消息尾行（框 1）：复制到时间戳自左向右无重叠、实时注入本轮用量、分支事件与上下文跳转联动
+            view.ApplyTurnUsages([new TurnUsageInfo("t1", "deepseek-chat", 1_960_000, 40_000, CacheReadTokens: 1_900_000, TotalTokens: 2_000_000)]);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            var tailFeedback = view.GetVisualDescendants().OfType<FeedbackBar>().FirstOrDefault(b => b.TurnId == "t1");
+            if (tailFeedback is null)
+                return "未找到回合 t1 的助手尾行 FeedbackBar";
+            if (tailFeedback.TurnUsageText != "用量 2M tok")
+                return $"助手尾行本轮用量胶囊未同步更新：{tailFeedback.TurnUsageText}";
+            var fCopy = tailFeedback.GetVisualDescendants().OfType<CopyButton>().FirstOrDefault();
+            var fJump = tailFeedback.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "FeedbackContextJumpButton");
+            var fBranch = tailFeedback.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "FeedbackBranchButton");
+            var fUsage = tailFeedback.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "FeedbackTurnUsageButton");
+            var fTime = tailFeedback.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(t => Avalonia.Automation.AutomationProperties.GetAutomationId(t) == "FeedbackTimestamp");
+            if (fCopy is null || fJump is null || fBranch is null || fUsage is null || fTime is null)
+                return "助手尾行缺少完整 DSH 控件（复制 / 上下文跳转 / 分支 / 本轮用量 / 时间戳）";
+            var pCopy = fCopy.TranslatePoint(new Point(0, 0), win);
+            var pJump = fJump.TranslatePoint(new Point(0, 0), win);
+            var pBranch = fBranch.TranslatePoint(new Point(0, 0), win);
+            var pUsage = fUsage.TranslatePoint(new Point(0, 0), win);
+            var pTime = fTime.TranslatePoint(new Point(0, 0), win);
+            if (pCopy is null || pJump is null || pBranch is null || pUsage is null || pTime is null)
+                return "助手尾行控件坐标映射失败";
+            if (!(pCopy.Value.X < pJump.Value.X
+                  && pJump.Value.X + fJump.Bounds.Width <= pBranch.Value.X + 0.5
+                  && pBranch.Value.X + fBranch.Bounds.Width <= pUsage.Value.X + 0.5
+                  && pUsage.Value.X + fUsage.Bounds.Width <= pTime.Value.X + 0.5))
+                return $"助手尾行控件水平顺序或间距异常：copy={pCopy.Value.X:0.#}, jump={pJump.Value.X:0.#}, branch={pBranch.Value.X:0.#}, usage={pUsage.Value.X:0.#}, time={pTime.Value.X:0.#}";
+            if (pJump.Value.X - pCopy.Value.X > 180.0)
+                return $"助手尾行右侧动作被异常推到最右端，未左对齐紧凑排布：copyX={pCopy.Value.X:0.#}, jumpX={pJump.Value.X:0.#}";
+            var fOrigin = tailFeedback.TranslatePoint(new Point(0, 0), win);
+            if (fOrigin is not null && composerOrigin is not null)
+            {
+                var gapToComposer = composerOrigin.Value.Y - (fOrigin.Value.Y + tailFeedback.Bounds.Height);
+                if (gapToComposer < 24.0)
+                    return $"助手尾行与输入区距离过近易被渐变遮罩遮盖：gap={gapToComposer:0.#}px";
+            }
+            string? branchedTurn = null;
+            view.BranchRequested += (tid, _) => branchedTurn = tid;
+            fBranch.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (branchedTurn != "t1")
+                return $"点击助手尾行分支按钮未派发 BranchRequested（实际 {branchedTurn ?? "null"}）";
+            fJump.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            if (view.ActiveSessionTab != ConversationView.SessionTabs.Trajectory)
+                return $"未启用 dsh-context 时点击上下文跳转按钮应回退到轨迹 Tab（实际 {view.ActiveSessionTab}）";
+            view.SelectSessionTab(ConversationView.SessionTabs.Chat);
+            view.SetActiveDshBundles([new DshBundleInfo(
+                Name: "dsh-context",
+                Version: "0.92.0",
+                Title: "上下文洞察",
+                Description: null,
+                Icon: null,
+                Source: null,
+                Enabled: true,
+                Installed: true,
+                Status: "active",
+                Error: null,
+                ToolCount: 0,
+                SkillCount: 0,
+                CommandCount: 0,
+                Rows: [],
+                ProjectionCount: 1,
+                RouteCount: 1,
+                HasClientBundle: true)]);
+            fJump.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            if (view.ActiveSessionTab != ConversationView.SessionTabs.Context)
+                return $"启用 dsh-context 后点击助手尾行上下文跳转按钮未切到上下文 Tab（实际 {view.ActiveSessionTab}）";
+            view.SelectSessionTab(ConversationView.SessionTabs.Chat);
+
+            // 5. 验证 plan-mode 计划审阅卡片与 present_files 交付文件卡片在默认 standard 档且回合完成后仍直接可见（不被折进「已完成」抽屉）
+            view.SelectSessionTab(ConversationView.SessionTabs.Chat);
+            view.SetPresentation(ChatPresentation.Resolve(TranscriptViewMode.Standard));
+            string? approvedPlan = null;
+            string? revisedPlan = null;
+            string? openedDeliverable = null;
+            view.PlanReviewApproved += p => approvedPlan = p;
+            view.PlanReviewRevisionRequested += p => revisedPlan = p;
+            view.DeliveredFileOpenRequested += path => openedDeliverable = path;
+
+            const string planTurnId = "turn-plan-deliver";
+            view.Add(new DougongDesktop.Ipc.ToolCallItem
+            {
+                Id = "tc-read-ordinary",
+                At = DateTimeOffset.Now,
+                InvocationId = "inv-read-1",
+                ToolName = "read_file",
+                Status = DougongDesktop.Ipc.ToolCallStatus.Succeeded,
+                ResultText = "{\"ok\":true}",
+            }, turnId: planTurnId);
+            view.Add(new DougongDesktop.Ipc.ToolCallItem
+            {
+                Id = "tc-plan-1",
+                At = DateTimeOffset.Now,
+                InvocationId = "inv-plan-1",
+                ToolName = "exit_plan_mode",
+                Status = DougongDesktop.Ipc.ToolCallStatus.Succeeded,
+                ResultText = "{\"ok\":true,\"plan\":\"# 实施计划\\n1. 补齐 MCP 桥接\\n2. 打通手动压缩\"}",
+            }, turnId: planTurnId);
+            view.Add(new DougongDesktop.Ipc.ToolCallItem
+            {
+                Id = "tc-present-1",
+                At = DateTimeOffset.Now,
+                InvocationId = "inv-present-1",
+                ToolName = "present_files",
+                Status = DougongDesktop.Ipc.ToolCallStatus.Succeeded,
+                ResultText = "{\"ok\":true,\"summary\":\"已生成架构文档\",\"deliverables\":[{\"path\":\"docs/report.md\",\"sizeBytes\":2048}]}",
+            }, turnId: planTurnId);
+            view.SetTurnStatus(planTurnId, TurnStatus.Completed);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var approveBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PlanReviewApproveButton");
+            var reviseBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PlanReviewReviseButton");
+            var openFileBtn = view.GetVisualDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PresentFileOpenButton_docs/report.md");
+
+            if (approveBtn is null || reviseBtn is null)
+                return "exit_plan_mode 未渲染交互式「计划审阅」卡片与批准/修改按钮";
+            if (!approveBtn.IsEffectivelyVisible || !reviseBtn.IsEffectivelyVisible)
+                return "standard 档回合完成后「计划审阅」卡片被折进折叠抽屉，用户无法直接点击批准/修改";
+            if (openFileBtn is null)
+                return "present_files 未渲染「本轮交付文件」卡片与文件预览按钮";
+            if (!openFileBtn.IsEffectivelyVisible)
+                return "standard 档回合完成后「本轮交付文件」卡片被折进折叠抽屉，用户无法直接打开文件";
+
+            reviseBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (revisedPlan is null || !revisedPlan.Contains("补齐 MCP 桥接", StringComparison.Ordinal))
+                return "点击「提出修改意见」未触发 PlanReviewRevisionRequested";
+
+            approveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (approvedPlan is null || !approvedPlan.Contains("打通手动压缩", StringComparison.Ordinal) || approveBtn.IsEnabled)
+                return "点击「批准并开始实施」未触发 PlanReviewApproved 或未切换为已批准态";
+
+            openFileBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (openedDeliverable != "docs/report.md")
+                return $"点击交付文件预览按钮未触发 DeliveredFileOpenRequested（actual={openedDeliverable}）";
+
+            // 6. 验证 cot-translation：展开思考块触发翻译请求、应用译文后显示译文并支持一键切换「查看原文 / 查看译文」
+            view.SetCotTranslationEnabled(true);
+            string? requestedCotId = null;
+            string? requestedCotText = null;
+            view.ReasoningTranslationRequested += (id, txt) =>
+            {
+                requestedCotId = id;
+                requestedCotText = txt;
+            };
+            var cotReasoning = new ReasoningItem
+            {
+                Id = "r-cot-ui-1",
+                At = DateTimeOffset.Now,
+                Text = "Let us verify the modular boundary first.",
+                IsStreaming = false,
+            };
+            view.Add(cotReasoning, turnId: "turn-cot-1");
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 通过探针构建同一段 BuildReasoning 控件并模拟点击展开
+            var cotHost = view.BuildReasoningForProbe(cotReasoning);
+            cotHost.RaiseEvent(new Avalonia.Input.KeyEventArgs
+            {
+                RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent,
+                Key = Avalonia.Input.Key.Enter,
+            });
+            if (requestedCotId != "r-cot-ui-1" || requestedCotText != cotReasoning.Text)
+                return $"展开思考块后未触发 ReasoningTranslationRequested（id={requestedCotId}）";
+
+            // 注入译文后重新探针检查译文展示与「查看原文」按钮切换
+            view.ApplyReasoningTranslation("r-cot-ui-1", "让我们先核对模块边界。", "bing", null);
+            var cotExpanded = view.BuildReasoningForProbe(cotReasoning);
+            var cotTextsAfterTr = cotExpanded.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+            if (!cotTextsAfterTr.Contains("让我们先核对模块边界。"))
+                return $"应用思考译文后正文未展示译文：{string.Join(" | ", cotTextsAfterTr)}";
+            var cotToggleBtn = cotExpanded.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "CotToggleOriginalButton_r-cot-ui-1");
+            if (cotToggleBtn is null || !string.Equals(cotToggleBtn.Content?.ToString(), "查看原文", StringComparison.Ordinal))
+                return $"思考译文工具条缺少「查看原文」按钮（actual={cotToggleBtn?.Content}）";
+
+            cotToggleBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            var cotOriginal = view.BuildReasoningForProbe(cotReasoning);
+            var cotTextsOriginal = cotOriginal.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+            if (!cotTextsOriginal.Contains(cotReasoning.Text))
+                return $"点击「查看原文」后未切回原始思考内容：{string.Join(" | ", cotTextsOriginal)}";
+            var cotBackBtn = cotOriginal.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "CotToggleOriginalButton_r-cot-ui-1");
+            if (cotBackBtn is null || !string.Equals(cotBackBtn.Content?.ToString(), "查看译文", StringComparison.Ordinal))
+                return $"切回原文后按钮未变为「查看译文」（actual={cotBackBtn?.Content}）";
+
+            // 7. 验证 voice-input：Composer 麦克风按实验开关显隐、三态切换与转写文本追加回填草稿
+            if (view.Composer.VoiceInputEnabled)
+                return "voice-input 默认未开启时 Composer 不应启用语音输入";
+            view.Composer.SetVoiceInputEnabled(true);
+            view.Composer.SetVoiceState(Composer.VoiceInputUiState.Recording, 0.72, 4200);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            if (view.Composer.VoiceState != Composer.VoiceInputUiState.Recording || !view.Composer.VoiceStopButton.IsVisible)
+                return "Composer 切换录音态后未显示停止转写按钮";
+            view.Composer.SetVoiceState(Composer.VoiceInputUiState.Transcribing);
+            view.Composer.SetVoiceState(Composer.VoiceInputUiState.Idle);
+            view.Composer.SetText("前缀草稿");
+            view.Composer.AppendDraftText("帮我检查构建日志");
+            Dispatcher.UIThread.RunJobs();
+            var composerBox = view.Composer.Inner.GetVisualDescendants().OfType<TextBox>().FirstOrDefault();
+            if (composerBox is null || !string.Equals(composerBox.Text, "前缀草稿 帮我检查构建日志", StringComparison.Ordinal))
+                return $"语音转写结果未正确追加到输入框草稿（actual={composerBox?.Text}）";
+
+            // 8. 验证 PluginsView 语音配置面板与 Computer Use 权限/应用撤销面板联动
+            var pv = new PluginsView();
+            pv.SetExperimentalStates(new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+            {
+                [PluginsView.ExperimentalIds.VoiceInput] = true,
+                [PluginsView.ExperimentalIds.ComputerUse] = true,
+            });
+            pv.ApplyVoiceStatus(new VoiceStatusEvent
+            {
+                Sequence = 1,
+                Provider = "apple-speech",
+                Language = "zh",
+                ModelOrigin = "auto",
+                Ready = true,
+                MicPermission = "authorized",
+                SpeechPermission = "authorized",
+            });
+            pv.ApplyCuaStatus(new CuaStatusEvent
+            {
+                Sequence = 2,
+                Supported = true,
+                Platform = "macos",
+                HelperReady = true,
+                HelperBundlePath = "/tmp/DougongComputerUse.app",
+                AccessibilityGranted = false,
+                ScreenRecordingGranted = true,
+                AuthorizedApps = [new CuaAppAuthorizationInfo("com.apple.Safari", "Safari", "always", DateTimeOffset.UtcNow)],
+            });
+            string? openedPane = null;
+            string? revokedBundle = null;
+            pv.CuaOpenPrivacySettingsRequested += p => openedPane = p;
+            pv.CuaRevokeAppRequested += b => revokedBundle = b;
+
+            var cuaToggle = pv.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "PluginsCuaPermissionsToggleButton");
+            if (cuaToggle is null)
+                return "PluginsView 开启自动电脑操作后未渲染「权限与授权」按钮";
+            cuaToggle.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+
+            var axBtn = pv.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "CuaOpenAccessibilityButton");
+            var revokeBtn = pv.GetLogicalDescendants().OfType<TKCode.Arc.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "CuaRevokeAppButton_com.apple.Safari");
+            if (axBtn is null || revokeBtn is null)
+                return "展开 Computer Use 权限面板后缺少「打开辅助功能设置」或已授权应用「撤销」按钮";
+            axBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            revokeBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (openedPane != "accessibility" || revokedBundle != "com.apple.Safari")
+                return $"Computer Use 权限按钮事件未正确派发（pane={openedPane}, revoked={revokedBundle}）";
+
+            // 9. 验证 FoldedReplies（所有回复 vs 仅最终回复）真实折叠中间回复，以及 Composer 推理等级往返
+            view.Clear();
+            view.SelectSessionTab(ConversationView.SessionTabs.Chat);
+            const string foldTurnId = "turn-fold-replies";
+            view.Add(new DougongDesktop.Ipc.ToolCallItem
+            {
+                Id = "fr-tool-1",
+                At = DateTimeOffset.Now,
+                InvocationId = "fr-inv-1",
+                ToolName = "read_file",
+                Status = DougongDesktop.Ipc.ToolCallStatus.Succeeded,
+            }, turnId: foldTurnId);
+            view.Add(new AssistantMessageItem
+            {
+                Id = "fr-mid-reply",
+                At = DateTimeOffset.Now,
+                Text = "中间阶段汇报文本_MID",
+            }, turnId: foldTurnId);
+            view.Add(new DougongDesktop.Ipc.ToolCallItem
+            {
+                Id = "fr-tool-2",
+                At = DateTimeOffset.Now,
+                InvocationId = "fr-inv-2",
+                ToolName = "read_file",
+                Status = DougongDesktop.Ipc.ToolCallStatus.Succeeded,
+            }, turnId: foldTurnId);
+            view.Add(new AssistantMessageItem
+            {
+                Id = "fr-final-reply",
+                At = DateTimeOffset.Now,
+                Text = "最终结论回复文本_FINAL",
+            }, turnId: foldTurnId);
+            view.SetTurnStatus(foldTurnId, TurnStatus.Completed);
+
+            view.SetPresentation(ChatPresentation.Resolve(TranscriptViewMode.Standard, CollapseTiming.Completion, FoldedReplies.All));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            var allVisibleReplies = view.GetVisualDescendants().OfType<TKCode.Arc.Markdown>()
+                .Where(m => m.IsEffectivelyVisible && !string.IsNullOrEmpty(m.Text))
+                .Select(m => m.Text!).ToArray();
+            if (!allVisibleReplies.Any(t => t.Contains("中间阶段汇报文本_MID", StringComparison.Ordinal))
+                || !allVisibleReplies.Any(t => t.Contains("最终结论回复文本_FINAL", StringComparison.Ordinal)))
+            {
+                return "FoldedReplies.All 模式下未同时展示中间回复与最终回复";
+            }
+
+            view.SetPresentation(ChatPresentation.Resolve(TranscriptViewMode.Standard, CollapseTiming.Completion, FoldedReplies.Final));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            var finalOnlyReplies = view.GetVisualDescendants().OfType<TKCode.Arc.Markdown>()
+                .Where(m => m.IsEffectivelyVisible && !string.IsNullOrEmpty(m.Text))
+                .Select(m => m.Text!).ToArray();
+            if (finalOnlyReplies.Any(t => t.Contains("中间阶段汇报文本_MID", StringComparison.Ordinal)))
+                return "FoldedReplies.Final 模式下中间回复仍暴露在折叠体外，未真正折起";
+            if (!finalOnlyReplies.Any(t => t.Contains("最终结论回复文本_FINAL", StringComparison.Ordinal)))
+                return "FoldedReplies.Final 模式下误把最终回复也折掉了";
+
+            view.Composer.SetReasoningEffort("medium");
+            if (Composer.EffortToKey(view.Composer.SelectedEffort) != "medium")
+                return $"Composer.SetReasoningEffort 未同步选中状态（actual={view.Composer.SelectedEffort}）";
+
+            return null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? ConversationScrollStableAndJumpToBottomNoFlicker()
+    {
+        var view = new ConversationView();
+        var win = new Window { Width = 1000, Height = 560, Content = view };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            // 1. 灌入足够多长内容使对话区可滚动，且确保底层 ItemsPanel 为确定性 StackPanel（非 VirtualizingStackPanel）
+            var now = DateTimeOffset.Now;
+            var turns = Enumerable.Range(1, 6).Select(i => new TurnSnapshot(
+                $"turn-scroll-{i}",
+                now.AddMinutes(-10 + i),
+                TurnStatus.Completed,
+                [
+                    new UserMessageItem { Id = $"u-{i}", At = now, Text = $"第 {i} 轮提问：请详细说明实现细节。" },
+                    new AssistantMessageItem
+                    {
+                        Id = $"a-{i}",
+                        At = now,
+                        Text = $"### 第 {i} 轮回复\n\n" + string.Join("\n\n", Enumerable.Range(1, 5).Select(p =>
+                            $"第 {i}-{p} 段：这段较长文本用于撑开真实内容高度，验证上下滚动与点击回到底部时滚动条不会因虚拟化估算跳动。")),
+                        IsStreaming = false,
+                    },
+                ])).ToArray();
+
+            view.LoadSessionTurns(turns);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            if (view.Scroll.GetVisualDescendants().OfType<VirtualizingStackPanel>().Any())
+                return "对话消息列表不应再使用嵌套 VirtualizingStackPanel（会导致滚动条乱跳）";
+
+            var extentInitial = view.Scroll.Extent.Height;
+            var viewport = view.Scroll.Viewport.Height;
+            if (extentInitial <= viewport + 120)
+                return $"测试内容高度不足以形成滚动（extent={extentInitial:F1}, viewport={viewport:F1}）";
+
+            // 2. 向上滚动到顶部：Extent 必须恒定不变（不乱跳），且「回到底部」按钮必须稳定显示
+            view.Scroll.Offset = new Vector(0, 0);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            var extentAfterScrollUp = view.Scroll.Extent.Height;
+            if (Math.Abs(extentAfterScrollUp - extentInitial) > 2.0)
+                return $"上滚后 Extent 发生剧烈跳变（{extentInitial:F1} -> {extentAfterScrollUp:F1}）";
+
+            var jumpBtn = view.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "ConversationScrollToBottomButton");
+            if (jumpBtn is null)
+                return "未找到「回到底部」按钮 ConversationScrollToBottomButton";
+            if (!jumpBtn.IsVisible || view.IsStickingToBottom)
+                return $"上滚离开底部后，回到底部按钮应显示且解除贴底（visible={jumpBtn.IsVisible}, stick={view.IsStickingToBottom}）";
+
+            // 3. 点击「回到底部」：监测连续多轮布局与调度中按钮可见性变化次数，必须为 0 次回弹闪烁，且准确落底
+            var visibilityTogglesAfterClick = 0;
+            void TrackToggle(object? _, AvaloniaPropertyChangedEventArgs e)
+            {
+                if (e.Property == Visual.IsVisibleProperty)
+                    visibilityTogglesAfterClick++;
+            }
+
+            jumpBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            jumpBtn.PropertyChanged += TrackToggle;
+            try
+            {
+                for (var pass = 0; pass < 4; pass++)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    win.UpdateLayout();
+                }
+            }
+            finally
+            {
+                jumpBtn.PropertyChanged -= TrackToggle;
+            }
+
+            var distAfterClick = Math.Max(0, view.Scroll.Extent.Height - view.Scroll.Offset.Y - view.Scroll.Viewport.Height);
+            if (!view.IsStickingToBottom || jumpBtn.IsVisible || distAfterClick > 2.0)
+                return $"点击回到底部后未稳定落底（stick={view.IsStickingToBottom}, btnVisible={jumpBtn.IsVisible}, dist={distAfterClick:F1}）";
+            if (visibilityTogglesAfterClick > 0)
+                return $"点击回到底部后按钮在布局期间发生了 {visibilityTogglesAfterClick} 次闪烁切换";
+
+            // 4. 验证流式助手更新真正就地推送（不重建容器、不丢滚动位置）
+            var streamItem = new AssistantMessageItem
+            {
+                Id = "a-stream-1",
+                At = DateTimeOffset.Now,
+                Text = "流式首段",
+                IsStreaming = true,
+            };
+            view.Add(streamItem, "turn-scroll-stream");
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 用户中途滚回顶部阅读，后台流式追加不应把用户拽回底部，也不应重建 Markdown 实例
+            view.Scroll.Offset = new Vector(0, 40);
+            Dispatcher.UIThread.RunJobs();
+            var markdownBefore = view.Scroll.GetVisualDescendants().OfType<TKCode.Arc.Markdown>().LastOrDefault();
+
+            view.Update(streamItem with { Text = "流式首段，继续增量追加第二段内容" });
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var markdownAfter = view.Scroll.GetVisualDescendants().OfType<TKCode.Arc.Markdown>().LastOrDefault();
+            if (!ReferenceEquals(markdownBefore, markdownAfter))
+                return "流式 Update() 重建了 Markdown 控件实例，未就地增量推送";
+            if (Math.Abs(view.Scroll.Offset.Y - 40) > 2.0)
+                return $"用户上滚阅读期间流式增量更新打乱了阅读偏移（expected=40, actual={view.Scroll.Offset.Y:F1}）";
+
+            return null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? VerifyConversationHeaderTabsMenuAndStatsBarCounterProof()
+    {
+        var view = new ConversationView();
+        var win = new Window { Width = 1000, Height = 700, Content = view };
+        try
+        {
+            win.Show();
+            view.SetHeaderTitle("Greeting");
+            view.SelectSessionTab(ConversationView.SessionTabs.Fleet);
+            return view.ActiveSessionTab == ConversationView.SessionTabs.Fleet && view.FleetView.IsVisible
+                ? "ConversationView 确已承载「对话/轨迹/编队」标签页与真实切换，与'缺少 DSH 会话栏与统计条'冲突——断言能发现差异"
+                : null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? UiPolishMotionModalsSidebarTasksAndPalette()
+    {
+        var previousReduced = DshMotion.ReducedMotion;
+        try
+        {
+            // 1. P0：DshMotion ReducedMotion 语义 + AppSettings 持久化往返
+            DshMotion.ReducedMotion = false;
+            if (DshMotion.Effective(DshMotion.Standard) != DshMotion.Standard)
+                return "未开启减弱动效时 DshMotion.Effective 应返回原时长";
+
+            DshMotion.ReducedMotion = true;
+            if (DshMotion.Effective(DshMotion.Standard) != TimeSpan.Zero)
+                return "开启减弱动效后 DshMotion.Effective 应归零";
+
+            var store = new RoundTripStore();
+            new AppSettings { ReducedMotion = true }.Save(store);
+            var reloaded = AppSettings.Load(store);
+            if (reloaded.ReducedMotion != true)
+                return "AppSettings.ReducedMotion 落盘往返丢失";
+
+            // 2. P0：DshModalSurface 统一弹窗构建与关闭回调
+            var dismissed = false;
+            var modal = DshModalSurface.Create(
+                "统一弹窗自检",
+                new TextBlock { Text = "内容" },
+                onDismiss: () => dismissed = true,
+                cardAutomationId: "TestModalCard");
+            modal.PlayEntrance();
+            var closeBtn = modal.Root.GetLogicalDescendants().OfType<TKCode.Arc.Button>().FirstOrDefault();
+            if (closeBtn is null)
+                return "DshModalSurface 缺少右上角关闭按钮";
+            closeBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            if (!dismissed)
+                return "点击 DshModalSurface 关闭按钮未触发 onDismiss";
+
+            // 3. P1：SidebarView 工作区 5 条折叠水位与展开/收起切换
+            var wsOwner = new WorkspacePickerOwner();
+            var wsPath = "/tmp/dougong-watermark-ws";
+            wsOwner.Initialize(wsPath, [wsPath], SessionListMode.Grouped);
+            var sessions = Enumerable.Range(1, 8)
+                .Select(i => new SessionSummary(
+                    $"s-{i}", $"任务会话 {i}", wsPath, DateTimeOffset.UtcNow.AddMinutes(-i), 2, false))
+                .ToArray();
+            var sidebar = SidebarView.Build(
+                sessions,
+                connectionDetail: null,
+                selectedKey: "s-1",
+                onSelect: _ => { },
+                workspaceOwner: wsOwner);
+            var win = new Window { Width = 320, Height = 720, Content = sidebar };
+            try
+            {
+                win.Show();
+                Dispatcher.UIThread.RunJobs();
+                win.UpdateLayout();
+
+                var wsFolder = sidebar.Sections
+                    .SelectMany(sec => sec.Items)
+                    .FirstOrDefault(it => it.Items.Any(child => child.Label?.Contains("展开其余 3 个会话") == true));
+                if (wsFolder is null)
+                    return "侧栏工作区超 5 条会话时未显示「展开其余 3 个会话」折叠水位项";
+                if (wsFolder.Items.Count != SidebarView.WorkspaceSessionWatermark + 1)
+                    return $"折叠态工作区子项数应为 6（5 条会话 + 1 条展开项），实际 {wsFolder.Items.Count}";
+
+                var expandItem = wsFolder.Items.First(child => child.Label?.Contains("展开其余 3 个会话") == true);
+                sidebar.RaiseEvent(new SidebarItemInvokedEventArgs(Sidebar.ItemInvokedEvent, expandItem));
+                Dispatcher.UIThread.RunJobs();
+                win.UpdateLayout();
+
+                var expandedFolder = sidebar.Sections
+                    .SelectMany(sec => sec.Items)
+                    .FirstOrDefault(it => it.Items.Any(child => child.Label == "收起"));
+                if (expandedFolder is null)
+                    return "触发工作区展开后未出现「收起」项";
+                if (expandedFolder.Items.Count != 9)
+                    return $"展开后工作区子项数应为 9（8 条会话 + 1 条收起项），实际 {expandedFolder.Items.Count}";
+            }
+            finally
+            {
+                win.Close();
+            }
+
+            // 4. P1：ConversationView 全区域文件拖拽浮层显隐
+            var conv = new ConversationView();
+            if (conv.IsFileDropOverlayVisible)
+                return "文件拖拽浮层初始不应可见";
+            conv.SetFileDropOverlay(true);
+            if (!conv.IsFileDropOverlayVisible)
+                return "SetFileDropOverlay(true) 后拖拽浮层未显示";
+            conv.SetFileDropOverlay(false);
+            if (conv.IsFileDropOverlayVisible)
+                return "SetFileDropOverlay(false) 后拖拽浮层未隐藏";
+
+            // 5. P2：SettingsView 减弱动效开关事件
+            var settings = new SettingsView();
+            bool? emittedReduced = null;
+            settings.ReducedMotionRequested += v => emittedReduced = v;
+            settings.SetReducedMotion(false);
+            var rmPicker = settings.GetLogicalDescendants().OfType<SegmentedControl>()
+                .FirstOrDefault(s => Avalonia.Automation.AutomationProperties.GetName(s) == "减弱动效");
+            if (rmPicker is null)
+                return "设置页通用分区缺少「减弱动效」分段控件";
+            rmPicker.SelectedIndex = 1;
+            if (emittedReduced != true)
+                return "切换设置页「减弱动效」未触发 ReducedMotionRequested(true)";
+
+            // 6. P2：AutomationTasksView 单栏卡片重构 + 抽屉切换 + 无 JSON 路径泄漏
+            var tasksView = new AutomationTasksView();
+            var leakedPath = tasksView.GetLogicalDescendants().OfType<TextBlock>()
+                .Any(t => t.Text?.Contains("scheduled-tasks.json") == true);
+            if (leakedPath)
+                return "AutomationTasksView 副标题仍泄漏内部配置文件路径 scheduled-tasks.json";
+            if (tasksView.IsCreateDrawerOpen)
+                return "AutomationTasksView 新建任务抽屉默认应折叠";
+            tasksView.SetCreateDrawerOpen(true);
+            if (!tasksView.IsCreateDrawerOpen)
+                return "AutomationTasksView.SetCreateDrawerOpen(true) 未展开新建抽屉";
+
+            // 7. P2：CommandPaletteModule 高频指令与工作区直达
+            var palette = CommandPaletteModule.Build(sessions, _ => { }, [wsPath]);
+            var itemIds = (palette.ItemsSource as IEnumerable<CommandPaletteItem> ?? [])
+                .Select(i => i.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var required in new[]
+            {
+                CommandPaletteModule.ToggleRightbar,
+                CommandPaletteModule.OpenTasks,
+                CommandPaletteModule.ThemeDark,
+                CommandPaletteModule.CopySessionMarkdown,
+                CommandPaletteModule.ExportSessionLog,
+                CommandPaletteModule.ToggleReducedMotion,
+                "workspace:" + wsPath,
+            })
+            {
+                if (!itemIds.Contains(required))
+                    return $"CommandPalette 缺少命令：{required}";
+            }
+
+            return null;
+        }
+        finally
+        {
+            DshMotion.ReducedMotion = previousReduced;
+        }
+    }
+
+    private static string? VerifyUiPolishCounterProof()
+    {
+        var palette = CommandPaletteModule.Build(null, _ => { }, ["/tmp/ws-proof"]);
+        var hasExtended = (palette.ItemsSource as IEnumerable<CommandPaletteItem> ?? [])
+            .Any(i => i.Id == CommandPaletteModule.ToggleReducedMotion);
+        return hasExtended
+            ? "CommandPalette 已含减弱动效与扩展指令，与'仍为旧 4 项命令面板'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? ComposerPlusCommandMenuMatchesDsh()
+    {
+        var composer = new Composer();
+        composer.SetCommands(
+        [
+            new AiCommand { Id = "goal", Name = "goal", Description = "设置或查看长期任务目标" },
+            new AiCommand { Id = "plan", Name = "plan", Description = "进入或退出计划模式" },
+            new AiCommand { Id = "feedback", Name = "feedback", Description = "发送关于当前会话的反馈" },
+            new AiCommand { Id = "compact", Name = "compact", Description = "压缩以上对话内容" },
+            new AiCommand { Id = "export", Name = "export", Description = "将当前会话内容导出为 ZIP" },
+            new AiCommand { Id = "clear", Name = "clear", Description = "清空当前消息流" },
+            new AiCommand { Id = "skill:demo", Name = "demo", Description = "技能不应混入 + 菜单" },
+        ]);
+
+        var win = new Window { Width = 800, Height = 400, Content = composer };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 1. 原生 PART_Plus 应隐藏，由 28×28 圆形 DSH PlusTrigger 接管
+            var oldPlus = composer.Inner.GetVisualDescendants()
+                .FirstOrDefault(v => (v as Control)?.Name == "PART_Plus") as Control;
+            if (oldPlus is not null && oldPlus.IsVisible)
+                return "Arc 原生 PART_Plus 仍可见，未替换为 DSH「+」命令菜单按钮";
+
+            var plusBtn = composer.PlusTrigger;
+            if (Math.Abs(plusBtn.Width - 28) > 0.5 || Math.Abs(plusBtn.Height - 28) > 0.5)
+                return $"DSH「+」按钮尺寸应为 28×28，实际 {plusBtn.Width}×{plusBtn.Height}";
+            if (ToolTip.GetTip(plusBtn)?.ToString() != "添加文件或调用指令")
+                return $"DSH「+」按钮 Tooltip 不对齐：{ToolTip.GetTip(plusBtn)}";
+
+            // 2. 构建并校验「添加 / 指令」双分组与 8 项规范顺序 + 扩展指令（且排除 skill:*）
+            var closedCount = 0;
+            var menuContent = composer.BuildPlusCommandMenuContent(() => closedCount++, menuWidth: 560);
+            var headings = menuContent.GetLogicalDescendants().OfType<TextBlock>()
+                .Where(t => t.Text is "添加" or "指令")
+                .Select(t => t.Text!)
+                .ToArray();
+            if (headings.Length != 2 || headings[0] != "添加" || headings[1] != "指令")
+                return $"「+」命令菜单分组标题应严格为 [添加, 指令]，实际 [{string.Join(", ", headings)}]";
+
+            var buttons = menuContent.GetLogicalDescendants().OfType<Avalonia.Controls.Button>().ToArray();
+            var ids = buttons.Select(Avalonia.Automation.AutomationProperties.GetAutomationId).ToArray();
+            var expectedPrefix = new[]
+            {
+                "DshPlusMenuItem_file",
+                "DshPlusMenuItem_goal",
+                "DshPlusMenuItem_plan",
+                "DshPlusMenuItem_feedback",
+                "DshPlusMenuItem_compact",
+                "DshPlusMenuItem_permission",
+                "DshPlusMenuItem_model",
+                "DshPlusMenuItem_export",
+                "DshPlusMenuItem_clear",
+            };
+            if (ids.Length != expectedPrefix.Length || !ids.SequenceEqual(expectedPrefix))
+                return $"「+」命令菜单条目顺序不对齐：实际 [{string.Join(", ", ids)}]";
+
+            // 3. 验证行内动作真实派发：file / goal / plan / feedback / compact / export
+            var pickedFiles = false;
+            var feedbackFired = false;
+            var exportFired = false;
+            var invokedCommands = new List<string>();
+            composer.PickFilesRequested += () => pickedFiles = true;
+            composer.FeedbackCommandRequested += () => feedbackFired = true;
+            composer.ExportLogCommandRequested += () => exportFired = true;
+            composer.CommandWithTextInvoked += (id, _) => invokedCommands.Add(id);
+
+            void ClickItem(string name)
+            {
+                var btn = buttons.First(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == $"DshPlusMenuItem_{name}");
+                btn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            }
+
+            ClickItem("file");
+            ClickItem("goal");
+            ClickItem("plan");
+            ClickItem("feedback");
+            ClickItem("compact");
+            ClickItem("export");
+
+            if (!pickedFiles) return "点击「+ → 文件」未触发 PickFilesRequested";
+            if (!feedbackFired) return "点击「+ → 反馈」未触发 FeedbackCommandRequested";
+            if (!exportFired) return "点击「+ → 下载日志」未触发 ExportLogCommandRequested";
+            if (!invokedCommands.SequenceEqual(["goal", "plan", "compact"]))
+                return $"点击目标/计划/压缩派发异常：[{string.Join(", ", invokedCommands)}]";
+            if (closedCount != 6)
+                return $"每次选中命令后应自动关闭浮层，期望 6 次，实际 {closedCount}";
+
+            // 4. 待决审批锁定输入时，「+」按钮必须同步禁用，解除后恢复
+            composer.SetApprovalPending(true, "shell");
+            if (plusBtn.IsEnabled)
+                return "待决审批锁定时「+」按钮应禁用";
+            composer.SetApprovalPending(false);
+            if (!plusBtn.IsEnabled)
+                return "解除审批锁定后「+」按钮应恢复可用";
+
+            return null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? VerifyComposerPlusCommandMenuCounterProof()
+    {
+        var composer = new Composer();
+        var menu = composer.BuildPlusCommandMenuContent(() => { });
+        var hasFeedbackAndExport = menu.GetLogicalDescendants().OfType<Avalonia.Controls.Button>()
+            .Select(Avalonia.Automation.AutomationProperties.GetAutomationId)
+            .Count(id => id is "DshPlusMenuItem_file" or "DshPlusMenuItem_feedback" or "DshPlusMenuItem_export") == 3;
+        return hasFeedbackAndExport
+            ? "Composer「+」菜单确已对齐 DSH「添加/指令」8 项结构，与'仅含上传/@ 两项的旧 Arc 菜单'冲突——断言能发现差异"
+            : null;
+    }
+
+    private static string? SidebarWorkspaceSearchAcceptsFocusAndTextInput()
+    {
+        var wsOwner = new WorkspacePickerOwner();
+        var wsPath = "/tmp/dougong-search-input-ws";
+        wsOwner.Initialize(wsPath, [wsPath], SessionListMode.Grouped);
+        var ctrl = new SidebarWorkspaceSearchController();
+        var sessions = new[]
+        {
+            new SessionSummary("s-alpha", "重构工作区搜索", wsPath, DateTimeOffset.UtcNow, 2, false),
+            new SessionSummary("s-beta", "修复插件渲染", wsPath, DateTimeOffset.UtcNow.AddMinutes(-5), 2, false),
+        };
+        var sidebar = SidebarView.Build(sessions, null, "s-alpha", _ => { }, wsOwner, searchController: ctrl);
+        var win = new Window { Width = 320, Height = 640, Content = sidebar };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var searchBtn = sidebar.GetVisualDescendants().OfType<Avalonia.Controls.Button>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "SidebarWorkspaceSearchButton");
+            var searchInput = sidebar.GetVisualDescendants().OfType<TextBox>()
+                .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == "SidebarWorkspaceSearchInput");
+            if (searchBtn is null || searchInput is null)
+                return "侧栏工作区搜索按钮或输入框未挂载";
+
+            if (searchInput.Template is null)
+                return "SidebarWorkspaceSearchInput 缺少 TextBox ControlTemplate（无 FluentTheme 下会渲染为 0px 无法输入）";
+            if (!searchInput.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>().Any())
+                return "SidebarWorkspaceSearchInput 视觉树缺少 PART_TextPresenter，无法显示光标与输入文本";
+
+            searchBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            if (!ctrl.IsExpanded || !searchInput.IsHitTestVisible || !searchInput.IsFocused)
+                return $"点击搜索按钮后输入框未展开并聚焦（expanded={ctrl.IsExpanded}, hitTest={searchInput.IsHitTestVisible}, focused={searchInput.IsFocused}）";
+            if (searchInput.Bounds.Height < 16)
+                return $"搜索输入框展开后高度异常（{searchInput.Bounds.Height:F1}px），无法正常点击输入";
+
+            searchInput.RaiseEvent(new Avalonia.Input.TextInputEventArgs
+            {
+                RoutedEvent = Avalonia.Input.InputElement.TextInputEvent,
+                Text = "插件",
+            });
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            if (searchInput.Text != "插件" || ctrl.Query != "插件")
+                return $"向侧栏搜索框输入中文文本失败（Text={searchInput.Text}, Query={ctrl.Query}）";
+
+            var matchedItem = sidebar.Sections
+                .SelectMany(s => s.Items)
+                .FirstOrDefault(i => i.Key == "s-beta");
+            var filteredOut = sidebar.Sections
+                .SelectMany(s => s.Items)
+                .FirstOrDefault(i => i.Key == "s-alpha");
+            if (matchedItem is null || filteredOut is not null)
+                return "输入「插件」后侧栏实时搜索结果未正确过滤";
+
+            return null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? VerifySidebarWorkspaceSearchInputCounterProof()
+    {
+        var tb = new TextBox { PlaceholderText = "probe" };
+        var win = new Window { Width = 300, Height = 100, Content = tb };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            return tb.Template is not null && tb.Bounds.Height > 0
+                ? "全局 TextBox 主题已安装且具备有效布局高度，与'裸 TextBox 无模板 0px 无法输入'冲突——断言能发现差异"
+                : null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? TurnCompletionFinalizesStreamingCursorAndShowsFeedbackBar()
+    {
+        var view = new ConversationView();
+        var win = new Window { Width = 1000, Height = 700, Content = view };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            const string turnId = "turn-stream-finish";
+            view.OnTurnStarted();
+            view.Add(new UserMessageItem { Id = "u-1", At = DateTimeOffset.Now, Text = "介绍一下架构" }, turnId);
+            var streaming = new AssistantMessageItem
+            {
+                Id = "a-1",
+                At = DateTimeOffset.Now,
+                Text = "首段内容",
+                IsStreaming = true,
+            };
+            view.Add(streaming, turnId);
+            view.Update(streaming with { Text = "首段内容，继续补充完整回答。" });
+            view.ApplyUsage(new UsageReportedEvent
+            {
+                Sequence = 1,
+                SessionId = "s-test",
+                TurnId = turnId,
+                InputTokens = 260_000,
+                OutputTokens = 5_000,
+                TotalTokens = 265_000,
+                TurnUsage = new TurnUsageInfo(turnId, "glm-5.3-flash", 260_000, 5_000, TotalTokens: 265_000),
+            });
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            // 流式中：应有 Markdown.Stream 光标且尚无 FeedbackBar
+            var mdWhileStreaming = view.Scroll.GetVisualDescendants().OfType<TKCode.Arc.Markdown>().LastOrDefault();
+            if (mdWhileStreaming?.Stream is null)
+                return "流式进行中 Markdown.Stream 应处于开启状态";
+            if (view.Scroll.GetVisualDescendants().OfType<FeedbackBar>().Any())
+                return "流式进行中不应提前挂载 FeedbackBar";
+
+            // 模拟回合完成（仅到达 TurnCompletedEvent，未切会话重开）
+            view.OnTurnEnded();
+            view.SetTurnStatus(turnId, TurnStatus.Completed);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            if (view.Items.OfType<AssistantMessageItem>().Any(a => a.IsStreaming))
+                return "回合结束后 AssistantMessageItem.IsStreaming 仍为 true";
+
+            var mdAfterFinish = view.Scroll.GetVisualDescendants().OfType<TKCode.Arc.Markdown>().LastOrDefault();
+            if (mdAfterFinish is null || mdAfterFinish.Stream is not null)
+                return "回合结束后 Markdown.Stream 未清除，流式黑块光标会残留";
+
+            var feedbackBar = view.Scroll.GetVisualDescendants().OfType<FeedbackBar>().LastOrDefault();
+            if (feedbackBar is null)
+                return "回合结束后未立即挂载尾部 FeedbackBar";
+
+            var hasUsageText = feedbackBar.GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.Text?.Contains("265K") == true);
+            if (!hasUsageText)
+                return "回合结束后尾部 FeedbackBar 未即时显示本轮用量（265K）";
+
+            return null;
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static string? VerifyTurnCompletionFinalizesStreamingCounterProof()
+    {
+        var view = new ConversationView();
+        const string turnId = "turn-proof";
+        view.Add(new AssistantMessageItem { Id = "a-p", At = DateTimeOffset.Now, Text = "ok", IsStreaming = true }, turnId);
+        view.SetTurnStatus(turnId, TurnStatus.Completed);
+        var finalized = view.Items.OfType<AssistantMessageItem>().All(a => !a.IsStreaming);
+        return finalized
+            ? "SetTurnStatus(Completed) 确已立即收尾 IsStreaming，与'结束后保留流式光标且缺操作栏'冲突——断言能发现差异"
             : null;
     }
 

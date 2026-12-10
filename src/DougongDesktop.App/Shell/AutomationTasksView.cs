@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using DougongDesktop.Ipc;
@@ -14,7 +15,7 @@ namespace DougongDesktop.App.Shell;
 
 /// <summary>
 /// 自动化任务管理页（侧栏「自动化任务」入口）：
-/// 创建、启停、手动触发与删除定时提示词任务，并跳转查看每次自动执行生成的会话。
+/// 精简单栏卡片列表 + 按需展开的新建抽屉，支持启停、立即运行、查看最近会话与删除。
 /// </summary>
 public sealed class AutomationTasksView : UserControl
 {
@@ -22,6 +23,10 @@ public sealed class AutomationTasksView : UserControl
     private readonly ArcInput _promptInput;
     private readonly ArcInput _intervalInput;
     private readonly TextBlock _feedbackText;
+    private readonly TextBlock _summaryPillText;
+    private readonly Border _summaryPill;
+    private readonly Border _createDrawer;
+    private readonly ArcButton _toggleCreateBtn;
     private readonly StackPanel _taskList = new() { Spacing = 10 };
     private string _activeWorkspace = Environment.CurrentDirectory;
 
@@ -31,6 +36,9 @@ public sealed class AutomationTasksView : UserControl
     public event Action<string>? OpenSessionRequested;
     public event Action? OpenBackgroundJobsRequested;
     public event Action? BackToConversationRequested;
+
+    /// <summary>新建任务抽屉当前是否展开（供无头检查断言）。</summary>
+    public bool IsCreateDrawerOpen => _createDrawer.IsVisible;
 
     public AutomationTasksView()
     {
@@ -59,7 +67,7 @@ public sealed class AutomationTasksView : UserControl
             PlaceholderText = "60",
             Text = "60",
             Size = ControlSize.Small,
-            Width = 100,
+            Width = 108,
         };
         AutomationProperties.SetName(_intervalInput, "执行间隔分钟数");
 
@@ -67,23 +75,70 @@ public sealed class AutomationTasksView : UserControl
         {
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
+            IsVisible = false,
         };
         DshTheme.Bind(_feedbackText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
-        var addBtn = new ArcButton
+        var titleBlock = new TextBlock
         {
-            Content = "添加定时任务",
+            Text = "自动化任务",
+            FontSize = 20,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(titleBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        _summaryPillText = new TextBlock
+        {
+            Text = "0 个任务",
+            FontSize = 12,
+            FontFamily = DshTheme.MonoFont,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(_summaryPillText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        _summaryPill = new Border
+        {
+            Padding = new Thickness(8, 2),
+            CornerRadius = new CornerRadius(10),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _summaryPillText,
+        };
+        DshTheme.Bind(_summaryPill, Border.BackgroundProperty, () => DshTheme.Layer2);
+
+        var subtitleBlock = new TextBlock
+        {
+            Text = "按固定间隔在本地引擎后台自动创建会话并执行提示词，随时可查看历史结果或手动触发。",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        DshTheme.Bind(subtitleBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        _toggleCreateBtn = new ArcButton
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new LucideIcon { Kind = LucideIconKind.Plus, Size = 14, VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock { Text = "新建任务", FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center },
+                },
+            },
             Variant = ButtonVariant.Primary,
             Size = ControlSize.Small,
         };
-        addBtn.Click += (_, _) => SubmitNewTask();
+        AutomationProperties.SetName(_toggleCreateBtn, "新建定时任务");
 
         var jobsBtn = new ArcButton
         {
-            Content = "查看当前会话后台作业",
-            Variant = ButtonVariant.Secondary,
+            Content = "后台作业",
+            Variant = ButtonVariant.Ghost,
             Size = ControlSize.Small,
         };
+        ToolTip.SetTip(jobsBtn, "查看当前会话的后台运行作业");
         jobsBtn.Click += (_, _) => OpenBackgroundJobsRequested?.Invoke();
 
         var backBtn = new ArcButton
@@ -94,81 +149,109 @@ public sealed class AutomationTasksView : UserControl
         };
         backBtn.Click += (_, _) => BackToConversationRequested?.Invoke();
 
-        var titleBlock = new TextBlock
+        var titleLine = new StackPanel
         {
-            Text = "自动化任务",
-            FontSize = 20,
-            FontWeight = FontWeight.SemiBold,
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { titleBlock, _summaryPill },
         };
-        DshTheme.Bind(titleBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
-
-        var subtitleBlock = new TextBlock
-        {
-            Text = "按固定间隔在本地引擎后台自动创建会话并执行提示词；配置持久化于 ~/.dougong-desktop/scheduled-tasks.json。",
-            FontSize = 12.5,
-            TextWrapping = TextWrapping.Wrap,
-        };
-        DshTheme.Bind(subtitleBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         var headerRow = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            ColumnSpacing = 8,
+            ColumnSpacing = 12,
         };
-        headerRow.Children.Add(new StackPanel { Spacing = 4, Children = { titleBlock, subtitleBlock } });
+        headerRow.Children.Add(new StackPanel { Spacing = 6, Children = { titleLine, subtitleBlock } });
+
         var headerActions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { jobsBtn, backBtn },
+            VerticalAlignment = VerticalAlignment.Top,
+            Children = { _toggleCreateBtn, jobsBtn, backBtn },
         };
         Grid.SetColumn(headerActions, 1);
         headerRow.Children.Add(headerActions);
 
-        var intervalLabel = new TextBlock
+        // ── 可折叠新建任务抽屉 ────────────────────────────────────────
+        var drawerTitle = new TextBlock
         {
-            Text = "每（分钟）：",
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
+            Text = "新建定时任务",
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold,
         };
-        DshTheme.Bind(intervalLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        DshTheme.Bind(drawerTitle, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
 
-        var formRow = new Grid
+        var nameFieldLabel = BuildFieldLabel("任务名称");
+        var intervalFieldLabel = BuildFieldLabel("执行间隔（分钟）");
+        var promptFieldLabel = BuildFieldLabel("执行提示词");
+
+        var topFields = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"),
-            ColumnSpacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
+            ColumnDefinitions = new ColumnDefinitions("*,140"),
+            ColumnSpacing = 12,
         };
-        formRow.Children.Add(_nameInput);
-        Grid.SetColumn(intervalLabel, 1);
-        formRow.Children.Add(intervalLabel);
-        Grid.SetColumn(_intervalInput, 2);
-        formRow.Children.Add(_intervalInput);
-        Grid.SetColumn(addBtn, 3);
-        formRow.Children.Add(addBtn);
+        topFields.Children.Add(new StackPanel { Spacing = 5, Children = { nameFieldLabel, _nameInput } });
+        var intervalCol = new StackPanel { Spacing = 5, Children = { intervalFieldLabel, _intervalInput } };
+        Grid.SetColumn(intervalCol, 1);
+        topFields.Children.Add(intervalCol);
 
-        var formCard = new Border
+        var cancelBtn = new ArcButton
         {
-            Padding = new Thickness(14),
-            CornerRadius = new CornerRadius(Columns.RadiusMd),
+            Content = "取消",
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+        };
+        cancelBtn.Click += (_, _) => SetCreateDrawerOpen(false);
+
+        var addBtn = new ArcButton
+        {
+            Content = "添加定时任务",
+            Variant = ButtonVariant.Primary,
+            Size = ControlSize.Small,
+        };
+        addBtn.Click += (_, _) => SubmitNewTask();
+
+        var drawerFooter = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { cancelBtn, addBtn },
+        };
+
+        _createDrawer = new Border
+        {
+            Padding = new Thickness(18, 16),
+            CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
+            IsVisible = false,
+            Opacity = 0,
             Child = new StackPanel
             {
-                Spacing = 8,
-                Children = { formRow, _promptInput, _feedbackText },
+                Spacing = 12,
+                Children =
+                {
+                    drawerTitle,
+                    topFields,
+                    new StackPanel { Spacing = 5, Children = { promptFieldLabel, _promptInput } },
+                    drawerFooter,
+                },
             },
         };
-        DshTheme.Bind(formCard, Border.BackgroundProperty, () => DshTheme.Layer2);
-        DshTheme.Bind(formCard, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshTheme.Bind(_createDrawer, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(_createDrawer, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshMotion.AttachOpacityTransition(_createDrawer, DshMotion.Standard);
+        _toggleCreateBtn.Click += (_, _) => SetCreateDrawerOpen(!_createDrawer.IsVisible);
 
         var body = new StackPanel
         {
             Spacing = 16,
-            Margin = new Thickness(24, 20),
-            MaxWidth = 860,
+            Margin = new Thickness(28, 24),
+            MaxWidth = 840,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Children = { headerRow, formCard, _taskList },
+            Children = { headerRow, _feedbackText, _createDrawer, _taskList },
         };
 
         Content = new ScrollArea
@@ -189,25 +272,37 @@ public sealed class AutomationTasksView : UserControl
             _activeWorkspace = workspace;
     }
 
+    public void SetCreateDrawerOpen(bool open)
+    {
+        if (open)
+        {
+            _createDrawer.IsVisible = true;
+            _createDrawer.Opacity = 1;
+            _nameInput.Focus();
+        }
+        else
+        {
+            _createDrawer.Opacity = 0;
+            _createDrawer.IsVisible = false;
+        }
+    }
+
     public void SetTasks(IReadOnlyList<ScheduledTaskInfo> tasks, string? error = null)
     {
         if (!string.IsNullOrWhiteSpace(error))
         {
-            _feedbackText.Text = $"操作失败：{error}";
-            DshTheme.Bind(_feedbackText, TextBlock.ForegroundProperty, () => DshTheme.Danger);
+            ShowFeedback($"操作失败：{error}", () => DshTheme.Danger);
         }
+
+        var enabledCount = tasks.Count(t => t.Enabled);
+        _summaryPillText.Text = tasks.Count == 0
+            ? "0 个任务"
+            : $"{tasks.Count} 个任务 · {enabledCount} 运行中";
 
         _taskList.Children.Clear();
         if (tasks.Count == 0)
         {
-            var empty = new TextBlock
-            {
-                Text = "还没有配置定时自动化任务。可在上方填写名称、提示词与执行间隔后点击「添加定时任务」。",
-                FontSize = 13,
-                TextWrapping = TextWrapping.Wrap,
-            };
-            DshTheme.Bind(empty, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
-            _taskList.Children.Add(empty);
+            _taskList.Children.Add(BuildEmptyStateCard());
             return;
         }
 
@@ -217,14 +312,89 @@ public sealed class AutomationTasksView : UserControl
         }
     }
 
+    private void ShowFeedback(string text, Func<Color> color)
+    {
+        _feedbackText.Text = text;
+        _feedbackText.IsVisible = !string.IsNullOrWhiteSpace(text);
+        DshTheme.Bind(_feedbackText, TextBlock.ForegroundProperty, color);
+    }
+
+    private static TextBlock BuildFieldLabel(string text)
+    {
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+        };
+        DshTheme.Bind(label, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        return label;
+    }
+
+    private Control BuildEmptyStateCard()
+    {
+        var icon = new LucideIcon
+        {
+            Kind = LucideIconKind.Clock,
+            Size = 24,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        DshTheme.Bind(icon, LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
+
+        var title = new TextBlock
+        {
+            Text = "还没有自动化任务",
+            FontSize = 15,
+            FontWeight = FontWeight.Medium,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        DshTheme.Bind(title, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        var desc = new TextBlock
+        {
+            Text = "创建一个定时提示词，让本地引擎按周期自动巡检代码、汇总进展或生成日报。",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            MaxWidth = 420,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        DshTheme.Bind(desc, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var createBtn = new ArcButton
+        {
+            Content = "创建第一个定时任务",
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0),
+        };
+        createBtn.Click += (_, _) => SetCreateDrawerOpen(true);
+
+        var card = new Border
+        {
+            Padding = new Thickness(28, 36),
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children = { icon, title, desc, createBtn },
+            },
+        };
+        DshTheme.Bind(card, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(card, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        return card;
+    }
+
     private void SubmitNewTask()
     {
         var name = _nameInput.Text?.Trim();
         var prompt = _promptInput.Text?.Trim();
         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(prompt))
         {
-            _feedbackText.Text = "请填写任务名称与执行提示词。";
-            DshTheme.Bind(_feedbackText, TextBlock.ForegroundProperty, () => DshTheme.WarningText);
+            ShowFeedback("请填写任务名称与执行提示词。", () => DshTheme.WarningText);
             return;
         }
 
@@ -234,8 +404,8 @@ public sealed class AutomationTasksView : UserControl
 
         _nameInput.Text = string.Empty;
         _promptInput.Text = string.Empty;
-        _feedbackText.Text = $"已提交定时任务「{name}」（每 {interval} 分钟）";
-        DshTheme.Bind(_feedbackText, TextBlock.ForegroundProperty, () => DshTheme.Success);
+        SetCreateDrawerOpen(false);
+        ShowFeedback($"已添加定时任务「{name}」（每 {interval} 分钟）", () => DshTheme.Success);
 
         SaveTaskRequested?.Invoke(new ScheduledTaskInfo(
             Id: string.Empty,
@@ -251,42 +421,91 @@ public sealed class AutomationTasksView : UserControl
         var nameBlock = new TextBlock
         {
             Text = task.Name,
-            FontSize = 14,
+            FontSize = 14.5,
             FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
         };
         DshTheme.Bind(nameBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
 
-        var statusParts = new List<string>
+        var statusDot = new Border
         {
-            task.Enabled ? "已启用" : "已暂停",
-            $"每 {task.IntervalMinutes} 分钟",
+            Width = 6,
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        if (task.LastRunAt is { } last)
-            statusParts.Add($"上次运行：{last.ToLocalTime():MM-dd HH:mm}");
-        if (!string.IsNullOrWhiteSpace(task.LastStatus))
-            statusParts.Add(task.LastStatus);
+        DshTheme.Bind(statusDot, Border.BackgroundProperty, () => task.Enabled ? DshTheme.Success : DshTheme.LabelTertiary);
 
-        var metaBlock = new TextBlock
+        var statusText = new TextBlock
         {
-            Text = string.Join(" · ", statusParts),
-            FontSize = 11.5,
+            Text = task.Enabled ? "运行中" : "已暂停",
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        DshTheme.Bind(metaBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        DshTheme.Bind(statusText, TextBlock.ForegroundProperty, () => task.Enabled ? DshTheme.Success : DshTheme.LabelSecondary);
+
+        var statusPill = new Border
+        {
+            Padding = new Thickness(7, 2),
+            CornerRadius = new CornerRadius(10),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                Children = { statusDot, statusText },
+            },
+        };
+        DshTheme.Bind(statusPill, Border.BackgroundProperty, () =>
+            task.Enabled ? DshTheme.WithAlpha(DshTheme.Success, 20) : DshTheme.Layer2);
+
+        var intervalText = new TextBlock
+        {
+            Text = $"每 {task.IntervalMinutes} 分钟",
+            FontSize = 12,
+            FontFamily = DshTheme.MonoFont,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(intervalText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var intervalPill = new Border
+        {
+            Padding = new Thickness(7, 2),
+            CornerRadius = new CornerRadius(10),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = intervalText,
+        };
+        DshTheme.Bind(intervalPill, Border.BackgroundProperty, () => DshTheme.Layer2);
+
+        var headerMeta = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { nameBlock, statusPill, intervalPill },
+        };
+
+        var extraMetaParts = new List<string>();
+        if (task.LastRunAt is { } last)
+            extraMetaParts.Add($"上次运行 {last.ToLocalTime():MM-dd HH:mm}");
+        if (!string.IsNullOrWhiteSpace(task.LastStatus))
+            extraMetaParts.Add(task.LastStatus);
 
         var promptBlock = new TextBlock
         {
             Text = task.Prompt,
-            FontSize = 12.5,
+            FontSize = 13,
             TextWrapping = TextWrapping.Wrap,
-            MaxLines = 3,
+            MaxLines = 2,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        DshTheme.Bind(promptBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+        DshTheme.Bind(promptBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
         var runBtn = new ArcButton
         {
             Content = "立即运行",
-            Variant = ButtonVariant.Primary,
+            Variant = ButtonVariant.Secondary,
             Size = ControlSize.Small,
         };
         runBtn.Click += (_, _) => RunTaskRequested?.Invoke(task.Id);
@@ -294,7 +513,7 @@ public sealed class AutomationTasksView : UserControl
         var toggleBtn = new ArcButton
         {
             Content = task.Enabled ? "暂停" : "启用",
-            Variant = ButtonVariant.Secondary,
+            Variant = ButtonVariant.Ghost,
             Size = ControlSize.Small,
         };
         toggleBtn.Click += (_, _) => SaveTaskRequested?.Invoke(task with { Enabled = !task.Enabled });
@@ -333,25 +552,40 @@ public sealed class AutomationTasksView : UserControl
         var topRow = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            ColumnSpacing = 8,
+            ColumnSpacing = 12,
         };
-        topRow.Children.Add(new StackPanel { Spacing = 2, Children = { nameBlock, metaBlock } });
+        topRow.Children.Add(headerMeta);
         Grid.SetColumn(actions, 1);
         topRow.Children.Add(actions);
 
+        var cardBody = new StackPanel { Spacing = 8 };
+        cardBody.Children.Add(topRow);
+        cardBody.Children.Add(promptBlock);
+
+        if (extraMetaParts.Count > 0)
+        {
+            var lastRunBlock = new TextBlock
+            {
+                Text = string.Join(" · ", extraMetaParts),
+                FontSize = 12,
+                FontFamily = DshTheme.MonoFont,
+            };
+            DshTheme.Bind(lastRunBlock, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+            cardBody.Children.Add(lastRunBlock);
+        }
+
         var card = new Border
         {
-            Padding = new Thickness(14, 12),
-            CornerRadius = new CornerRadius(Columns.RadiusMd),
+            Padding = new Thickness(16, 14),
+            CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
-            Child = new StackPanel
-            {
-                Spacing = 6,
-                Children = { topRow, promptBlock },
-            },
+            Child = cardBody,
         };
         DshTheme.Bind(card, Border.BackgroundProperty, () => DshTheme.PageBackground);
         DshTheme.Bind(card, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshMotion.AttachHoverSurfaceTransition(card);
+        card.PointerEntered += (_, _) => card.BorderBrush = DshTheme.Brush(DshTheme.BorderL2);
+        card.PointerExited += (_, _) => card.BorderBrush = DshTheme.Brush(DshTheme.BorderL3);
         return card;
     }
 }

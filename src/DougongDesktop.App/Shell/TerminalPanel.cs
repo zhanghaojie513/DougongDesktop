@@ -73,7 +73,6 @@ public sealed class TerminalPanel : UserControl, IDisposable
             VerticalAlignment = VerticalAlignment.Center,
         };
         DshTheme.Bind(_status, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
-        ToolTip.SetTip(_status, _status.Text);
 
         _errorAlert = new Alert
         {
@@ -89,7 +88,6 @@ public sealed class TerminalPanel : UserControl, IDisposable
             Variant = ButtonVariant.Ghost,
             Size = ControlSize.Small,
         };
-        ToolTip.SetTip(_clearButton, OperatingSystem.IsMacOS() ? "清空终端屏幕（⌘K）" : "清空终端屏幕（Ctrl+Shift+L）");
         _clearButton.Click += (_, _) => ClearScreen();
 
         _restartButton = new ArcButton
@@ -98,7 +96,6 @@ public sealed class TerminalPanel : UserControl, IDisposable
             Variant = ButtonVariant.Ghost,
             Size = ControlSize.Small,
         };
-        ToolTip.SetTip(_restartButton, "终止当前进程并重新启动 shell");
         _restartButton.Click += (_, _) => RestartShell();
 
         var toolbar = new Border
@@ -238,7 +235,6 @@ public sealed class TerminalPanel : UserControl, IDisposable
         {
             var msg = $"终端启动失败：{ex.Message}";
             _status.Text = msg;
-            ToolTip.SetTip(_status, msg);
             _errorAlert.Title = "终端启动失败";
             _errorAlert.Content = ex.Message;
             _errorAlert.IsOpen = true;
@@ -395,7 +391,6 @@ public sealed class TerminalPanel : UserControl, IDisposable
             _nativeLoadFailed = true;
             var msg = $"原生终端库加载失败：{ex.Message}";
             _status.Text = msg;
-            ToolTip.SetTip(_status, msg);
             _errorAlert.Title = "原生终端库加载失败";
             _errorAlert.Content = ex.Message;
             _errorAlert.IsOpen = true;

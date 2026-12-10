@@ -182,6 +182,14 @@ public sealed class NativeWebViewHost : NativeControlHost, IBrowserEngineAdapter
             MacWkWebViewInterop.StopLoading(_wkWebView);
     }
 
+    /// <summary>在已附着的原生 WebView 中异步执行一段 JavaScript（用于无刷新同步会话与主题）。</summary>
+    public void EvaluateJavaScript(string script)
+    {
+        if (_disposed || _wkWebView == nint.Zero || string.IsNullOrWhiteSpace(script)) return;
+        if (OperatingSystem.IsMacOS())
+            MacWkWebViewInterop.EvaluateJavaScript(_wkWebView, script);
+    }
+
     public BrowserEngineSnapshot? ReadSnapshot()
     {
         if (_disposed || _wkWebView == nint.Zero) return null;
@@ -294,6 +302,9 @@ public sealed class NativeWebViewHost : NativeControlHost, IBrowserEngineAdapter
         private static extern nint MsgSendPtr(nint receiver, nint selector, nint arg1);
 
         [DllImport(ObjCLib, EntryPoint = "objc_msgSend")]
+        private static extern nint MsgSendPtrPtr(nint receiver, nint selector, nint arg1, nint arg2);
+
+        [DllImport(ObjCLib, EntryPoint = "objc_msgSend")]
         private static extern nint MsgSendRectPtr(nint receiver, nint selector, CGRect rect, nint arg2);
 
         public static BrowserEngineProbe Probe()
@@ -389,6 +400,14 @@ public sealed class NativeWebViewHost : NativeControlHost, IBrowserEngineAdapter
 
         public static void StopLoading(nint wkWebView) =>
             MsgSend(wkWebView, sel_registerName("stopLoading"));
+
+        public static void EvaluateJavaScript(nint wkWebView, string script)
+        {
+            if (wkWebView == nint.Zero || string.IsNullOrWhiteSpace(script)) return;
+            var nsStr = CreateNsString(script);
+            if (nsStr == nint.Zero) return;
+            MsgSendPtrPtr(wkWebView, sel_registerName("evaluateJavaScript:completionHandler:"), nsStr, nint.Zero);
+        }
 
         public static BrowserEngineSnapshot ReadSnapshot(nint wkWebView)
         {

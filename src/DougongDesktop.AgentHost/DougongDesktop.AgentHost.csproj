@@ -16,4 +16,8 @@
     <ProjectReference Include="..\DougongDesktop.Framework\DougongDesktop.Framework.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="dsh-sidecar\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

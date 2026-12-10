@@ -99,9 +99,33 @@ public sealed class AppSettings
     [JsonPropertyName("recentWorkspaces")]
     public string[]? RecentWorkspaces { get; init; }
 
-    /// <summary>侧栏会话排列方式（<c>"grouped"</c> / <c>"flat"</c>，P8d D1）。</summary>
+    /// <summary>侧栏会话分组方式（<c>"grouped"</c> / <c>"workspace-tree"</c> / <c>"flat"</c>）。</summary>
     [JsonPropertyName("sessionListMode")]
     public string? SessionListMode { get; init; }
+
+    /// <summary>侧栏会话排序方式（<c>"manual"</c> / <c>"updated"</c>）。</summary>
+    [JsonPropertyName("sessionOrderBy")]
+    public string? SessionOrderBy { get; init; }
+
+    /// <summary>侧栏已归档筛选方式（<c>"default"</c> / <c>"show"</c> / <c>"only"</c>）。</summary>
+    [JsonPropertyName("archivedFilter")]
+    public string? ArchivedFilter { get; init; }
+
+    /// <summary>侧栏已置顶会话 ID 列表。</summary>
+    [JsonPropertyName("pinnedSessionIds")]
+    public string[]? PinnedSessionIds { get; init; }
+
+    /// <summary>侧栏已归档会话 ID 列表。</summary>
+    [JsonPropertyName("archivedSessionIds")]
+    public string[]? ArchivedSessionIds { get; init; }
+
+    /// <summary>侧栏手动排序会话 ID 列表。</summary>
+    [JsonPropertyName("manualSessionOrder")]
+    public string[]? ManualSessionOrder { get; init; }
+
+    /// <summary>「在应用中打开」上次选中的应用 ID。</summary>
+    [JsonPropertyName("preferredOpenInApp")]
+    public string? PreferredOpenInApp { get; init; }
 
     /// <summary>本地 UI 插件扫描目录（P8e E1；环境变量 <c>DOUGONG_UI_PLUGINS</c> 优先）。</summary>
     [JsonPropertyName("pluginDirectory")]
@@ -114,6 +138,10 @@ public sealed class AppSettings
     /// <summary>主题外观（<c>"system"</c> / <c>"light"</c> / <c>"dark"</c>；null 时默认跟随系统）。</summary>
     [JsonPropertyName("themeAppearance")]
     public string? ThemeAppearance { get; init; }
+
+    /// <summary>减弱动效（为 true 时跳过缩放与位移动效，切换视图与弹窗即时呈现）。</summary>
+    [JsonPropertyName("reducedMotion")]
+    public bool? ReducedMotion { get; init; }
 
     /// <summary>主窗口宽度（像素，最小 640）。</summary>
     [JsonPropertyName("windowWidth")]
@@ -142,6 +170,14 @@ public sealed class AppSettings
     /// <summary>输入框模型菜单中的「启用智能体团队协作」开关（默认关闭）。</summary>
     [JsonPropertyName("agentTeamEnabled")]
     public bool? AgentTeamEnabled { get; init; }
+
+    /// <summary>输入框模型菜单中选择的推理等级（low / medium / high / xhigh / max）。</summary>
+    [JsonPropertyName("reasoningEffort")]
+    public string? ReasoningEffort { get; init; }
+
+    /// <summary>插件页「实验性插件」开关持久化表（key 为实验性插件 ID）。</summary>
+    [JsonPropertyName("experimentalPlugins")]
+    public Dictionary<string, bool>? ExperimentalPlugins { get; init; }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -234,9 +270,16 @@ public sealed class AppSettings
                 ActiveWorkspace = activeWorkspace.Length > 0 ? activeWorkspace : null,
                 RecentWorkspaces = recentWorkspaces is { Length: > 0 } ? recentWorkspaces : null,
                 SessionListMode = loaded.SessionListMode,
+                SessionOrderBy = loaded.SessionOrderBy,
+                ArchivedFilter = loaded.ArchivedFilter,
+                PinnedSessionIds = loaded.PinnedSessionIds?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray(),
+                ArchivedSessionIds = loaded.ArchivedSessionIds?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray(),
+                ManualSessionOrder = loaded.ManualSessionOrder?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray(),
+                PreferredOpenInApp = string.IsNullOrWhiteSpace(loaded.PreferredOpenInApp) ? null : loaded.PreferredOpenInApp.Trim(),
                 PluginDirectory = pluginDir.Length > 0 ? pluginDir : null,
                 PluginFeedUrl = feedUrl,
                 ThemeAppearance = themeAppearance,
+                ReducedMotion = loaded.ReducedMotion,
                 WindowWidth = winW,
                 WindowHeight = winH,
                 WindowX = winX,
@@ -244,6 +287,8 @@ public sealed class AppSettings
                 WindowMaximized = loaded.WindowMaximized,
                 NotificationsEnabled = loaded.NotificationsEnabled,
                 AgentTeamEnabled = loaded.AgentTeamEnabled,
+                ReasoningEffort = string.IsNullOrWhiteSpace(loaded.ReasoningEffort) ? null : loaded.ReasoningEffort.Trim().ToLowerInvariant(),
+                ExperimentalPlugins = loaded.ExperimentalPlugins,
             };
         }
         catch

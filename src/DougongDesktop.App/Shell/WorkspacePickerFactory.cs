@@ -107,6 +107,8 @@ public sealed class WorkspacePickerControl : UserControl
             Padding = new Thickness(8, 0),
             Content = contentGrid,
         };
+        if (!isHero)
+            DshPopupSurface.ApplyStretchButtonChrome(_button);
         AutomationProperties.SetAutomationId(_button, "DshWorkspacePickerTrigger");
 
         _button.Click += (_, _) => Activate();

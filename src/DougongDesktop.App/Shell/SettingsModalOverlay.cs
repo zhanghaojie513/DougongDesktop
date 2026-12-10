@@ -20,6 +20,8 @@ public sealed class SettingsModalOverlay : UserControl
 {
     private readonly Border _backdrop;
     private readonly Border _dialogCard;
+    private readonly TranslateTransform _cardSlide;
+    private readonly ScaleTransform _cardScale;
     private readonly SettingsView _content;
 
     public SettingsModalOverlay(SettingsView content)
@@ -31,8 +33,7 @@ public sealed class SettingsModalOverlay : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
         };
-        DshTheme.Bind(_backdrop, Border.BackgroundProperty, () =>
-            DshTheme.WithAlpha(Colors.Black, DshTheme.IsDark ? (byte)144 : (byte)76));
+        DshTheme.Bind(_backdrop, Border.BackgroundProperty, () => DshTheme.OverlayScrim);
         _backdrop.PointerPressed += (_, e) =>
         {
             if (e.GetCurrentPoint(_backdrop).Properties.IsLeftButtonPressed)
@@ -59,7 +60,6 @@ public sealed class SettingsModalOverlay : UserControl
             },
         };
         AutomationProperties.SetName(openConfigBtn, "打开配置文件");
-        ToolTip.SetTip(openConfigBtn, "在默认编辑器中打开 ~/.dougong-desktop/provider-config.json");
         openConfigBtn.Click += (_, e) =>
         {
             e.Handled = true;
@@ -135,15 +135,9 @@ public sealed class SettingsModalOverlay : UserControl
         };
         DshTheme.Bind(_dialogCard, Border.BackgroundProperty, () => DshTheme.PageBackground);
         DshTheme.Bind(_dialogCard, Border.BorderBrushProperty, () => DshTheme.BorderL3);
-        DshTheme.Bind(_dialogCard, () =>
-        {
-            _dialogCard.BoxShadow = new BoxShadows(new BoxShadow
-            {
-                Blur = 36,
-                OffsetY = 12,
-                Color = DshTheme.WithAlpha(Colors.Black, DshTheme.IsDark ? (byte)115 : (byte)46),
-            });
-        });
+        DshTheme.Bind(_dialogCard, () => _dialogCard.BoxShadow = DshTheme.ModalShadow);
+
+        (_cardSlide, _cardScale) = DshMotion.PrepareModalEntrance(_backdrop, _dialogCard);
 
         // 阻止点击弹窗内部穿透到遮罩层关闭弹窗
         _dialogCard.PointerPressed += (_, e) => e.Handled = true;
@@ -169,6 +163,7 @@ public sealed class SettingsModalOverlay : UserControl
         if (sectionIndex is { } idx)
             _content.SelectSection(idx);
         IsVisible = true;
+        DshMotion.PlayModalEntrance(_backdrop, _dialogCard, _cardSlide, _cardScale);
     }
 
     public void Close()

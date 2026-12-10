@@ -646,6 +646,21 @@ public sealed record BranchSessionCommand : ClientCommand
     public string? Title { get; init; }
 }
 
+/// <summary>单轮实测 Token 用量明细（对齐 DSH <c>TurnTokenUsage</c>，供助手消息尾行「用量 X tok」与明细弹层展示）。</summary>
+public sealed record TurnUsageInfo(
+    string TurnId,
+    string? ModelName,
+    int InputTokens,
+    int OutputTokens,
+    int? CacheReadTokens = null,
+    int? CacheWriteTokens = null,
+    int? TotalTokens = null,
+    int? TurnIndex = null)
+{
+    public int EffectiveTotalTokens =>
+        TotalTokens is > 0 ? TotalTokens.Value : Math.Max(0, InputTokens) + Math.Max(0, OutputTokens);
+}
+
 /// <summary>
 /// 回合 Token 实测用量与上下文窗口构成估算（判别器 <c>usage/reported</c>）。
 /// 直接投影 SDK 的 <c>AgentEvent.UsageReported</c> 与 <c>AgentEvent.ContextUsageReported</c>。
@@ -666,6 +681,7 @@ public sealed record UsageReportedEvent : ServerEvent
     public int CumulativeInputTokens { get; init; }
     public int CumulativeOutputTokens { get; init; }
     public int CumulativeCacheReadTokens { get; init; }
+    public int CumulativeCacheWriteTokens { get; init; }
 
     // 上下文构成估算
     public int? SystemPromptTokens { get; init; }
@@ -675,6 +691,18 @@ public sealed record UsageReportedEvent : ServerEvent
     public int? VerifiedInputTokens { get; init; }
     public int? ContextWindowTokens { get; init; }
     public double? WindowRatio { get; init; }
+
+    // 真实会话遥测（供输入框底部 DSH 统计胶囊展示，可选向后兼容）
+    public int? TurnCount { get; init; }
+    public int? StepCount { get; init; }
+    public double? OutputTokensPerSecond { get; init; }
+    public long? TotalLlmMs { get; init; }
+    public long? TotalToolMs { get; init; }
+    public long? LastTtftMs { get; init; }
+    public long? AverageTtftMs { get; init; }
+
+    // 本轮汇总用量（供助手消息尾行 TurnUsagePanel 展示，可选向后兼容）
+    public TurnUsageInfo? TurnUsage { get; init; }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -836,5 +864,743 @@ public sealed record AgentPresetsListedEvent : ServerEvent
 {
     public required IReadOnlyList<AgentPresetInfo> Presets { get; init; }
     public string? ActivePresetId { get; init; }
+    public string? Error { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 内置插件配置（对齐 dsh 四大官方内置插件：子智能体 / 网页搜索与获取 / Agent 循环 / 终端）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>内置插件 1：子智能体配置快照（对应 dsh <c>ui-settings-subagent</c>）。</summary>
+public sealed record SubagentPluginConfig(
+    int MaxDepth = 1,
+    int DefaultMaxDepth = 1,
+    bool MaxDepthOverridden = false,
+    int MaxActive = 8,
+    int DefaultMaxActive = 8,
+    bool MaxActiveOverridden = false,
+    string? DefaultModel = null,
+    bool AllowModelSelection = false,
+    IReadOnlyList<string>? AllowedModels = null);
+
+/// <summary>内置插件 2：网页搜索与获取配置快照（对应 dsh <c>ui-settings-web-search</c>，绝不回显明文密钥）。</summary>
+public sealed record WebSearchPluginConfig(
+    string SearchProvider = "auto",
+    int SearchCount = 10,
+    int DefaultSearchCount = 10,
+    bool SearchCountOverridden = false,
+    string? SearchBaseUrl = null,
+    bool HasSearchApiKey = false,
+    string FetchProvider = "http",
+    string? FetchBaseUrl = null,
+    bool HasFetchApiKey = false);
+
+/// <summary>内置插件 3：Agent 循环配置快照（对应 dsh <c>ui-settings-agent-loop</c>）。</summary>
+public sealed record AgentLoopPluginConfig(
+    int MaxParallelToolCalls = 10,
+    int DefaultMaxParallelToolCalls = 10,
+    bool MaxParallelOverridden = false);
+
+/// <summary>内置插件 4：终端执行器配置快照（对应 dsh <c>ui-settings-shell</c>）。</summary>
+public sealed record ShellPluginConfig(
+    int TimeoutMs = 120_000,
+    int DefaultTimeoutMs = 120_000,
+    bool TimeoutMsOverridden = false,
+    int MaxOutputBytes = 64_000,
+    int DefaultMaxOutputBytes = 64_000,
+    bool MaxOutputBytesOverridden = false);
+
+/// <summary>四项内置插件与实验性插件配置总快照。</summary>
+public sealed record BuiltInPluginsConfigSnapshot(
+    SubagentPluginConfig Subagent,
+    WebSearchPluginConfig WebSearch,
+    AgentLoopPluginConfig AgentLoop,
+    ShellPluginConfig Shell,
+    IReadOnlyDictionary<string, bool>? ExperimentalFlags = null,
+    string? ReasoningEffort = null,
+    bool? AgentTeamEnabled = null);
+
+/// <summary>子智能体局部更新载荷（字段为 null 表示不改；Clear* 为 true 表示恢复默认）。</summary>
+public sealed record SubagentPluginUpdate(
+    int? MaxDepth = null,
+    bool ResetMaxDepth = false,
+    int? MaxActive = null,
+    bool ResetMaxActive = false,
+    string? DefaultModel = null,
+    bool ClearDefaultModel = false,
+    bool? AllowModelSelection = null,
+    IReadOnlyList<string>? AllowedModels = null);
+
+/// <summary>网页搜索与获取局部更新载荷。</summary>
+public sealed record WebSearchPluginUpdate(
+    string? SearchProvider = null,
+    int? SearchCount = null,
+    bool ResetSearchCount = false,
+    string? SearchBaseUrl = null,
+    bool ClearSearchBaseUrl = false,
+    string? SearchApiKey = null,
+    bool ClearSearchApiKey = false,
+    string? FetchProvider = null,
+    string? FetchBaseUrl = null,
+    bool ClearFetchBaseUrl = false,
+    string? FetchApiKey = null,
+    bool ClearFetchApiKey = false);
+
+/// <summary>Agent 循环局部更新载荷。</summary>
+public sealed record AgentLoopPluginUpdate(
+    int? MaxParallelToolCalls = null,
+    bool ResetMaxParallelToolCalls = false);
+
+/// <summary>终端执行器局部更新载荷。</summary>
+public sealed record ShellPluginUpdate(
+    int? TimeoutMs = null,
+    bool ResetTimeoutMs = false,
+    int? MaxOutputBytes = null,
+    bool ResetMaxOutputBytes = false);
+
+/// <summary>读取四项内置插件配置（判别器 <c>builtin-plugins/get</c>）。</summary>
+public sealed record GetBuiltInPluginsConfigCommand : ClientCommand;
+
+/// <summary>保存某一项或多项内置/实验性插件配置并热生效（判别器 <c>builtin-plugins/update</c>）。</summary>
+public sealed record UpdateBuiltInPluginsConfigCommand : ClientCommand
+{
+    public SubagentPluginUpdate? Subagent { get; init; }
+    public WebSearchPluginUpdate? WebSearch { get; init; }
+    public AgentLoopPluginUpdate? AgentLoop { get; init; }
+    public ShellPluginUpdate? Shell { get; init; }
+    public IReadOnlyDictionary<string, bool>? ExperimentalFlags { get; init; }
+    /// <summary>推理等级（low / medium / high / xhigh / max；空串表示恢复默认）。</summary>
+    public string? ReasoningEffort { get; init; }
+    /// <summary>智能体团队协作模式开关。</summary>
+    public bool? AgentTeamEnabled { get; init; }
+}
+
+/// <summary>返回当前生效的四项内置插件与实验性插件配置快照（判别器 <c>builtin-plugins/config</c>）。</summary>
+public sealed record BuiltInPluginsConfigEvent : ServerEvent
+{
+    public required BuiltInPluginsConfigSnapshot Config { get; init; }
+    public bool Saved { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>导入会话导出 ZIP 包到指定工作区（判别器 <c>session/import</c>，实验性插件「会话导入」）。</summary>
+public sealed record ImportSessionsCommand : ClientCommand
+{
+    public required string ZipPath { get; init; }
+    public required string Workspace { get; init; }
+}
+
+/// <summary>会话导入结果事件（判别器 <c>session/imported</c>）。</summary>
+public sealed record SessionsImportedEvent : ServerEvent
+{
+    public int ImportedCount { get; init; }
+    public IReadOnlyList<string> SessionIds { get; init; } = [];
+    public string? Error { get; init; }
+}
+
+/// <summary>导出指定会话的日志压缩包（ZIP）或原始 JSONL（判别器 <c>session/export-log</c>，对齐 DSH「下载 Session 日志」）。</summary>
+public sealed record ExportSessionLogCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    /// <summary>导出格式：<c>"zip"</c>（默认，对齐 DSH）或 <c>"jsonl"</c>。</summary>
+    public string Format { get; init; } = "zip";
+}
+
+/// <summary>导出的会话日志事件（判别器 <c>session/log-exported</c>）。</summary>
+public sealed record SessionLogExportedEvent : ServerEvent
+{
+    public required string SessionId { get; init; }
+    public required string FileName { get; init; }
+    public string? Content { get; init; }
+    /// <summary>当导出为 ZIP 压缩包时携带 Base64 编码的完整 ZIP 字节。</summary>
+    public string? ZipBase64 { get; init; }
+    /// <summary>ZIP 压缩包内包含的文件条目数。</summary>
+    public int ArchiveEntryCount { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>Host 端会话全文搜索命中项（对齐 DSH <c>SessionSearchResultItem</c>）。</summary>
+public sealed record SessionSearchHit(string SessionId, string Snippet);
+
+/// <summary>请求 Host 检索历史会话正文内容（判别器 <c>session/search</c>，对齐 DSH <c>session.search</c>）。</summary>
+public sealed record SearchSessionsCommand : ClientCommand
+{
+    public required string Query { get; init; }
+    public int Limit { get; init; } = 20;
+}
+
+/// <summary>Host 端历史会话全文搜索结果（判别器 <c>session/searched</c>）。</summary>
+public sealed record SessionsSearchedEvent : ServerEvent
+{
+    public required string Query { get; init; }
+    public IReadOnlyList<SessionSearchHit> Hits { get; init; } = [];
+    public bool HasMore { get; init; }
+}
+
+/// <summary>Project decision content and evidence, independently versioned from preference memory.</summary>
+public sealed record ProjectDecisionDraft(string Title, string Decision, string Rationale,
+    string SourceReference, string SourceExcerpt);
+
+public sealed record ProjectDecisionInfo(string DecisionId, int Revision, string Workspace,
+    ProjectDecisionDraft Content, string State, DateTimeOffset CreatedAt, string? ApprovedBy,
+    DateTimeOffset? SourceVerifiedAt);
+
+/// <summary>Operations are list, history, save, approve, and revoke. Mutations require the latest expected revision.</summary>
+public sealed record ProjectMemoryCommand : ClientCommand
+{
+    public required string Workspace { get; init; }
+    public string Operation { get; init; } = "list";
+    public string? DecisionId { get; init; }
+    public int ExpectedRevision { get; init; }
+    public ProjectDecisionDraft? Draft { get; init; }
+}
+
+public sealed record ProjectMemoriesEvent : ServerEvent
+{
+    public required string Workspace { get; init; }
+    public required IReadOnlyList<ProjectDecisionInfo> Items { get; init; }
+    public IReadOnlyList<ProjectDecisionInfo>? History { get; init; }
+    public string? SelectedDecisionId { get; init; }
+    public string? Error { get; init; }
+}
+
+public sealed record HandoffSourceInfo(string Reference, string Excerpt, DateTimeOffset? VerifiedAt = null);
+public sealed record HandoffCheckInfo(string Command, string Status, HandoffSourceInfo? Evidence = null);
+public sealed record HandoffDecisionInfo(string DecisionId, int Revision);
+public sealed record HandoffContentInfo(string SourceSessionId, string Goal, IReadOnlyList<string> CompletionCriteria,
+    string Progress, IReadOnlyList<HandoffCheckInfo> Checks, IReadOnlyList<string> RemainingWork,
+    IReadOnlyList<string> Blockers, string NextStep, IReadOnlyList<HandoffDecisionInfo> Decisions,
+    IReadOnlyList<HandoffSourceInfo> Sources, IReadOnlyList<string> ReferencedFiles);
+public sealed record HandoffEntryInfo(string HandoffId, int Revision, string Workspace, string State,
+    HandoffContentInfo Content, string? HeadCommit, string? Branch, DateTimeOffset CapturedAt,
+    IReadOnlyList<string> Files, DateTimeOffset CreatedAt);
+public sealed record HandoffInspectionInfo(IReadOnlyList<string> Differences, IReadOnlyList<string> Warnings,
+    string ReviewToken);
+
+/// <summary>Operations: list, prepare, load, save-draft, commit, inspect, resume.</summary>
+public sealed record TaskHandoffCommand : ClientCommand
+{
+    public required string Workspace { get; init; }
+    public string Operation { get; init; } = "list";
+    public string? SourceSessionId { get; init; }
+    public string? HandoffId { get; init; }
+    public int Revision { get; init; }
+    public HandoffContentInfo? Content { get; init; }
+    public string? ReviewToken { get; init; }
+    public bool AcceptDifferences { get; init; }
+}
+public sealed record TaskHandoffsEvent : ServerEvent
+{
+    public required string Workspace { get; init; }
+    public required IReadOnlyList<HandoffEntryInfo> Items { get; init; }
+    public HandoffEntryInfo? Selected { get; init; }
+    public HandoffInspectionInfo? Inspection { get; init; }
+    public string? Error { get; init; }
+}
+
+
+public sealed record ContextHandoffReference(string HandoffId, int Revision);
+public sealed record TaskContextPolicyInfo(IReadOnlyList<ContextHandoffReference> Handoffs, IReadOnlyList<string> ExcludedKeys, int MaxChars = 8000)
+{
+    /// <summary>Resume sessions must retain every associated handoff in the actual prompt until explicitly reconfigured.</summary>
+    public bool RequireHandoffs { get; init; }
+}
+public sealed record ContextSourceInfo(string Reference, string Excerpt);
+public sealed record ContextMaterialInfo(string Key, string Kind, string Id, int Revision, string Title,
+    string Text, IReadOnlyList<ContextSourceInfo> Sources, string? Review, bool Truncated);
+public sealed record ContextOmissionInfo(string Key, string Reason);
+/// <summary>Session-scoped explicit associations and exclusions. Preview never becomes a cached model input.</summary>
+public sealed record TaskContextCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public required string Workspace { get; init; }
+    public string Query { get; init; } = "";
+    public IReadOnlyList<ContextHandoffReference> Handoffs { get; init; } = [];
+    public IReadOnlyList<string> ExcludedKeys { get; init; } = [];
+    public int MaxChars { get; init; } = 8000;
+}
+public sealed record TaskContextEvent : ServerEvent
+{
+    /// <summary>True only after a successful preview atomically commits its policy; false means unchanged.</summary>
+    public bool? ConfigurationApplied { get; init; }
+    public required string SessionId { get; init; }
+    public required string Workspace { get; init; }
+    public string? TurnId { get; init; }
+    public string State { get; init; } = "preview";
+    public IReadOnlyList<ContextMaterialInfo> Items { get; init; } = [];
+    public IReadOnlyList<ContextOmissionInfo> Omissions { get; init; } = [];
+    public IReadOnlyList<ContextHandoffReference> Handoffs { get; init; } = [];
+    public IReadOnlyList<string> ExcludedKeys { get; init; } = [];
+    public int UsedChars { get; init; }
+    public int MaxChars { get; init; } = 8000;
+    public string? Error { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// DSH 插件生态兼容（L1 format:1 插件市场索引 + L1/L2 包管理与 Sidecar 状态）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>DSH 索引声明的分类或标签项（已按请求语言本地化）。</summary>
+public sealed record DshMarketDeclaration(string Id, string Title);
+
+/// <summary>DSH 索引声明的排序键（已按请求语言本地化）。</summary>
+public sealed record DshMarketSortKey(string Id, string Title, string Order);
+
+/// <summary>DSH 插件版本的安装来源（npm 或固定 commit 的 git）。</summary>
+public sealed record DshMarketSourceInfo(
+    string Type,
+    string? Registry = null,
+    string? Url = null,
+    string? Commit = null,
+    string? Path = null);
+
+/// <summary>可直接交给包管理器安装的精确参数。</summary>
+public sealed record DshMarketInstallTarget(string Spec, string? Registry = null);
+
+/// <summary>DSH 插件仓库展示链接（仅展示，不作为安装源）。</summary>
+public sealed record DshMarketRepositoryInfo(string Url, string? Directory = null);
+
+/// <summary>DSH 市场插件的一个可安装版本。</summary>
+public sealed record DshMarketVersionInfo(
+    string Version,
+    long PublishTimestamp,
+    DshMarketSourceInfo Source,
+    string? EnginesDsh,
+    bool Compatible,
+    string? CompatibilityReason,
+    DshMarketInstallTarget Install);
+
+/// <summary>DSH 市场索引中的一条插件记录（已本地化并标注本机安装状态）。</summary>
+public sealed record DshMarketPluginInfo(
+    string Name,
+    string Title,
+    string? Description,
+    string? Icon,
+    string? Author,
+    string? Homepage,
+    DshMarketRepositoryInfo? Repository,
+    string? Category,
+    IReadOnlyList<string> Keywords,
+    IReadOnlyList<string> Labels,
+    IReadOnlyDictionary<string, double>? SortKeys,
+    string? DefaultVersion,
+    string InstallationStatus,
+    string? InstalledVersion,
+    IReadOnlyList<DshMarketVersionInfo> Versions);
+
+/// <summary>已配置的一个 DSH 索引源摘要。</summary>
+public sealed record DshMarketIndexSummary(
+    string Url,
+    string? Title,
+    string? Description,
+    DateTimeOffset? FetchedAt,
+    string? Error,
+    int PluginCount);
+
+/// <summary>DSH 插件运行时环境与 Sidecar 诊断摘要。</summary>
+public sealed record DshEnvironmentStatus(
+    bool NodeAvailable,
+    string? NodeVersion,
+    bool PnpmAvailable,
+    string? PnpmVersion,
+    bool GitAvailable,
+    string ProfileDirectory,
+    string SidecarState,
+    string? SidecarError = null,
+    string? ClientHostUrl = null);
+
+/// <summary>DSH 组合包（bundle）内声明的一条 Cordis 插件行运行状态。</summary>
+public sealed record DshBundleRowInfo(
+    string RowId,
+    string ModuleName,
+    string Status,
+    string? Title = null,
+    string? Diagnostic = null,
+    IReadOnlyList<string>? MissingServices = null,
+    string? Description = null,
+    string? Icon = null);
+
+/// <summary>已安装或声明在 Profile 中的 DSH 组合包（bundle）。</summary>
+public sealed record DshBundleInfo(
+    string Name,
+    string? Version,
+    string? Title,
+    string? Description,
+    string? Icon,
+    string? Source,
+    bool Enabled,
+    bool Installed,
+    string Status,
+    string? Error,
+    int ToolCount,
+    int SkillCount,
+    int CommandCount,
+    IReadOnlyList<DshBundleRowInfo> Rows,
+    int ProjectionCount = 0,
+    int RouteCount = 0,
+    bool HasClientBundle = false,
+    string? ReadmeMarkdown = null,
+    string? PackageDir = null,
+    bool HasBundleConfig = false);
+
+/// <summary>安装前预览（inspect）返回的目标信息。</summary>
+public sealed record DshBundleInspection(
+    string Spec,
+    string SpecKind,
+    string? Name,
+    string? Version,
+    string? Description,
+    bool IsBundle,
+    string? Registry,
+    bool Compatible,
+    string? EnginesDsh,
+    string? Problem,
+    string? Diagnostic,
+    IReadOnlyList<string>? CheckedRegistries = null);
+
+// ── DSH 市场命令与事件 ────────────────────────────────────────
+
+public sealed record ListDshMarketIndexesCommand : ClientCommand
+{
+    public string Language { get; init; } = "zh";
+}
+
+public sealed record SetDshMarketIndexesCommand : ClientCommand
+{
+    public required IReadOnlyList<string> Urls { get; init; }
+    public string Language { get; init; } = "zh";
+}
+
+public sealed record DshMarketIndexesListedEvent : ServerEvent
+{
+    public required IReadOnlyList<DshMarketIndexSummary> Indexes { get; init; }
+    public string? Error { get; init; }
+}
+
+public sealed record SearchDshMarketCommand : ClientCommand
+{
+    public required string IndexUrl { get; init; }
+    public string? Text { get; init; }
+    public string? Category { get; init; }
+    public IReadOnlyList<string>? Labels { get; init; }
+    public string Sort { get; init; } = "index";
+    public string? SortOrder { get; init; }
+    public int Offset { get; init; }
+    public int Limit { get; init; } = 30;
+    public bool Refresh { get; init; }
+    public string Language { get; init; } = "zh";
+}
+
+public sealed record DshMarketSearchResultEvent : ServerEvent
+{
+    public required string IndexUrl { get; init; }
+    public string? IndexTitle { get; init; }
+    public string? IndexDescription { get; init; }
+    public DateTimeOffset? FetchedAt { get; init; }
+    public IReadOnlyList<DshMarketDeclaration> Categories { get; init; } = [];
+    public IReadOnlyList<DshMarketDeclaration> Labels { get; init; } = [];
+    public IReadOnlyList<DshMarketSortKey> SortKeys { get; init; } = [];
+    public IReadOnlyList<DshMarketPluginInfo> Plugins { get; init; } = [];
+    public int Total { get; init; }
+    public int? NextOffset { get; init; }
+    public string? Error { get; init; }
+}
+
+public sealed record ReadDshMarketDetailCommand : ClientCommand
+{
+    public required string IndexUrl { get; init; }
+    public required string Name { get; init; }
+    public required string Version { get; init; }
+    public string Language { get; init; } = "zh";
+    public bool Refresh { get; init; }
+}
+
+public sealed record DshMarketDetailEvent : ServerEvent
+{
+    public required string Name { get; init; }
+    public required string Version { get; init; }
+    public string Status { get; init; } = "none";
+    public string? Origin { get; init; }
+    public string? Markdown { get; init; }
+    public string? Error { get; init; }
+}
+
+// ── DSH 包管理命令与事件 ──────────────────────────────────────
+
+public sealed record ListDshBundlesCommand : ClientCommand
+{
+    public string Language { get; init; } = "zh";
+}
+
+public sealed record DshBundlesListedEvent : ServerEvent
+{
+    public required IReadOnlyList<DshBundleInfo> Bundles { get; init; }
+    public required DshEnvironmentStatus Environment { get; init; }
+    public string? Error { get; init; }
+}
+
+public sealed record InspectDshBundleCommand : ClientCommand
+{
+    public required string Spec { get; init; }
+    public string? Registry { get; init; }
+}
+
+public sealed record DshBundleInspectedEvent : ServerEvent
+{
+    public required DshBundleInspection Inspection { get; init; }
+}
+
+public sealed record InstallDshBundleCommand : ClientCommand
+{
+    public required string Spec { get; init; }
+    public string? Registry { get; init; }
+    public bool Enabled { get; init; } = true;
+    public string? ExpectedName { get; init; }
+    public string? ExpectedVersion { get; init; }
+    /// <summary>是否为更新已安装组合包（走 checking → removing → installing → restoring 步骤流并回报 Stage="update"）。</summary>
+    public bool IsUpdate { get; init; }
+}
+
+public sealed record CancelDshInstallCommand : ClientCommand
+{
+    public required string TargetRequestId { get; init; }
+}
+
+public sealed record DshInstallProgressEvent : ServerEvent
+{
+    public required string TargetRequestId { get; init; }
+    public required string Stage { get; init; }
+    public string? LogChunk { get; init; }
+    public string? Registry { get; init; }
+}
+
+public sealed record ToggleDshBundleCommand : ClientCommand
+{
+    public required string Name { get; init; }
+    public required bool Enabled { get; init; }
+}
+
+public sealed record RemoveDshBundleCommand : ClientCommand
+{
+    public required string Name { get; init; }
+}
+
+public sealed record SetDshVersionExemptionCommand : ClientCommand
+{
+    public required string PackageName { get; init; }
+    public required string PackageVersion { get; init; }
+    public required bool Enabled { get; init; }
+    public bool AcceptRisk { get; init; }
+}
+
+public sealed record DshBundleChangedEvent : ServerEvent
+{
+    public required string Stage { get; init; }
+    public required string Target { get; init; }
+    public bool Changed { get; init; }
+    public required string Application { get; init; }
+    public string? BundleName { get; init; }
+    public string? Version { get; init; }
+    public string? ErrorCode { get; init; }
+    public string? Error { get; init; }
+    public string? Output { get; init; }
+    public IReadOnlyList<DshBundleInfo>? Bundles { get; init; }
+    public DshEnvironmentStatus? Environment { get; init; }
+}
+
+/// <summary>查询已安装 DSH npm 组合包的可用新版本（对齐 DSH <c>VersionSection</c>，判别器 <c>dsh-plugin/versions-check</c>）。</summary>
+public sealed record CheckDshBundleVersionsCommand : ClientCommand
+{
+    public required string PackageName { get; init; }
+}
+
+/// <summary>npm 源上单个可用版本条目。</summary>
+public sealed record DshBundleVersionEntry(
+    string Version,
+    DateTimeOffset? PublishedAt,
+    bool Prerelease,
+    string? Deprecated,
+    bool HasBundle,
+    IReadOnlyList<string> Tags);
+
+/// <summary>DSH 组合包版本检查结果（判别器 <c>dsh-plugin/versions</c>）。</summary>
+public sealed record DshBundleVersionsEvent : ServerEvent
+{
+    public required string PackageName { get; init; }
+    public string? InstalledVersion { get; init; }
+    public string? Registry { get; init; }
+    public DateTimeOffset CheckedAt { get; init; }
+    public IReadOnlyList<DshBundleVersionEntry> NewerVersions { get; init; } = [];
+    public string? Error { get; init; }
+}
+
+/// <summary>调用 Sidecar 中由 DSH 插件通过 ctx.connection.fetch.register 注册的 HTTP 路由。</summary>
+public sealed record InvokeDshRouteCommand : ClientCommand
+{
+    public required string RoutePath { get; init; }
+    public string HttpMethod { get; init; } = "POST";
+    public string? BodyJson { get; init; }
+}
+
+/// <summary>DSH 插件路由调用的响应。</summary>
+public sealed record DshRouteResponseEvent : ServerEvent
+{
+    public required string RoutePath { get; init; }
+    public int Status { get; init; }
+    public bool Ok { get; init; }
+    public string? BodyJson { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>手动触发会话上下文压缩（对应 <c>/compact</c>，判别器 <c>session/compact</c>）。</summary>
+public sealed record CompactSessionCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    /// <summary>可选压缩焦点说明（如“保留重构方案与接口契约”）。</summary>
+    public string? Instruction { get; init; }
+}
+
+/// <summary>手动上下文压缩结果事件（判别器 <c>session/compacted</c>）。</summary>
+public sealed record SessionCompactedEvent : ServerEvent
+{
+    public required string SessionId { get; init; }
+    public bool Applied { get; init; }
+    public int RemovedMessages { get; init; }
+    public int EstimatedTokensBefore { get; init; }
+    public int EstimatedTokensAfter { get; init; }
+    public string? Summary { get; init; }
+    public string? Diagnostic { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>请求翻译展开的思考过程文本（对应 DSH <c>cot-translation</c>，判别器 <c>cot/translate</c>）。</summary>
+public sealed record TranslateTextCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public required string ItemId { get; init; }
+    public required string Text { get; init; }
+    /// <summary>目标语言标签（默认 <c>zh-Hans</c>）。</summary>
+    public string TargetLanguage { get; init; } = "zh-Hans";
+    /// <summary>翻译通道：<c>auto</c>（默认 Bing → Google → 模型）、<c>bing</c>、<c>google</c> 或 <c>llm</c>。</summary>
+    public string Provider { get; init; } = "auto";
+}
+
+/// <summary>思考过程翻译结果事件（判别器 <c>cot/translated</c>）。</summary>
+public sealed record TextTranslatedEvent : ServerEvent
+{
+    public required string SessionId { get; init; }
+    public required string ItemId { get; init; }
+    public string? TranslatedText { get; init; }
+    public string? Provider { get; init; }
+    public string? TargetLanguage { get; init; }
+    public bool FromCache { get; init; }
+    public string? Error { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 语音输入（voice-input：macOS 原生语音 / SenseVoice ONNX / 云端 Whisper）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>查询语音输入当前配置、模型缓存与权限就绪状态（判别器 <c>voice/status</c>）。</summary>
+public sealed record GetVoiceStatusCommand : ClientCommand;
+
+/// <summary>更新语音输入配置（识别引擎、语言、下载源、云端 Whisper 参数，判别器 <c>voice/config</c>）。</summary>
+public sealed record UpdateVoiceConfigCommand : ClientCommand
+{
+    public string? Provider { get; init; }
+    public string? Language { get; init; }
+    public string? ModelOrigin { get; init; }
+    public string? CloudEndpoint { get; init; }
+    public string? CloudModel { get; init; }
+    public string? CloudApiKey { get; init; }
+}
+
+/// <summary>按需准备/下载本地 SenseVoice ONNX + Silero VAD 模型并校验 SHA-256（判别器 <c>voice/prepare</c>）。</summary>
+public sealed record PrepareVoiceModelCommand : ClientCommand
+{
+    public string? ModelOrigin { get; init; }
+}
+
+/// <summary>取消进行中的语音模型下载准备任务（判别器 <c>voice/cancel-prepare</c>）。</summary>
+public sealed record CancelVoicePrepareCommand : ClientCommand;
+
+/// <summary>提交一段 16kHz PCM WAV 录音进行转写（判别器 <c>voice/transcribe</c>）。</summary>
+public sealed record TranscribeVoiceCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public required string AudioBase64 { get; init; }
+    public string? Language { get; init; }
+    public string? Provider { get; init; }
+}
+
+/// <summary>语音输入状态、准备进度与权限快照事件（判别器 <c>voice/status-changed</c>）。</summary>
+public sealed record VoiceStatusEvent : ServerEvent
+{
+    public required string Provider { get; init; }
+    public required string Language { get; init; }
+    public required string ModelOrigin { get; init; }
+    public string? CloudEndpoint { get; init; }
+    public string? CloudModel { get; init; }
+    public bool HasCloudApiKey { get; init; }
+    public bool Ready { get; init; }
+    public bool Preparing { get; init; }
+    public double PrepareProgress { get; init; }
+    public string? PrepareMessage { get; init; }
+    public string? MicPermission { get; init; }
+    public string? SpeechPermission { get; init; }
+    public bool SenseVoiceModelsCached { get; init; }
+    public string? Error { get; init; }
+}
+
+/// <summary>语音转写结果事件（判别器 <c>voice/transcribed</c>）。</summary>
+public sealed record VoiceTranscribedEvent : ServerEvent
+{
+    public required string SessionId { get; init; }
+    public string? Text { get; init; }
+    public string? Provider { get; init; }
+    public string? Language { get; init; }
+    public long DurationMs { get; init; }
+    public string? Error { get; init; }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 原生桌面操控（computer-use：macOS DougongComputerUse.app + 双层权限）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>已授权由 Computer Use 操控的应用记录。</summary>
+public sealed record CuaAppAuthorizationInfo(
+    string BundleId,
+    string AppName,
+    string Scope,
+    DateTimeOffset GrantedAt);
+
+/// <summary>只读查询 macOS 辅助功能/屏幕录制权限与已授权应用清单（判别器 <c>cua/status</c>）。</summary>
+public sealed record GetCuaStatusCommand : ClientCommand;
+
+/// <summary>打开 macOS 系统设置对应隐私授权面板（判别器 <c>cua/open-privacy</c>）。</summary>
+public sealed record OpenCuaPrivacySettingsCommand : ClientCommand
+{
+    /// <summary><c>accessibility</c> 或 <c>screen_recording</c>。</summary>
+    public required string Pane { get; init; }
+}
+
+/// <summary>授予或撤销对特定外部应用的 Computer Use 操控授权（判别器 <c>cua/set-app-auth</c>）。</summary>
+public sealed record SetCuaAppAuthorizationCommand : ClientCommand
+{
+    public required string BundleId { get; init; }
+    public string? AppName { get; init; }
+    public bool Authorized { get; init; }
+}
+
+/// <summary>Computer Use 权限、Helper 状态与已授权应用清单事件（判别器 <c>cua/status-changed</c>）。</summary>
+public sealed record CuaStatusEvent : ServerEvent
+{
+    public bool Supported { get; init; }
+    public required string Platform { get; init; }
+    public bool HelperReady { get; init; }
+    public string? HelperBundlePath { get; init; }
+    public bool AccessibilityGranted { get; init; }
+    public bool ScreenRecordingGranted { get; init; }
+    public IReadOnlyList<CuaAppAuthorizationInfo> AuthorizedApps { get; init; } = [];
     public string? Error { get; init; }
 }

@@ -27,8 +27,10 @@ public static class SubagentProjection
     /// 建两份是 SDK 侧明确的"唯一失败模式"：工具用一个、协议层用一个，
     /// 结果是 <c>subagent/list</c> 永远返回空，而额度照样在烧。
     /// </remarks>
-    public static SubagentRegistry CreateRegistry(int maxDepth = 3, int maxConcurrent = 4) =>
-        new(maxDepth, maxConcurrent);
+    public static SubagentRegistry CreateRegistry(
+        int maxDepth = BuiltInPluginsConfigStore.DefaultSubagentMaxDepth,
+        int maxConcurrent = BuiltInPluginsConfigStore.DefaultSubagentMaxActive) =>
+        new(Math.Max(1, maxDepth), Math.Max(1, maxConcurrent));
 
     /// <summary>把一个句柄映射成契约形状（用于 <c>subagent/updated</c> 推送）。</summary>
     /// <remarks>

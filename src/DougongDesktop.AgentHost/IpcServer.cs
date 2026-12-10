@@ -20,6 +20,10 @@ namespace DougongDesktop.AgentHost;
 public sealed class IpcServer : IAsyncDisposable
 {
     private readonly SessionComposer _composer;
+    private readonly DshMarketService _dshMarket = new();
+    private readonly DshPluginManager _dshPlugins = new();
+    private readonly DshSidecarBridge _dshSidecar;
+    private Task? _dshStartupReloadTask;
     private readonly ConcurrentDictionary<string, SessionRuntime> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ApprovalResponse>> _pendingApprovals =
         new(StringComparer.Ordinal);
@@ -51,12 +55,20 @@ public sealed class IpcServer : IAsyncDisposable
     /// SDK 侧把这列为"唯一失败模式"。
     /// </remarks>
     private readonly SubagentRegistry _subagents;
+    private readonly CotTranslationService _cotTranslator = new();
+    private readonly VoiceInputService _voiceInput = new();
+    private readonly ComputerUseService _computerUse = new();
 
     public IpcServer(SessionComposer composer, EngineOptions options, string workspace)
     {
         _composer = composer;
         _options = options;
         _workspace = workspace;
+        _dshSidecar = new DshSidecarBridge(_dshPlugins, workspace, shellHandler: ExecuteDshPluginShellAsync);
+        _composer.AttachDshSidecar(_dshSidecar);
+        _composer.AttachDshPluginServices(_dshPlugins, _dshMarket);
+        _composer.AttachComputerUseService(_computerUse);
+        _composer.AttachAgentPresetChangedCallback(() => _ = NotifyAgentPresetsChangedAsync());
         _subagents = SubagentProjection.CreateRegistry(
             maxDepth: options.SubagentMaxDepth,
             maxConcurrent: options.SubagentMaxConcurrency);
@@ -127,6 +139,8 @@ public sealed class IpcServer : IAsyncDisposable
             // 启动后台定时任务调度循环（每 30 秒检查到期任务并自动执行）
             using var schedulerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _ = RunScheduledTaskLoopAsync(schedulerCts.Token);
+            // 按需加载已启用的 DSH Bundle（无启用项时零额外进程开销）
+            _dshStartupReloadTask = _dshSidecar.ReloadAsync(cancellationToken);
 
             while (!cancellationToken.IsCancellationRequested)
             {
@@ -285,6 +299,90 @@ public sealed class IpcServer : IAsyncDisposable
 
                 case BranchSessionCommand branch:
                     await BranchSessionAsync(branch, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case ImportSessionsCommand importSessions:
+                    await HandleImportSessionsAsync(importSessions, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case ExportSessionLogCommand exportLog:
+                    await HandleExportSessionLogAsync(exportLog, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case SearchSessionsCommand searchSessions:
+                    await HandleSearchSessionsAsync(searchSessions, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case CompactSessionCommand compactCmd:
+                    await HandleCompactSessionAsync(compactCmd, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case TranslateTextCommand translateCmd:
+                    await HandleTranslateTextAsync(translateCmd, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case GetVoiceStatusCommand getVoiceCmd:
+                    await connection.SendAsync(
+                        _voiceInput.BuildStatusSnapshot(NextStatusSequence(), getVoiceCmd.RequestId),
+                        cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case UpdateVoiceConfigCommand updateVoiceCmd:
+                    await connection.SendAsync(
+                        _voiceInput.UpdateConfig(updateVoiceCmd, NextStatusSequence()),
+                        cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case PrepareVoiceModelCommand prepareVoiceCmd:
+                    _ = Task.Run(async () =>
+                    {
+                        var finalStatus = await _voiceInput.PrepareSenseVoiceAsync(
+                            prepareVoiceCmd.ModelOrigin,
+                            NextStatusSequence,
+                            prog => connection.SendAsync(prog, CancellationToken.None),
+                            prepareVoiceCmd.RequestId,
+                            CancellationToken.None).ConfigureAwait(false);
+                        await connection.SendAsync(finalStatus, CancellationToken.None).ConfigureAwait(false);
+                    }, CancellationToken.None);
+                    break;
+
+                case CancelVoicePrepareCommand cancelVoiceCmd:
+                    _voiceInput.CancelPrepare();
+                    await connection.SendAsync(
+                        _voiceInput.BuildStatusSnapshot(NextStatusSequence(), cancelVoiceCmd.RequestId),
+                        cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case TranscribeVoiceCommand transcribeVoiceCmd:
+                    await HandleTranscribeVoiceAsync(transcribeVoiceCmd, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case GetCuaStatusCommand getCuaCmd:
+                    await connection.SendAsync(
+                        await _computerUse.GetStatusAsync(NextStatusSequence(), getCuaCmd.RequestId, cancellationToken).ConfigureAwait(false),
+                        cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case OpenCuaPrivacySettingsCommand openCuaCmd:
+                    await connection.SendAsync(
+                        await _computerUse.OpenPrivacySettingsAsync(openCuaCmd.Pane, NextStatusSequence(), openCuaCmd.RequestId, cancellationToken).ConfigureAwait(false),
+                        cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case SetCuaAppAuthorizationCommand setCuaAuthCmd:
+                    if (setCuaAuthCmd.Authorized)
+                        _computerUse.GrantAppAuthorization(null, setCuaAuthCmd.BundleId, setCuaAuthCmd.AppName, persistent: true);
+                    else
+                        _computerUse.RevokeAppAuthorization(setCuaAuthCmd.BundleId);
+                    await connection.SendAsync(
+                        await _computerUse.GetStatusAsync(NextStatusSequence(), setCuaAuthCmd.RequestId, cancellationToken).ConfigureAwait(false),
+                        cancellationToken).ConfigureAwait(false);
                     break;
 
                 case SubmitFeedbackCommand feedback:
@@ -560,7 +658,7 @@ public sealed class IpcServer : IAsyncDisposable
                         var ws = !string.IsNullOrWhiteSpace(listSkills.Workspace) && Directory.Exists(listSkills.Workspace)
                             ? listSkills.Workspace
                             : _workspace;
-                        var skills = SessionComposer.DiscoverSkills(ws);
+                        var skills = SessionComposer.DiscoverSkills(ws, _dshSidecar);
                         await connection.SendAsync(new SkillsListedEvent
                         {
                             Sequence = NextStatusSequence(),
@@ -578,6 +676,37 @@ public sealed class IpcServer : IAsyncDisposable
                             Error = ex.Message,
                         }, cancellationToken).ConfigureAwait(false);
                     }
+                    break;
+
+                case TaskContextCommand contextCommand:
+                    try
+                    {
+                        var contextSession = await EnsureSessionLoadedAsync(contextCommand.SessionId, connection, cancellationToken).ConfigureAwait(false)
+                            ?? throw new InvalidOperationException("请先打开当前会话。");
+                        if (contextSession.IsRunning) throw new InvalidOperationException("请等待当前回合结束后再调整上下文。");
+                        var contextResult = await (contextSession.TaskContext ?? throw new InvalidOperationException("当前引擎不支持自动上下文。"))
+                            .ConfigureAsync(contextCommand, cancellationToken).ConfigureAwait(false);
+                        PersistContextPolicy(contextSession);
+                        await connection.SendAsync(contextResult with { Sequence = NextStatusSequence() }, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        var unchangedPolicy = _sessions.TryGetValue(contextCommand.SessionId, out var contextOwner)
+                            && contextOwner.Workspace == contextCommand.Workspace ? contextOwner.TaskContext?.Policy : null;
+                        await connection.SendAsync(new TaskContextEvent { Sequence = NextStatusSequence(), RequestId = contextCommand.RequestId,
+                            SessionId = contextCommand.SessionId, Workspace = contextCommand.Workspace, State = "failed", ConfigurationApplied = false,
+                            Handoffs = unchangedPolicy?.Handoffs ?? [], ExcludedKeys = unchangedPolicy?.ExcludedKeys ?? [],
+                            MaxChars = unchangedPolicy?.MaxChars ?? 8000, Error = "配置未应用：" + ex.Message }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case TaskHandoffCommand handoff:
+                    await HandleTaskHandoffAsync(handoff, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case ProjectMemoryCommand projectMemory:
+                    var projectResult = await _composer.ExecuteProjectMemoryAsync(projectMemory, cancellationToken).ConfigureAwait(false);
+                    await connection.SendAsync(projectResult with { Sequence = NextStatusSequence() }, cancellationToken).ConfigureAwait(false);
                     break;
 
                 case ListMemoriesCommand listMem:
@@ -628,6 +757,269 @@ public sealed class IpcServer : IAsyncDisposable
 
                 case RunScheduledTaskCommand runTask:
                     await HandleRunScheduledTaskAsync(runTask, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case GetBuiltInPluginsConfigCommand getBuiltInPlugins:
+                    await connection.SendAsync(new BuiltInPluginsConfigEvent
+                    {
+                        Sequence = NextStatusSequence(),
+                        RequestId = getBuiltInPlugins.RequestId,
+                        Config = BuiltInPluginsConfigStore.ToSnapshot(BuiltInPluginsConfigStore.Current),
+                        Saved = false,
+                    }, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case UpdateBuiltInPluginsConfigCommand updateBuiltInPlugins:
+                    await HandleUpdateBuiltInPluginsConfigAsync(updateBuiltInPlugins, connection, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case ListDshMarketIndexesCommand listMarketIdx:
+                    await connection.SendAsync(new DshMarketIndexesListedEvent
+                    {
+                        Sequence = NextStatusSequence(),
+                        RequestId = listMarketIdx.RequestId,
+                        Indexes = _dshMarket.ListIndexes(listMarketIdx.Language),
+                    }, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case SetDshMarketIndexesCommand setMarketIdx:
+                    {
+                        var (indexes, setErr) = _dshMarket.SetConfiguredUrls(setMarketIdx.Urls, setMarketIdx.Language);
+                        await connection.SendAsync(new DshMarketIndexesListedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = setMarketIdx.RequestId,
+                            Indexes = indexes,
+                            Error = setErr,
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case SearchDshMarketCommand searchMarket:
+                    {
+                        var res = await _dshMarket.SearchAsync(
+                            searchMarket,
+                            installLookup: _dshPlugins.LookupInstalled,
+                            isExempt: _dshPlugins.IsVersionExempt,
+                            sequence: NextStatusSequence(),
+                            ct: cancellationToken).ConfigureAwait(false);
+                        await connection.SendAsync(res, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case ReadDshMarketDetailCommand readMarketDetail:
+                    {
+                        var detail = await _dshMarket.ReadDetailAsync(
+                            readMarketDetail,
+                            sequence: NextStatusSequence(),
+                            ct: cancellationToken).ConfigureAwait(false);
+                        await connection.SendAsync(detail, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case ListDshBundlesCommand listDshBundles:
+                    {
+                        if (_dshStartupReloadTask is { IsCompleted: false } startupTask)
+                        {
+                            try { await startupTask.WaitAsync(cancellationToken).ConfigureAwait(false); }
+                            catch { }
+                        }
+                        var env = await _dshPlugins.ProbeEnvironmentAsync(cancellationToken).ConfigureAwait(false);
+                        await connection.SendAsync(new DshBundlesListedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = listDshBundles.RequestId,
+                            Bundles = _dshPlugins.ListBundles(listDshBundles.Language),
+                            Environment = env,
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case InvokeDshRouteCommand invokeRoute:
+                    {
+                        try
+                        {
+                            object? bodyObj = null;
+                            if (!string.IsNullOrWhiteSpace(invokeRoute.BodyJson))
+                            {
+                                using var doc = JsonDocument.Parse(invokeRoute.BodyJson);
+                                bodyObj = doc.RootElement.Clone();
+                            }
+                            var res = await _dshSidecar.InvokeRouteAsync(
+                                invokeRoute.RoutePath,
+                                bodyObj,
+                                invokeRoute.HttpMethod,
+                                cancellationToken).ConfigureAwait(false);
+                            var status = res.TryGetProperty("status", out var st) && st.TryGetInt32(out var code) ? code : 200;
+                            var ok = res.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                            var bodyJson = res.TryGetProperty("body", out var bodyEl) ? bodyEl.GetRawText() : null;
+                            await connection.SendAsync(new DshRouteResponseEvent
+                            {
+                                Sequence = NextStatusSequence(),
+                                RequestId = invokeRoute.RequestId,
+                                RoutePath = invokeRoute.RoutePath,
+                                Status = status,
+                                Ok = ok,
+                                BodyJson = bodyJson,
+                            }, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            await connection.SendAsync(new DshRouteResponseEvent
+                            {
+                                Sequence = NextStatusSequence(),
+                                RequestId = invokeRoute.RequestId,
+                                RoutePath = invokeRoute.RoutePath,
+                                Status = 500,
+                                Ok = false,
+                                Error = ex.Message,
+                            }, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                    break;
+
+                case CheckDshBundleVersionsCommand checkVersions:
+                    // 后台并行执行 npm 版本查询，避免阻塞 IPC 主读循环
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var evt = await _dshPlugins.CheckBundleVersionsAsync(
+                                checkVersions.PackageName,
+                                NextStatusSequence(),
+                                checkVersions.RequestId,
+                                CancellationToken.None).ConfigureAwait(false);
+                            await connection.SendAsync(evt, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            await connection.SendAsync(new DshBundleVersionsEvent
+                            {
+                                Sequence = NextStatusSequence(),
+                                RequestId = checkVersions.RequestId,
+                                PackageName = checkVersions.PackageName,
+                                CheckedAt = DateTimeOffset.Now,
+                                NewerVersions = [],
+                                Error = ex.Message,
+                            }, CancellationToken.None).ConfigureAwait(false);
+                        }
+                    }, CancellationToken.None);
+                    break;
+
+                case InspectDshBundleCommand inspectDsh:
+                    {
+                        DshBundleInspection info;
+                        try
+                        {
+                            info = await _dshPlugins.InspectAsync(
+                                inspectDsh.Spec, inspectDsh.Registry, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            info = new DshBundleInspection(
+                                Spec: inspectDsh.Spec,
+                                SpecKind: "unknown",
+                                Name: null,
+                                Version: null,
+                                Description: null,
+                                IsBundle: false,
+                                Registry: inspectDsh.Registry,
+                                Compatible: false,
+                                EnginesDsh: null,
+                                Problem: "inspect-failed",
+                                Diagnostic: ex.Message);
+                        }
+                        await connection.SendAsync(new DshBundleInspectedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = inspectDsh.RequestId,
+                            Inspection = info,
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case InstallDshBundleCommand installDsh:
+                    // 后台执行，避免阻塞 IPC 读循环（否则 CancelDshInstallCommand 收不到）
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var changed = await _dshPlugins.InstallAsync(
+                                installDsh,
+                                progress => _ = connection.SendAsync(progress, CancellationToken.None),
+                                NextStatusSequence,
+                                CancellationToken.None).ConfigureAwait(false);
+                            if (changed.Changed)
+                                await ReloadDshSidecarAndRefreshIdleSessionsAsync(connection, CancellationToken.None).ConfigureAwait(false);
+                            var env = await _dshPlugins.ProbeEnvironmentAsync(CancellationToken.None).ConfigureAwait(false);
+                            await connection.SendAsync(changed with { Bundles = _dshPlugins.ListBundles(), Environment = env }, CancellationToken.None)
+                                .ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            await connection.SendAsync(new DshBundleChangedEvent
+                            {
+                                Sequence = NextStatusSequence(),
+                                RequestId = installDsh.RequestId,
+                                Stage = installDsh.IsUpdate ? "update" : "install",
+                                Target = installDsh.Spec,
+                                Changed = false,
+                                Application = "failed",
+                                ErrorCode = "operation-error",
+                                Error = ex.Message,
+                            }, CancellationToken.None).ConfigureAwait(false);
+                        }
+                    }, CancellationToken.None);
+                    break;
+
+                case CancelDshInstallCommand cancelDshInstall:
+                    {
+                        var cancelled = _dshPlugins.CancelInstall(cancelDshInstall.TargetRequestId);
+                        await connection.SendAsync(new DshBundleChangedEvent
+                        {
+                            Sequence = NextStatusSequence(),
+                            RequestId = cancelDshInstall.RequestId,
+                            Stage = "install",
+                            Target = cancelDshInstall.TargetRequestId,
+                            Changed = false,
+                            Application = cancelled ? "cancelled" : "failed",
+                            ErrorCode = cancelled ? "cancelled" : "not-running",
+                            Error = cancelled ? "正在取消安装…" : "未找到进行中的安装任务。",
+                        }, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case ToggleDshBundleCommand toggleDsh:
+                    {
+                        var changed = await _dshPlugins.ToggleBundleAsync(toggleDsh, NextStatusSequence, cancellationToken)
+                            .ConfigureAwait(false);
+                        if (changed.Changed)
+                            await ReloadDshSidecarAndRefreshIdleSessionsAsync(connection, cancellationToken).ConfigureAwait(false);
+                        var env = await _dshPlugins.ProbeEnvironmentAsync(cancellationToken).ConfigureAwait(false);
+                        await connection.SendAsync(changed with { Bundles = _dshPlugins.ListBundles(), Environment = env }, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    break;
+
+                case RemoveDshBundleCommand removeDsh:
+                    {
+                        var changed = await _dshPlugins.RemoveBundleAsync(removeDsh, NextStatusSequence, cancellationToken)
+                            .ConfigureAwait(false);
+                        if (changed.Changed)
+                            await ReloadDshSidecarAndRefreshIdleSessionsAsync(connection, cancellationToken).ConfigureAwait(false);
+                        var env = await _dshPlugins.ProbeEnvironmentAsync(cancellationToken).ConfigureAwait(false);
+                        await connection.SendAsync(changed with { Bundles = _dshPlugins.ListBundles(), Environment = env }, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    break;
+
+                case SetDshVersionExemptionCommand exemptDsh:
+                    {
+                        var changed = await _dshPlugins.SetVersionExemptionAsync(exemptDsh, NextStatusSequence, cancellationToken)
+                            .ConfigureAwait(false);
+                        await connection.SendAsync(changed, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
 
                 default:
@@ -1519,6 +1911,24 @@ public sealed class IpcServer : IAsyncDisposable
         }, cancellationToken).ConfigureAwait(false);
     }
 
+    private async Task NotifyAgentPresetsChangedAsync()
+    {
+        try
+        {
+            await EvictIdleSessionsAsync().ConfigureAwait(false);
+            var client = _client;
+            if (client is null) return;
+            var (presets, activeId) = AgentPresetStore.Load();
+            await client.SendAsync(new AgentPresetsListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                Presets = presets,
+                ActivePresetId = activeId,
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
     private void AddCurrentProviderIfMissing(List<ModelInfo> models, List<string> providers)
     {
         if (string.IsNullOrWhiteSpace(_options.Model)) return;
@@ -1805,6 +2215,26 @@ public sealed class IpcServer : IAsyncDisposable
                 _ => null,
             };
 
+            if (OfficeDocumentExtractor.IsSupportedExtension(target)
+                && BuiltInPluginsConfigStore.IsExperimentalEnabled("office-preview"))
+            {
+                var extracted = OfficeDocumentExtractor.TryExtractText(target);
+                if (extracted is not null)
+                {
+                    await connection.SendAsync(new FileReadEvent
+                    {
+                        Sequence = NextStatusSequence(),
+                        RequestId = command.RequestId,
+                        Path = relative,
+                        SizeBytes = info.Length,
+                        TextContent = extracted,
+                        MimeType = "text/markdown",
+                        IsBinary = false,
+                    }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+            }
+
             if (knownBinaryMime is not null)
             {
                 await connection.SendAsync(new FileReadEvent
@@ -1882,10 +2312,78 @@ public sealed class IpcServer : IAsyncDisposable
         }
     }
 
-    private async Task CreateSessionAsync(
-        CreateSessionCommand command, IpcConnection connection, CancellationToken cancellationToken)
+    private async Task HandleTaskHandoffAsync(TaskHandoffCommand command, IpcConnection connection, CancellationToken ct)
     {
-        var sessionId = $"sess-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        try
+        {
+            if ((command.Content?.SourceSessionId ?? command.SourceSessionId) is { } sourceId
+                && _sessions.TryGetValue(sourceId, out var source) && source.IsRunning)
+                throw new InvalidOperationException("请先等待或停止原会话的当前回合，再生成交接。");
+            if (command.Operation == "resume")
+            {
+                var id = TaskHandoffService.ResumeSessionId(command);
+                if (SessionIndexStore.Exists(_options.SessionDirectory, id))
+                {
+                    var existing = await EnsureSessionLoadedAsync(id, connection, ct).ConfigureAwait(false)
+                        ?? throw new InvalidOperationException("接续会话暂不可用。");
+                    string? resumeInput = null;
+                    if (existing.Snapshot().Turns.Count == 0)
+                    {
+                        if (existing.IsRunning) throw new InvalidOperationException("接续会话正在准备，请等待当前回合。");
+                        // A partially created empty session is not evidence that its required context was installed.
+                        var replayPlan = await _composer.BuildHandoffResumeAsync(command, ct).ConfigureAwait(false);
+                        var context = existing.TaskContext ?? throw new InvalidOperationException("接续会话缺少上下文，请重试。");
+                        await context.ConfigureHandoffAsync(new TaskContextCommand
+                        {
+                            RequestId = command.RequestId, SessionId = id, Workspace = replayPlan.Workspace,
+                            Handoffs = [replayPlan.ContextLink ?? throw new InvalidOperationException("交接关联不可用。")],
+                        }, ct).ConfigureAwait(false);
+                        resumeInput = replayPlan.InitialInput;
+                        PersistContextPolicy(existing, resumeInput);
+                    }
+                    await connection.SendAsync(new SessionOpenedEvent
+                    {
+                        Sequence = NextStatusSequence(), RequestId = command.RequestId, Snapshot = existing.Snapshot(),
+                        HandoffInput = resumeInput,
+                        LatestUsage = existing.LatestUsageSnapshot(),
+                        TurnUsages = existing.TurnUsagesSnapshot(),
+                    }, ct).ConfigureAwait(false);
+                    return;
+                }
+                var plan = await _composer.BuildHandoffResumeAsync(command, ct).ConfigureAwait(false);
+                await CreateSessionAsync(new CreateSessionCommand
+                {
+                    RequestId = command.RequestId, Workspace = plan.Workspace, Title = plan.Title,
+                }, connection, ct, plan.SessionId, plan.InitialInput, plan.ContextLink).ConfigureAwait(false);
+            }
+            else
+            {
+                var result = await _composer.ExecuteHandoffAsync(command, ct).ConfigureAwait(false);
+                await connection.SendAsync(result with { Sequence = NextStatusSequence() }, ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            await connection.SendAsync(new TaskHandoffsEvent
+            {
+                Sequence = NextStatusSequence(), RequestId = command.RequestId,
+                Workspace = command.Workspace, Items = [], Error = ex.Message,
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private void PersistContextPolicy(SessionRuntime runtime, string? handoffInput = null)
+    {
+        var metadata = SessionIndexStore.ReadMetadata(_options.SessionDirectory, runtime.SessionId);
+        if (metadata is not null && runtime.TaskContext is not null)
+            SessionIndexStore.SaveMetadata(_options.SessionDirectory, metadata with { ContextPolicy = runtime.TaskContext.Policy, HandoffInput = handoffInput ?? metadata.HandoffInput });
+    }
+
+    private async Task CreateSessionAsync(
+        CreateSessionCommand command, IpcConnection connection, CancellationToken cancellationToken,
+        string? fixedSessionId = null, string? handoffInput = null, ContextHandoffReference? handoffLink = null)
+    {
+        var sessionId = fixedSessionId ?? $"sess-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
         var workspace = string.IsNullOrWhiteSpace(command.Workspace) ? _workspace : command.Workspace;
         var title = command.Title ?? "新会话";
 
@@ -1905,8 +2403,27 @@ public sealed class IpcServer : IAsyncDisposable
             // 传两份会让 subagent/list 永远空而额度照样在烧。
             _subagents,
             cancellationToken,
-            askUserQuestion: BuildQuestionAsker(connection)).ConfigureAwait(false);
+            askUserQuestion: BuildQuestionAsker(connection), handoffInput: handoffInput).ConfigureAwait(false);
 
+        TaskContextEvent? linkedContext = null;
+        try
+        {
+            if (handoffLink is not null)
+            {
+                var context = runtime.TaskContext ?? throw new InvalidOperationException("接续会话缺少上下文，请重试。");
+                linkedContext = await context.ConfigureHandoffAsync(new TaskContextCommand
+                {
+                    RequestId = command.RequestId, SessionId = sessionId, Workspace = workspace,
+                    Handoffs = [handoffLink],
+                }, cancellationToken).ConfigureAwait(false);
+                PersistContextPolicy(runtime);
+            }
+        }
+        catch
+        {
+            await runtime.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
         created = runtime;
         _sessions[sessionId] = runtime;
 
@@ -1915,7 +2432,10 @@ public sealed class IpcServer : IAsyncDisposable
             Sequence = NextStatusSequence(),
             RequestId = command.RequestId,
             Snapshot = runtime.Snapshot(),
+            HandoffInput = handoffInput,
         }, cancellationToken).ConfigureAwait(false);
+        if (linkedContext is not null)
+            await connection.SendAsync(linkedContext with { Sequence = NextStatusSequence() }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2067,6 +2587,8 @@ public sealed class IpcServer : IAsyncDisposable
                 Sequence = NextStatusSequence(),
                 RequestId = command.RequestId,
                 Snapshot = loaded.Snapshot(),
+                LatestUsage = loaded.LatestUsageSnapshot(),
+                TurnUsages = loaded.TurnUsagesSnapshot(),
             }, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -2093,6 +2615,8 @@ public sealed class IpcServer : IAsyncDisposable
             Sequence = NextStatusSequence(),
             RequestId = command.RequestId,
             Snapshot = runtime.Snapshot(),
+            LatestUsage = runtime.LatestUsageSnapshot(),
+            TurnUsages = runtime.TurnUsagesSnapshot(),
         }, cancellationToken).ConfigureAwait(false);
 
         await connection.SendAsync(new GoalUpdatedEvent
@@ -2619,6 +3143,7 @@ public sealed class IpcServer : IAsyncDisposable
             else list.Add(normalized);
 
             McpServerConfigStore.Save(list);
+            await EvictIdleSessionsAsync().ConfigureAwait(false);
             await connection.SendAsync(new McpServersListedEvent
             {
                 Sequence = NextStatusSequence(),
@@ -2645,12 +3170,395 @@ public sealed class IpcServer : IAsyncDisposable
             .Where(s => !string.Equals(s.Id, cmd.Id, StringComparison.Ordinal))
             .ToList();
         McpServerConfigStore.Save(list);
+        await EvictIdleSessionsAsync().ConfigureAwait(false);
         await connection.SendAsync(new McpServersListedEvent
         {
             Sequence = NextStatusSequence(),
             RequestId = cmd.RequestId,
             Servers = list,
         }, ct).ConfigureAwait(false);
+    }
+
+    private async Task EvictIdleSessionsAsync()
+    {
+        foreach (var (sid, runtime) in _sessions.ToArray())
+        {
+            if (!runtime.IsRunning && _sessions.TryRemove(sid, out var removed))
+                await removed.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleUpdateBuiltInPluginsConfigAsync(
+        UpdateBuiltInPluginsConfigCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        var current = BuiltInPluginsConfigStore.Load();
+        var (updated, error) = BuiltInPluginsConfigStore.ApplyUpdate(current, cmd);
+        if (error is not null || updated is null)
+        {
+            await connection.SendAsync(new BuiltInPluginsConfigEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Config = BuiltInPluginsConfigStore.ToSnapshot(current),
+                Saved = false,
+                Error = error ?? "内置插件配置校验失败。",
+            }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            BuiltInPluginsConfigStore.Save(updated);
+            var snapshot = BuiltInPluginsConfigStore.ToSnapshot(updated);
+
+            // 同步子智能体限额到当前引擎选项（开启智能体团队协作时保障并行额度 ≥ 4），并释放空闲会话运行时让配置立即热生效
+            var effectiveConcurrency = snapshot.AgentTeamEnabled == true
+                ? Math.Max(snapshot.Subagent.MaxActive, 4)
+                : snapshot.Subagent.MaxActive;
+            _options = _options with
+            {
+                SubagentMaxDepth = snapshot.Subagent.MaxDepth,
+                SubagentMaxConcurrency = effectiveConcurrency,
+            };
+            foreach (var (sid, runtime) in _sessions.ToArray())
+            {
+                if (!runtime.IsRunning && _sessions.TryRemove(sid, out var removed))
+                    await removed.DisposeAsync().ConfigureAwait(false);
+            }
+
+            var enabledExpCount = snapshot.ExperimentalFlags?.Count(kv => kv.Value) ?? 0;
+            Console.Error.WriteLine(
+                $"[host] 内置插件配置已更新：subagent={snapshot.Subagent.MaxDepth}/{snapshot.Subagent.MaxActive} " +
+                $"defaultModel={snapshot.Subagent.DefaultModel ?? "(继承)"}, " +
+                $"web={snapshot.WebSearch.SearchProvider}({snapshot.WebSearch.SearchCount})/{snapshot.WebSearch.FetchProvider}, " +
+                $"agentLoop={snapshot.AgentLoop.MaxParallelToolCalls}, " +
+                $"shell={snapshot.Shell.TimeoutMs}ms/{snapshot.Shell.MaxOutputBytes}B, " +
+                $"experimentalEnabled={enabledExpCount}");
+
+            await connection.SendAsync(new BuiltInPluginsConfigEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Config = snapshot,
+                Saved = true,
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new BuiltInPluginsConfigEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Config = BuiltInPluginsConfigStore.ToSnapshot(current),
+                Saved = false,
+                Error = $"保存内置插件配置失败：{ex.Message}",
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleImportSessionsAsync(
+        ImportSessionsCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        if (!BuiltInPluginsConfigStore.IsExperimentalEnabled("chat-import"))
+        {
+            await connection.SendAsync(new SessionsImportedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                ImportedCount = 0,
+                SessionIds = [],
+                Error = "请先在「插件 → 实验性功能」中开启「会话导入」。",
+            }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var ws = !string.IsNullOrWhiteSpace(cmd.Workspace) && Directory.Exists(cmd.Workspace)
+            ? cmd.Workspace
+            : _workspace;
+        var (ids, err) = await ChatZipImporter.ImportFromZipAsync(
+            cmd.ZipPath, _options.SessionDirectory, ws, ct).ConfigureAwait(false);
+
+        await connection.SendAsync(new SessionsImportedEvent
+        {
+            Sequence = NextStatusSequence(),
+            RequestId = cmd.RequestId,
+            ImportedCount = ids.Count,
+            SessionIds = ids,
+            Error = err,
+        }, ct).ConfigureAwait(false);
+
+        if (ids.Count > 0)
+            await PushSessionListAsync(connection, null, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleCompactSessionAsync(
+        CompactSessionCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        _sessions.TryGetValue(cmd.SessionId, out var session);
+
+        if (session is null)
+        {
+            await connection.SendAsync(new SessionCompactedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = cmd.SessionId,
+                Applied = false,
+                Error = $"当前未打开会话 {cmd.SessionId}，请先发送消息或打开会话后再执行 /compact。",
+            }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            var result = await session.CompactNowAsync(cmd.RequestId, cmd.Instruction, ct).ConfigureAwait(false);
+            await connection.SendAsync(result, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new SessionCompactedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = cmd.SessionId,
+                Applied = false,
+                Error = $"手动压缩上下文失败：{ex.Message}",
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleTranslateTextAsync(
+        TranslateTextCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        if (!BuiltInPluginsConfigStore.IsExperimentalEnabled("cot-translation"))
+        {
+            await connection.SendAsync(new TextTranslatedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = cmd.SessionId,
+                ItemId = cmd.ItemId,
+                TargetLanguage = cmd.TargetLanguage,
+                Error = "实验性插件「思考过程机器翻译」尚未开启。",
+            }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            var res = await _cotTranslator.TranslateAsync(
+                text: cmd.Text,
+                targetLanguage: cmd.TargetLanguage,
+                provider: cmd.Provider,
+                sessionId: cmd.SessionId,
+                llmFallback: (chunk, lang, token) => _composer.TranslateWithActiveModelAsync(chunk, lang, token),
+                cancellationToken: ct).ConfigureAwait(false);
+
+            await connection.SendAsync(new TextTranslatedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = cmd.SessionId,
+                ItemId = cmd.ItemId,
+                TranslatedText = res.TranslatedText,
+                Provider = res.Provider,
+                TargetLanguage = res.TargetLanguage,
+                FromCache = res.FromCache,
+                Error = res.Ok ? null : (res.Error ?? "翻译失败。"),
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new TextTranslatedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = cmd.SessionId,
+                ItemId = cmd.ItemId,
+                TargetLanguage = cmd.TargetLanguage,
+                Error = $"思考过程翻译失败：{ex.Message}",
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleTranscribeVoiceAsync(
+        TranscribeVoiceCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        if (!BuiltInPluginsConfigStore.IsExperimentalEnabled("voice-input"))
+        {
+            await connection.SendAsync(new VoiceTranscribedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = cmd.SessionId,
+                Error = "实验性插件「语音输入」尚未开启。",
+            }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var result = await _voiceInput.TranscribeAsync(cmd, NextStatusSequence(), ct).ConfigureAwait(false);
+        await connection.SendAsync(result, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleSearchSessionsAsync(
+        SearchSessionsCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        var query = cmd.Query?.Trim() ?? string.Empty;
+        if (query.Length == 0)
+        {
+            await connection.SendAsync(new SessionsSearchedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                Query = string.Empty,
+                Hits = [],
+                HasMore = false,
+            }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var maxHits = Math.Clamp(cmd.Limit, 1, 100);
+        var merged = new List<DougongDesktop.Ipc.SessionSearchHit>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        // 先检索内存中已打开的活跃会话（其磁盘 JSONL 由单写者句柄独占锁定，直接查内存不漏命中）
+        foreach (var runtime in _sessions.Values)
+        {
+            ct.ThrowIfCancellationRequested();
+            string? snippet = null;
+            foreach (var turn in runtime.Turns)
+            {
+                foreach (var item in turn.Items)
+                {
+                    snippet = item switch
+                    {
+                        UserMessageItem u => SessionIndexStore.ExtractContextSnippet(u.Text, query),
+                        AssistantMessageItem a => SessionIndexStore.ExtractContextSnippet(a.Text, query),
+                        ToolCallItem t => SessionIndexStore.ExtractContextSnippet(t.ResultText, query),
+                        _ => null,
+                    };
+                    if (snippet is not null) break;
+                }
+                if (snippet is not null) break;
+            }
+            if (snippet is not null && seen.Add(runtime.SessionId))
+                merged.Add(new DougongDesktop.Ipc.SessionSearchHit(runtime.SessionId, snippet));
+        }
+
+        var (diskHits, diskHasMore) = await SessionIndexStore.SearchContentAsync(
+            _options.SessionDirectory, query, maxHits, ct).ConfigureAwait(false);
+        var hasMore = diskHasMore;
+        foreach (var hit in diskHits)
+        {
+            if (!seen.Add(hit.SessionId)) continue;
+            if (merged.Count >= maxHits)
+            {
+                hasMore = true;
+                break;
+            }
+            merged.Add(hit);
+        }
+
+        await connection.SendAsync(new SessionsSearchedEvent
+        {
+            Sequence = NextStatusSequence(),
+            RequestId = cmd.RequestId,
+            Query = query,
+            Hits = merged.Take(maxHits).ToArray(),
+            HasMore = hasMore || merged.Count > maxHits,
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task HandleExportSessionLogAsync(
+        ExportSessionLogCommand cmd, IpcConnection connection, CancellationToken ct)
+    {
+        var safeId = cmd.SessionId?.Trim() ?? string.Empty;
+        var wantJsonl = string.Equals(cmd.Format, "jsonl", StringComparison.OrdinalIgnoreCase);
+        var defaultName = wantJsonl ? $"{safeId}.jsonl" : $"session-{safeId}.zip";
+        if (string.IsNullOrWhiteSpace(safeId)
+            || safeId.Contains('/') || safeId.Contains('\\') || safeId.Contains("..", StringComparison.Ordinal))
+        {
+            await connection.SendAsync(new SessionLogExportedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = safeId,
+                FileName = wantJsonl ? "session.jsonl" : "session.zip",
+                Error = "无效的会话标识。",
+            }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var hasLive = _sessions.TryGetValue(safeId, out var liveRuntime);
+        var path = SessionIndexStore.JsonlPath(_options.SessionDirectory, safeId);
+        if (!hasLive && !File.Exists(path))
+        {
+            await connection.SendAsync(new SessionLogExportedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = safeId,
+                FileName = defaultName,
+                Error = "当前会话尚未写入磁盘日志文件。",
+            }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            (byte[] zipBytes, int entryCount, string mainJsonl) exported;
+            try
+            {
+                exported = await SessionIndexStore.ExportSessionZipAsync(
+                    _options.SessionDirectory, safeId, ct).ConfigureAwait(false);
+            }
+            catch (IOException) when (hasLive && liveRuntime is not null)
+            {
+                // 活动会话的 JsonlAgentStore 持有单写者独占锁时，从实时会话快照导出完整 ZIP
+                exported = await SessionIndexStore.ExportLiveTurnsZipAsync(
+                    _options.SessionDirectory, safeId, liveRuntime.Turns, ct).ConfigureAwait(false);
+            }
+            catch (FileNotFoundException) when (hasLive && liveRuntime is not null)
+            {
+                exported = await SessionIndexStore.ExportLiveTurnsZipAsync(
+                    _options.SessionDirectory, safeId, liveRuntime.Turns, ct).ConfigureAwait(false);
+            }
+
+            if (wantJsonl)
+            {
+                await connection.SendAsync(new SessionLogExportedEvent
+                {
+                    Sequence = NextStatusSequence(),
+                    RequestId = cmd.RequestId,
+                    SessionId = safeId,
+                    FileName = $"{safeId}.jsonl",
+                    Content = exported.mainJsonl,
+                }, ct).ConfigureAwait(false);
+                return;
+            }
+
+            await connection.SendAsync(new SessionLogExportedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = safeId,
+                FileName = $"session-{safeId}.zip",
+                Content = exported.mainJsonl,
+                ZipBase64 = Convert.ToBase64String(exported.zipBytes),
+                ArchiveEntryCount = exported.entryCount,
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new SessionLogExportedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = cmd.RequestId,
+                SessionId = safeId,
+                FileName = defaultName,
+                Error = $"读取 Session 日志失败：{ex.Message}",
+            }, ct).ConfigureAwait(false);
+        }
     }
 
     private async Task HandleSaveScheduledTaskAsync(
@@ -2877,6 +3785,63 @@ public sealed class IpcServer : IAsyncDisposable
     private static string Truncate(string line) =>
         line.Length <= 120 ? line : line[..120] + "…";
 
+    /// <summary>
+    /// M4 安全代理：DSH Sidecar 插件发来的反向 <c>ctx.shell.exec</c> 请求必须同时通过工作区边界检查与权限档位裁决（fail-closed）。
+    /// </summary>
+    private async Task<object> ExecuteDshPluginShellAsync(
+        string command, string cwd, int timeoutMs, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+            throw new ArgumentException("命令不能为空。");
+
+        var root = Path.GetFullPath(_workspace);
+        var targetCwd = string.IsNullOrWhiteSpace(cwd) ? root : Path.GetFullPath(cwd);
+        var rootSep = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!targetCwd.Equals(root, StringComparison.OrdinalIgnoreCase)
+            && !targetCwd.StartsWith(rootSep, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException($"拒绝在工作区之外执行 DSH 插件命令：{cwd}");
+        }
+
+        // 只读权限档位下绝不放行任何 Shell 执行（fail-closed）
+        if (string.Equals(_presets.CurrentKey, "read-only", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("当前处于只读权限档位，已拒绝 DSH 插件的 Shell 执行请求。");
+
+        var shellBin = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh";
+        var shellArgs = OperatingSystem.IsWindows() ? new[] { "/c", command } : new[] { "-c", command };
+        var res = await ProcessDshPackageRunner.Instance.RunAsync(
+            shellBin,
+            shellArgs,
+            targetCwd,
+            null,
+            TimeSpan.FromMilliseconds(Math.Clamp(timeoutMs, 1000, 120_000)),
+            ct).ConfigureAwait(false);
+
+        return new { exitCode = res.ExitCode, output = res.Output, timedOut = res.TimedOut };
+    }
+
+    private async Task ReloadDshSidecarAndRefreshIdleSessionsAsync(IpcConnection connection, CancellationToken ct)
+    {
+        await _dshSidecar.ReloadAsync(ct).ConfigureAwait(false);
+
+        // 热重载：释放空闲会话，使其下次发言立即绑定最新的 DSH 插件工具与系统提示词
+        foreach (var (sid, runtime) in _sessions.ToArray())
+        {
+            if (!runtime.IsRunning && _sessions.TryRemove(sid, out var removed))
+                await removed.DisposeAsync().ConfigureAwait(false);
+        }
+
+        try
+        {
+            await connection.SendAsync(new SkillsListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                Skills = SessionComposer.DiscoverSkills(_workspace, _dshSidecar),
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
     public async ValueTask DisposeAsync()
     {
         foreach (var session in _sessions.Values)
@@ -2884,6 +3849,8 @@ public sealed class IpcServer : IAsyncDisposable
             await session.DisposeAsync().ConfigureAwait(false);
         }
 
+        await _dshSidecar.DisposeAsync().ConfigureAwait(false);
+        _dshMarket.Dispose();
         _connectionGate.Dispose();
     }
 }

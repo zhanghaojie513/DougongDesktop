@@ -97,6 +97,10 @@ public sealed class ConversationView : UserControl
     private readonly ScrollArea _scroll;
     private readonly Control _emptyHint;
     private Grid _rootGrid = null!;
+    private Grid _chatBodyGrid = null!;
+    private Control _attachedDock = null!;
+    private Control _composerColumn = null!;
+    private Control _composerMask = null!;
     private Control? _composerContextBar;
     private TextBlock? _agentPresetLabel;
     private TKCode.Arc.Button? _agentPresetTrigger;
@@ -108,11 +112,108 @@ public sealed class ConversationView : UserControl
         IsVisible = false,
     };
 
+    // ── DSH 对齐：中区「对话 / 轨迹 / 上下文(dsh-context) / 编队」视图与底部统计条 ──
+    public static class SessionTabs
+    {
+        public const string Chat = "chat";
+        public const string Trajectory = "trajectory";
+        public const string Context = "context";
+        public const string Fleet = "fleet";
+    }
+
+    private string _activeSessionTab = SessionTabs.Chat;
+    private DshBundleInfo? _dshContextBundle;
+    private string? _activeSessionId;
+    private Border? _headerTabsRow;
+    private TKCode.Arc.Button? _viewsMoreButton;
+    private TKCode.Arc.Icons.Lucide.LucideIcon? _viewsMoreIcon;
+    private readonly HashSet<string> _unpinnedSessionTabs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (TKCode.Arc.Button Button, TextBlock Label, Border Indicator)> _sessionTabControls =
+        new(StringComparer.Ordinal);
+    private UsageReportedEvent? _latestUsage;
+    private readonly Dictionary<string, TurnUsageInfo> _turnUsages = new(StringComparer.Ordinal);
+    private string? _activeModelName;
+
+    /// <summary>当前中区选中的会话视图（chat / trajectory / context / fleet）。</summary>
+    public string ActiveSessionTab => _activeSessionTab;
+
+    /// <summary>是否已启用并激活 <c>dsh-context</c> 插件（决定会话顶栏是否展示「上下文」Tab）。</summary>
+    public bool IsDshContextTabAvailable =>
+        _dshContextBundle is { Enabled: true, Status: "active" or "client-ui-skipped" };
+
+    /// <summary>顶栏视图标签行右侧的「…」更多视图菜单按钮（对齐 DSH <c>ViewsMoreMenu</c>）。</summary>
+    public TKCode.Arc.Button? ViewsMoreButton => _viewsMoreButton;
+
+    /// <summary>查询某视图标签是否固定在标签行（对话始终固定；上下文仅在 dsh-context 激活时可用）。</summary>
+    public bool IsSessionTabPinned(string tabId)
+    {
+        if (string.Equals(tabId, SessionTabs.Context, StringComparison.Ordinal) && !IsDshContextTabAvailable)
+            return false;
+        return string.Equals(tabId, SessionTabs.Chat, StringComparison.Ordinal) || !_unpinnedSessionTabs.Contains(tabId);
+    }
+
+    /// <summary>固定或收起非「对话」视图标签到旁边的「…」菜单（对齐 DSH <c>view-pins.ts</c>）。</summary>
+    public void SetSessionTabPinned(string tabId, bool pinned)
+    {
+        if (string.Equals(tabId, SessionTabs.Chat, StringComparison.Ordinal))
+            return;
+        if (tabId is not (SessionTabs.Trajectory or SessionTabs.Context or SessionTabs.Fleet))
+            return;
+        if (tabId == SessionTabs.Context && !IsDshContextTabAvailable)
+            return;
+
+        if (pinned)
+            _unpinnedSessionTabs.Remove(tabId);
+        else
+            _unpinnedSessionTabs.Add(tabId);
+
+        UpdateSessionTabVisuals();
+    }
+
+    /// <summary>同步已安装的 DSH 扩展插件运行态，动态开关由 <c>dsh-context</c> 提供的「上下文」会话标签页，并传入 Sidecar Web Client 宿主基址。</summary>
+    public void SetActiveDshBundles(IReadOnlyList<DshBundleInfo>? bundles, string? clientHostUrl = null)
+    {
+        _dshContextBundle = bundles?.FirstOrDefault(b =>
+            string.Equals(b.Name, "dsh-context", StringComparison.OrdinalIgnoreCase)
+            && b.Enabled
+            && b.Status is "active" or "client-ui-skipped");
+        ContextView.SetBundle(_dshContextBundle);
+        if (clientHostUrl is not null)
+            ContextView.SetClientHostUrl(clientHostUrl);
+        if (!IsDshContextTabAvailable && _activeSessionTab == SessionTabs.Context)
+            SelectSessionTab(SessionTabs.Chat);
+        else
+            UpdateSessionTabVisuals();
+    }
+
+    /// <summary>中区全幅轨迹视图（对应顶栏「轨迹」Tab）。</summary>
+    public TrajectoryPanel TrajectoryView { get; } = new() { IsVisible = false };
+
+    /// <summary>中区全幅上下文视图（由已启用的 <c>dsh-context</c> 插件注入，对应顶栏「上下文」Tab）。</summary>
+    public SessionContextInsightPanel ContextView { get; } = new() { IsVisible = false };
+
+    /// <summary>中区全幅编队视图（对应顶栏「编队」Tab，展示主/子智能体家族）。</summary>
+    public SessionFleetPanel FleetView { get; } = new() { IsVisible = false };
+
+    /// <summary>输入框下方 DSH 风格 3 胶囊统计状态条（轮次/步数/速度、Token/缓存命中、上下文环）。</summary>
+    public ComposerStatsBar StatsBar { get; } = new();
+
     /// <summary>输入框上方的 Agent 模式切换按钮（对齐 DSH <c>AgentPresetSeat</c>，供无头检查使用）。</summary>
     public TKCode.Arc.Button? AgentPresetTrigger => _agentPresetTrigger;
 
     /// <summary>用户在输入框上方「标准模式 ⌄」菜单中切换 Agent 预设时触发。</summary>
     public event Action<string>? AgentPresetSelected;
+
+    /// <summary>用户在「计划审阅」卡片中点击「批准并开始实施」时触发（携带计划 Markdown 正文）。</summary>
+    public event Action<string>? PlanReviewApproved;
+
+    /// <summary>用户在「计划审阅」卡片中点击「提出修改意见」时触发（携带计划 Markdown 正文）。</summary>
+    public event Action<string>? PlanReviewRevisionRequested;
+
+    /// <summary>用户在「本轮交付文件」卡片中点击某个交付文件的「预览」按钮时触发（携带工作区相对路径）。</summary>
+    public event Action<string>? DeliveredFileOpenRequested;
+
+    private readonly Dictionary<string, string> _planReviewDecisions = new(StringComparer.Ordinal);
 
     /// <summary>同步引擎返回的 Agent 预设列表到输入框上方模式选择器（对齐 DSH <c>AgentPresetSeat</c>）。</summary>
     public void SetAgentPresets(IReadOnlyList<AgentPresetInfo> presets)
@@ -220,16 +321,43 @@ public sealed class ConversationView : UserControl
     private bool _baselineKnown;
 
     /// <summary>本轮连续补滚的轮数，防止 ScrollChanged 自激。</summary>
-    /// <remarks>
-    /// 只在"仍没到底"时递增，到底或用户接管时归零。
-    /// 上限 8 轮足够覆盖虚拟化列表的几轮测量（实测 2–3 轮就到底）。
-    /// </remarks>
     private int _compensationRounds;
 
-    /// <summary>补滚轮数上限。</summary>
-    private const int MaxCompensationRounds = 8;
+    /// <summary>补滚轮数上限（普通 StackPanel 布局一次即收敛，4 轮已绰绰有余）。</summary>
+    private const int MaxCompensationRounds = 4;
+
+    /// <summary>程序化滚底/恢复位置期间置 true，阻止 ScrollChanged 误判为用户手动滚动。</summary>
+    private bool _programmaticScroll;
+
+    /// <summary>合并排队的滚底任务，保证同一帧内最多挂起 1 个回底回调，杜绝多重竞态闪烁。</summary>
+    private bool _scrollQueued;
+
+    /// <summary>点击「回到底部」后的短暂惯性保护截止时间，防止触控板残余惯性帧立即把按钮再次弹回。</summary>
+    private DateTimeOffset _jumpToBottomGuardUntilUtc = DateTimeOffset.MinValue;
+
+    /// <summary>流式助手消息对应的增量 MarkdownStream 引用，支持就地增量追加而不重建整表。</summary>
+    private readonly Dictionary<string, (StreamMark.Avalonia.MarkdownStream Stream, string RenderedText)> _liveMarkdownStreams = new(StringComparer.Ordinal);
 
     private readonly Avalonia.Controls.Button _scrollToBottom;
+    private readonly Border _fileDropOverlay;
+
+    /// <summary>全区域文件拖拽浮层当前是否可见（供诊断与无头检查断言）。</summary>
+    public bool IsFileDropOverlayVisible => _fileDropOverlay.IsVisible;
+
+    /// <summary>切换对话区全区域文件拖拽提示浮层。</summary>
+    public void SetFileDropOverlay(bool visible)
+    {
+        if (visible)
+        {
+            _fileDropOverlay.IsVisible = true;
+            _fileDropOverlay.Opacity = 1;
+        }
+        else
+        {
+            _fileDropOverlay.Opacity = 0;
+            _fileDropOverlay.IsVisible = false;
+        }
+    }
 
     /// <summary>会话历史分页窗口与滚动锚点状态（P8g M14）。</summary>
     private readonly ConversationHistoryWindow _historyWindow = new();
@@ -271,7 +399,7 @@ public sealed class ConversationView : UserControl
 
         _list = new ItemsControl
         {
-            ItemsSource = _roots,
+            ItemsSource = Array.Empty<ConversationRoot>(),
             ItemTemplate = new FuncDataTemplate<ConversationRoot>((root, _) =>
                 root switch
                 {
@@ -281,9 +409,10 @@ public sealed class ConversationView : UserControl
                     ProcessGroupRoot group => BuildProcessGroup(group),
                     _ => null,
                 }),
-            // 虚拟化：1000 条不进视觉树，只构建可见的那部分
-            ItemsPanel = new Avalonia.Controls.Templates.FuncTemplate<Panel?>( 
-                () => new VirtualizingStackPanel()),
+            // 已通过 ConversationHistoryWindow 按轮次分页裁剪挂载量；使用确定性 StackPanel
+            // 替代 VirtualizingStackPanel，彻底消除嵌套虚拟化估算高度导致的滚动条乱跳与回收闪烁
+            ItemsPanel = new Avalonia.Controls.Templates.FuncTemplate<Panel?>(
+                () => new StackPanel()),
             Margin = new Thickness(0),
         };
 
@@ -293,6 +422,8 @@ public sealed class ConversationView : UserControl
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             MaxWidth = ConversationMetrics.ContentWidthMin + ConversationMetrics.Gutter * 2,
+            // 底部预留 52px 安全留白（高于 36px 渐变遮罩），避免最后一条回复的尾行被输入区渐变遮罩或卡片阴影遮盖
+            Margin = new Thickness(0, 0, 0, 52),
             Children = { _loadEarlierBar, _list, _runStatus },
         };
 
@@ -332,10 +463,41 @@ public sealed class ConversationView : UserControl
             Margin = new Thickness(0, 0, 0, ConversationMetrics.ScrollToBottomInset),
             IsVisible = false,
             BorderThickness = new Thickness(1),
+            Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+            RenderTransform = new Avalonia.Media.TranslateTransform(0, 0),
         };
         DshTheme.Bind(_scrollToBottom, Avalonia.Controls.Button.BackgroundProperty, () => DshTheme.ButtonElevatedFill);
         DshTheme.Bind(_scrollToBottom, Avalonia.Controls.Button.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshMotion.AttachHoverSurfaceTransition(_scrollToBottom);
+        _scrollToBottom.PointerEntered += (_, _) =>
+        {
+            _scrollToBottom.Background = DshTheme.Brush(DshTheme.InteractiveHover);
+            if (!DshMotion.ReducedMotion && _scrollToBottom.RenderTransform is Avalonia.Media.TranslateTransform tt)
+                tt.Y = -1.5;
+        };
+        _scrollToBottom.PointerExited += (_, _) =>
+        {
+            _scrollToBottom.Background = DshTheme.Brush(DshTheme.ButtonElevatedFill);
+            if (_scrollToBottom.RenderTransform is Avalonia.Media.TranslateTransform tt)
+                tt.Y = 0;
+        };
+        AutomationProperties.SetAutomationId(_scrollToBottom, "ConversationScrollToBottomButton");
         AutomationProperties.SetName(_scrollToBottom, "回到底部");
+
+        // 明确感知用户向上滚轮意图：第一格上滚立即解除贴底，绝不和用户抢滚动条
+        _scroll.AddHandler(
+            InputElement.PointerWheelChangedEvent,
+            (_, e) =>
+            {
+                if (e.Delta.Y > 0.05
+                    && DateTimeOffset.UtcNow >= _jumpToBottomGuardUntilUtc
+                    && _scroll.Extent.Height > _scroll.Viewport.Height + 2)
+                {
+                    _stickToBottom = false;
+                    _compensationRounds = 0;
+                }
+            },
+            Avalonia.Interactivity.RoutingStrategies.Tunnel);
 
         // 订阅放在按钮构造**之后**：ScrollChanged 会在构造期间触发，
         // 先订阅会拿到 null 的 _scrollToBottom（CS8602 抓到的就是这个顺序问题）
@@ -344,76 +506,57 @@ public sealed class ConversationView : UserControl
             var extent = _scroll.Extent.Height;
             var offset = _scroll.Offset.Y;
             var viewport = _scroll.Viewport.Height;
+            var distance = Math.Max(0, extent - offset - viewport);
 
-            if (_positioningHistory) return;
+            if (_positioningHistory || _programmaticScroll)
+            {
+                _lastOffset = offset;
+                _lastExtent = extent;
+                _baselineKnown = true;
+                UpdateScrollToBottomVisibility(extent, viewport, distance);
+                return;
+            }
 
-            // 布局还没完成（视口或内容为 0）时不做任何判断：
-            // 此时的 distance 是个无意义的大数，会把跟随状态打成"已暂停"
+            // 布局还没完成（视口或内容为 0）时不做任何判断
             if (viewport <= 0 || extent <= 0)
             {
                 _lastOffset = offset;
                 _lastExtent = extent;
                 _baselineKnown = true;
+                _scrollToBottom.IsVisible = false;
                 return;
             }
 
-            // 基准未知（刚重建过 ItemsSource）：只记录，不判断
+            // 基准未知（刚重建过 ItemsSource）：只记录，不误判为用户滚走
             if (!_baselineKnown)
             {
                 _lastOffset = offset;
                 _lastExtent = extent;
                 _baselineKnown = true;
+                UpdateScrollToBottomVisibility(extent, viewport, distance);
+                if (_stickToBottom && distance > 1 && ++_compensationRounds <= MaxCompensationRounds)
+                    QueueScrollToBottom();
                 return;
             }
 
-            var distance = extent - offset - viewport;
-
-            // **区分"用户上滚"与"内容变长"**。
-            //
-            // 这是第一版写错的地方，症状是"载入后没滚到底"：
-            // 内容追加时 Extent 先变大、Offset 还没跟上，`distance`
-            // 一瞬间变得很大，于是被判成"用户滚走了"→ 跟随被关掉 →
-            // 排队中的滚底回调又被守卫拦下 → 停在中途。
-            //
-            // 正确的判据不是"离底部多远"，而是**Offset 有没有变小**：
-            //   - Offset 变小、且内容没缩水 → 用户往上滚了 → 暂停跟随
-            //   - Offset 没变或变大、内容变长  → 系统追加内容 → 继续跟随
-            //   - Extent 缩水（ItemsSource 重建）→ 两者的比较无意义，跳过
+            var contentGrew = extent > _lastExtent + 0.5;
             var contentShrank = extent < _lastExtent - 0.5;
-            var offsetWentUp = offset < _lastOffset - 0.5;
+            var offsetWentUp = offset < _lastOffset - 1.5;
 
-            // 内容又变长了 → 布局在往前推进，允许再补一次滚
-            if (extent > _lastExtent + 0.5) _compensationRounds = 0;
+            if (contentGrew) _compensationRounds = 0;
 
-            if (!contentShrank && offsetWentUp)
+            // 仅当内容未缩水、偏移明确上移且已离开底部容差区时才判定为用户上滚，
+            // 避免底边 1px 亚像素夹取把 _stickToBottom 与按钮显隐打成反复闪烁
+            if (!contentShrank && offsetWentUp && distance > ConversationMetrics.FollowThreshold)
                 _stickToBottom = false;
             else if (distance <= ConversationMetrics.FollowThreshold)
-                _stickToBottom = true;   // 用户自己滚回来了，重新贴底
+                _stickToBottom = true;
 
             _lastOffset = offset;
             _lastExtent = extent;
 
-            // 不在底部才显示"回到底部"
-            _scrollToBottom.IsVisible = !_stickToBottom && extent > viewport;
+            UpdateScrollToBottomVisibility(extent, viewport, distance);
 
-            // **跟随中但还没到底 → 补滚**。
-            //
-            // 这是第二个必须补的地方，也是"载入后卡在中途"的真正原因：
-            // 虚拟化列表的 Extent 是**分几轮**长出来的——先建可见容器、
-            // 再测量、再扩充。每次 Add 只排一次滚底，滚动时 Extent 还没
-            // 最终定下来，于是停在半路（实测窄栏停在距底 572px）。
-            //
-            // 判据加上 `!contentShrank`：重建 ItemsSource 时的缩水是
-            // 中间态，那时补滚会把新内容的滚动位置搞乱。
-            //
-            // 防自激：补滚会再次触发 ScrollChanged，若那时仍没到底会继续
-            // 排队，形成"滚一点→再排一次"的活锁，UI 线程永远忙。
-            // 上限 8 次；超过就放弃这一轮，等下一次真正的内容增长重置。
-            //
-            // **原来这里是个死字段**：`_compensating` 有声明、有读、有重置，
-            // 但**没有任何一处把它置为 true**——注释写着"只允许一层"，
-            // 实际一层也没限。这类"注释描述了不存在的机制"比没注释更糟，
-            // 因为它让人以为已经防住了。
             if (_stickToBottom && !contentShrank && distance > 1)
             {
                 if (++_compensationRounds <= MaxCompensationRounds)
@@ -421,8 +564,10 @@ public sealed class ConversationView : UserControl
             }
             else
             {
-                _compensationRounds = 0;   // 到底了或用户接管了，计数归零
+                _compensationRounds = 0;
             }
+
+            SyncActiveTurnFromScroll(offset);
         };
 
         ToolTip.SetTip(_scrollToBottom, "回到底部");
@@ -430,6 +575,7 @@ public sealed class ConversationView : UserControl
         _scrollToBottom.Click += (_, _) => ScrollToBottom();
 
         var grid = new Grid();
+        _chatBodyGrid = grid;
         grid.Children.Add(_scroll);
         grid.Children.Add(_emptyHint);
         grid.Children.Add(_scrollToBottom);
@@ -440,12 +586,67 @@ public sealed class ConversationView : UserControl
         _turnRail = BuildTurnRail();
         grid.Children.Add(_turnRail);
 
+        // 全区域文件拖拽视觉提示浮层（HitTestVisible=false，事件仍由主窗口统一接管）
+        var dropIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Upload,
+            Size = 24,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        DshTheme.Bind(dropIcon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.Accent);
+        var dropTitle = new TextBlock
+        {
+            Text = "松开以添加文件到当前对话",
+            FontSize = 15,
+            FontWeight = FontWeight.Medium,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        DshTheme.Bind(dropTitle, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+        var dropSub = new TextBlock
+        {
+            Text = "支持代码文件、文档与图片附件",
+            FontSize = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        DshTheme.Bind(dropSub, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        var dropCard = new Border
+        {
+            Padding = new Thickness(28, 22),
+            CornerRadius = new CornerRadius(16),
+            BorderThickness = new Thickness(1.5),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children = { dropIcon, dropTitle, dropSub },
+            },
+        };
+        DshTheme.Bind(dropCard, Border.BackgroundProperty, () => DshTheme.PageBackground);
+        DshTheme.Bind(dropCard, Border.BorderBrushProperty, () => DshTheme.Accent);
+        DshTheme.Bind(dropCard, () => dropCard.BoxShadow = DshTheme.ModalShadow);
+        _fileDropOverlay = new Border
+        {
+            Margin = new Thickness(16),
+            CornerRadius = new CornerRadius(14),
+            BorderThickness = new Thickness(1.5),
+            IsHitTestVisible = false,
+            IsVisible = false,
+            Opacity = 0,
+            Child = dropCard,
+        };
+        DshTheme.Bind(_fileDropOverlay, Border.BackgroundProperty, () => DshTheme.WithAlpha(DshTheme.Accent, 18));
+        DshTheme.Bind(_fileDropOverlay, Border.BorderBrushProperty, () => DshTheme.WithAlpha(DshTheme.Accent, 128));
+        DshMotion.AttachOpacityTransition(_fileDropOverlay, DshMotion.Fast);
+        grid.Children.Add(_fileDropOverlay);
+
         // 输入区固定在下方，消息流占剩余空间。
         // 用 Grid 两行而不是把 Composer 叠在 ScrollViewer 上——叠上去会遮住
         // 最后几条消息，而"审批卡片被输入框挡住"正是 P6 判据明确要避免的。
         BuildHeader();
 
-        // 5 行网格：顶栏 | 消息流(或空白态上方弹性留白) | 附着卡片 | 输入区(含上方工作区/模式条) | 空白态下方弹性留白
+        // 5 行网格：顶栏 | 消息流(或空白态上方弹性留白) | 附着卡片 | 输入区(含上方工作区/模式条与下方统计条) | 空白态下方弹性留白
         // 空白新会话时 Row 4 = 1.15*，让 Hero + 工作区/模式条 + Composer 整体垂直居中（1:1 对齐 dsh）；
         // 有消息后 Row 4 归 0，Composer 贴底、消息流占满中区。
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,1.15*") };
@@ -474,6 +675,7 @@ public sealed class ConversationView : UserControl
                 Children = { BackgroundTasks, Deliverables, _approvalHost, _questionHost },
             },
         };
+        _attachedDock = attachedDock;
         Grid.SetRow(attachedDock, 2);
         root.Children.Add(attachedDock);
 
@@ -490,18 +692,40 @@ public sealed class ConversationView : UserControl
         };
         _composerContextBar = composerContextBar;
 
-        // 对齐 dsh 桌面端中区内容列宽：clamp(680, 中栏宽 × 0.64, 920)，宽屏居中留白、窄屏左右留 16px、底部留 16px
+        // 对齐 dsh 桌面端中区内容列宽：clamp(680, 中栏宽 × 0.64, 920)，宽屏居中留白、窄屏左右留 16px、底部留 4px（InputBar.module.css .root）
         Composer.HorizontalAlignment = HorizontalAlignment.Stretch;
         Composer.SetHeroMode(true);
+        StatsBar.SetHeroMode(true);
         var composerColumn = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             MaxWidth = ConversationMetrics.ContentWidthMin,
-            Margin = new Thickness(16, 0, 16, 16),
-            Children = { composerContextBar, Composer },
+            Margin = new Thickness(16, 4, 16, 8),
+            Children = { composerContextBar, Composer, StatsBar },
         };
+        _composerColumn = composerColumn;
         Grid.SetRow(composerColumn, 3);
         root.Children.Add(composerColumn);
+
+        // 中区「轨迹」「上下文(dsh-context)」「编队」全幅视图（切 Tab 时覆盖 Row 1..4 全部主体高度，不销毁消息滚动位置）
+        TrajectoryView.HorizontalAlignment = HorizontalAlignment.Stretch;
+        TrajectoryView.VerticalAlignment = VerticalAlignment.Stretch;
+        Grid.SetRow(TrajectoryView, 1);
+        Grid.SetRowSpan(TrajectoryView, 4);
+        root.Children.Add(TrajectoryView);
+
+        ContextView.HorizontalAlignment = HorizontalAlignment.Stretch;
+        ContextView.VerticalAlignment = VerticalAlignment.Stretch;
+        Grid.SetRow(ContextView, 1);
+        Grid.SetRowSpan(ContextView, 4);
+        ContextView.RefreshRequested += () => ContextTabActivated?.Invoke();
+        root.Children.Add(ContextView);
+
+        FleetView.HorizontalAlignment = HorizontalAlignment.Stretch;
+        FleetView.VerticalAlignment = VerticalAlignment.Stretch;
+        Grid.SetRow(FleetView, 1);
+        Grid.SetRowSpan(FleetView, 4);
+        root.Children.Add(FleetView);
 
         void SyncContentColumnWidth(double centerWidth)
         {
@@ -544,6 +768,7 @@ public sealed class ConversationView : UserControl
             };
         });
 
+        _composerMask = mask;
         Grid.SetRow(mask, 1);
         root.Children.Add(mask);
 
@@ -566,20 +791,340 @@ public sealed class ConversationView : UserControl
     /// <summary>用户请求停止当前回合。</summary>
     public event Action? StopRequested;
 
-    /// <summary>用户点击顶栏右上角「工作区文件」图标。</summary>
-    public event Action? OpenFilesRequested;
+    /// <summary>用户点击「更多」菜单中的「复制会话为 Markdown」（参数为生成的 Markdown 原文）。</summary>
+    public event Action<string>? CopySessionMarkdownRequested;
 
-    /// <summary>用户点击顶栏右上角「刷新会话」图标。</summary>
-    public event Action? RefreshSessionRequested;
+    /// <summary>复制会话为 Markdown 的剪贴板写入结果（true=成功，false=失败）。</summary>
+    public event Action<bool>? CopySessionMarkdownCompleted;
 
-    /// <summary>用户从顶栏「更多」菜单点击「打开设置」。</summary>
-    public event Action? OpenSettingsRequested;
+    /// <summary>用户点击「更多」菜单中的「下载 Session 日志」。</summary>
+    public event Action? ExportSessionLogRequested;
 
-    /// <summary>用户从顶栏「更多」菜单点击「命令面板」。</summary>
-    public event Action? OpenCommandPaletteRequested;
+    /// <summary>用户点击「更多」菜单中的「在应用中打开 > 某应用」（参数为应用 ID）。</summary>
+    public event Action<string>? OpenInAppRequested;
 
-    /// <summary>用户从顶栏「更多」菜单切换工作详情模式（compact/standard/detailed/verbose）。</summary>
-    public event Action<string>? PresentationModeRequested;
+    /// <summary>用户点击「更多」菜单中的「反馈」（打开 DSH 分类反馈弹窗）。</summary>
+    public event Action? SessionFeedbackRequested;
+
+    /// <summary>用户切换到「上下文」Tab 或点击刷新时触发，供宿主即时拉取 <c>/api/dsh-context/snapshot</c>。</summary>
+    public event Action? ContextTabActivated;
+
+    /// <summary>用户切换到「编队」Tab 时触发，供宿主即时拉取最新 subagent/list。</summary>
+    public event Action? FleetTabActivated;
+
+    /// <summary>用户在标签栏旁「…」菜单点击「浏览更多插件」时触发（对齐 DSH <c>EntryMenuContent</c>）。</summary>
+    public event Action? BrowsePluginsRequested;
+
+    /// <summary>用户在标签栏旁「…」菜单点击「创建你的插件」时触发（对齐 DSH <c>EntryMenuContent</c>）。</summary>
+    public event Action? CreateViewPluginRequested;
+
+    /// <summary>查询当前本机可用的「在应用中打开」目标列表（由宿主注入，对齐 DSH <c>OPEN_IN_APP_CATALOG</c>）。</summary>
+    public Func<IReadOnlyList<DougongDesktop.App.Services.OpenInAppTarget>>? OpenInAppTargetsProvider { get; set; }
+
+    /// <summary>绑定当前会话 Id（供「上下文」Tab 与 dsh-context 实时投影配对）。</summary>
+    public void SetActiveSessionId(string? sessionId)
+    {
+        _activeSessionId = sessionId;
+        RefreshContextPanelSummary();
+    }
+
+    /// <summary>切换中区标签页（chat / trajectory / context / fleet）。</summary>
+    public void SelectSessionTab(string tabId)
+    {
+        if (tabId == SessionTabs.Context && !IsDshContextTabAvailable)
+            tabId = SessionTabs.Chat;
+        if (tabId is not (SessionTabs.Chat or SessionTabs.Trajectory or SessionTabs.Context or SessionTabs.Fleet))
+            tabId = SessionTabs.Chat;
+
+        _activeSessionTab = tabId;
+        var isChat = tabId == SessionTabs.Chat;
+        _chatBodyGrid.IsVisible = isChat;
+        _attachedDock.IsVisible = isChat;
+        _composerColumn.IsVisible = isChat;
+        _composerMask.IsVisible = isChat;
+        TrajectoryView.IsVisible = tabId == SessionTabs.Trajectory;
+        ContextView.IsVisible = tabId == SessionTabs.Context;
+        FleetView.IsVisible = tabId == SessionTabs.Fleet;
+
+        UpdateSessionTabVisuals();
+        if (tabId == SessionTabs.Context)
+        {
+            RefreshContextPanelSummary();
+            ContextTabActivated?.Invoke();
+        }
+        else if (tabId == SessionTabs.Fleet)
+        {
+            FleetTabActivated?.Invoke();
+        }
+    }
+
+    /// <summary>同步引擎返回的真实 Token 用量与速度遥测到输入框底部 3 胶囊统计条、助手尾行本轮用量及编队主卡。</summary>
+    public void ApplyUsage(UsageReportedEvent? usage, string? modelName = null)
+    {
+        _latestUsage = usage;
+        if (!string.IsNullOrWhiteSpace(modelName)) _activeModelName = modelName;
+        if (usage is not null)
+        {
+            var turnUsage = usage.TurnUsage;
+            if (turnUsage is null && !string.IsNullOrWhiteSpace(usage.TurnId))
+            {
+                var tIn = usage.InputTokens ?? 0;
+                var tOut = usage.OutputTokens ?? 0;
+                var tTot = usage.TotalTokens ?? (tIn + tOut);
+                if (tTot > 0)
+                {
+                    turnUsage = new TurnUsageInfo(
+                        TurnId: usage.TurnId!,
+                        ModelName: _activeModelName,
+                        InputTokens: tIn,
+                        OutputTokens: tOut,
+                        CacheReadTokens: usage.CacheReadTokens,
+                        CacheWriteTokens: usage.CacheWriteTokens,
+                        TotalTokens: tTot);
+                }
+            }
+            if (turnUsage is not null && turnUsage.EffectiveTotalTokens > 0)
+            {
+                _turnUsages[turnUsage.TurnId] = turnUsage;
+                SyncRenderedFeedbackTurnUsage(turnUsage.TurnId, turnUsage);
+            }
+        }
+        RefreshSessionStats();
+    }
+
+    /// <summary>批量回填历史各轮的实测 Token 用量明细（切会话 / 重开历史会话时调用）。</summary>
+    public void ApplyTurnUsages(IReadOnlyList<TurnUsageInfo>? turnUsages)
+    {
+        _turnUsages.Clear();
+        if (turnUsages is { Count: > 0 })
+        {
+            foreach (var tu in turnUsages)
+            {
+                if (tu.EffectiveTotalTokens > 0)
+                    _turnUsages[tu.TurnId] = tu;
+            }
+        }
+        foreach (var bar in this.GetVisualDescendants().OfType<FeedbackBar>())
+        {
+            if (bar.IsTurnTail && bar.TurnId is { } tid)
+                bar.UpdateTurnUsage(_turnUsages.GetValueOrDefault(tid));
+        }
+    }
+
+    private void SyncRenderedFeedbackTurnUsage(string turnId, TurnUsageInfo usage)
+    {
+        foreach (var bar in this.GetVisualDescendants().OfType<FeedbackBar>())
+        {
+            if (bar.IsTurnTail && string.Equals(bar.TurnId, turnId, StringComparison.Ordinal))
+                bar.UpdateTurnUsage(usage);
+        }
+    }
+
+    /// <summary>
+    /// 将当前已加载会话导出为 1:1 对齐 DSH <c>dsh-session-log-export/src/markdown.ts</c> 的 Markdown 文本：
+    /// 标题为 <c># Title</c>，用户消息使用引用块（<c>&gt; </c>），同轮中间助手回复与工具调用折叠进
+    /// <c>&lt;details&gt;&lt;summary&gt;N previous messages&lt;/summary&gt;</c>，最终助手回复直接展开在顶层。
+    /// </summary>
+    public string BuildSessionMarkdown()
+    {
+        var rawTitle = (_headerTitle?.Text ?? string.Empty).Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var heading = string.IsNullOrWhiteSpace(rawTitle) ? "Untitled Session" : rawTitle;
+        var sections = new List<string> { $"# {heading}" };
+
+        // 按 UserMessageItem 拆分为多轮（与 DSH collectTurns 保持一致）
+        var turns = new List<List<ConversationItem>>();
+        List<ConversationItem>? currentTurn = null;
+        foreach (var item in _items)
+        {
+            if (item is UserMessageItem)
+            {
+                currentTurn = [item];
+                turns.Add(currentTurn);
+                continue;
+            }
+            if (item is AssistantMessageItem or DougongDesktop.Ipc.ToolCallItem)
+            {
+                if (currentTurn is null)
+                {
+                    currentTurn = [];
+                    turns.Add(currentTurn);
+                }
+                currentTurn.Add(item);
+            }
+        }
+
+        foreach (var turn in turns)
+        {
+            var finalIdx = turn.Count > 0 && turn[^1] is AssistantMessageItem lastA && !string.IsNullOrWhiteSpace(lastA.Text)
+                ? turn.Count - 1
+                : -1;
+            var end = finalIdx < 0 ? turn.Count : finalIdx;
+            var pending = new List<ConversationItem>();
+
+            for (var i = 0; i < end; i++)
+            {
+                var seg = turn[i];
+                if (seg is UserMessageItem u)
+                {
+                    if (pending.Count > 0)
+                    {
+                        sections.Add(FormatCollapsibleTurnEntries(pending));
+                        pending.Clear();
+                    }
+                    if (!string.IsNullOrWhiteSpace(u.Text))
+                        sections.Add(QuoteMarkdownLines(u.Text));
+                }
+                else
+                {
+                    pending.Add(seg);
+                }
+            }
+
+            if (pending.Count > 0)
+                sections.Add(FormatCollapsibleTurnEntries(pending));
+
+            if (finalIdx >= 0 && turn[finalIdx] is AssistantMessageItem finalMsg)
+            {
+                var text = CloseUnfinishedCodeFence(TrimBlankEdgeLines(finalMsg.Text));
+                if (!string.IsNullOrWhiteSpace(text))
+                    sections.Add(text);
+            }
+        }
+
+        return string.Join("\n\n", sections).TrimEnd() + "\n";
+    }
+
+    private static string FormatCollapsibleTurnEntries(IReadOnlyList<ConversationItem> entries)
+    {
+        var summary = entries.Count == 1 ? "1 previous message" : $"{entries.Count} previous messages";
+        var parts = new List<string>(entries.Count);
+        foreach (var entry in entries)
+        {
+            if (entry is AssistantMessageItem a)
+            {
+                var text = EscapeDetailsWrapperTags(CloseUnfinishedCodeFence(TrimBlankEdgeLines(a.Text)));
+                if (!string.IsNullOrWhiteSpace(text))
+                    parts.Add($"**Assistant**\n\n{text}");
+            }
+            else if (entry is DougongDesktop.Ipc.ToolCallItem t)
+            {
+                var toolHeading = $"**Tool: `{EscapeDetailsWrapperTags(t.ToolName)}`**";
+                var argsBlock = string.IsNullOrWhiteSpace(t.ArgumentsJson)
+                    ? "(no arguments)"
+                    : FencedCodeBlock(FormatPrettyJson(t.ArgumentsJson), "json");
+                var isError = t.Status is DougongDesktop.Ipc.ToolCallStatus.Failed or DougongDesktop.Ipc.ToolCallStatus.Rejected;
+                var resultHeading = isError ? "**Result (error)**" : "**Result**";
+                string resultBody;
+                if (string.IsNullOrWhiteSpace(t.ResultText))
+                {
+                    resultBody = t.Status == DougongDesktop.Ipc.ToolCallStatus.Running ? "(no result recorded)" : "(no output)";
+                }
+                else
+                {
+                    resultBody = FencedCodeBlock(t.ResultText);
+                }
+                parts.Add($"{toolHeading}\n\n{argsBlock}\n\n{resultHeading}\n\n{resultBody}");
+            }
+        }
+
+        return $"<details><summary>{summary}</summary>\n\n{string.Join("\n\n", parts)}\n\n</details>";
+    }
+
+    private static string QuoteMarkdownLines(string text)
+    {
+        var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd('\n');
+        var lines = normalized.Split('\n');
+        return string.Join("\n", lines.Select(line => line.Length == 0 ? ">" : $"> {line}"));
+    }
+
+    private static string FormatPrettyJson(string raw)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(raw);
+            return System.Text.Json.JsonSerializer.Serialize(
+                doc.RootElement,
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        }
+        catch
+        {
+            return raw;
+        }
+    }
+
+    private static string FencedCodeBlock(string text, string language = "")
+    {
+        var content = text.TrimEnd('\n', '\r');
+        var longest = 0;
+        var run = 0;
+        foreach (var ch in content)
+        {
+            if (ch == '`')
+            {
+                run++;
+                if (run > longest) longest = run;
+            }
+            else
+            {
+                run = 0;
+            }
+        }
+        var fence = new string('`', Math.Max(3, longest + 1));
+        return $"{fence}{language}\n{content}\n{fence}";
+    }
+
+    private static string TrimBlankEdgeLines(string text)
+    {
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var start = 0;
+        var end = lines.Length;
+        while (start < end && string.IsNullOrWhiteSpace(lines[start])) start++;
+        while (end > start && string.IsNullOrWhiteSpace(lines[end - 1])) end--;
+        return string.Join("\n", lines[start..end]);
+    }
+
+    private static string CloseUnfinishedCodeFence(string markdown)
+    {
+        var lines = markdown.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        char? openChar = null;
+        var openLen = 0;
+        foreach (var line in lines)
+        {
+            var trimmed = line.TrimStart();
+            if (openChar is { } ch)
+            {
+                if (trimmed.Length >= openLen && trimmed.All(c => c == ch || char.IsWhiteSpace(c)) && trimmed.TakeWhile(c => c == ch).Count() >= openLen)
+                {
+                    openChar = null;
+                    openLen = 0;
+                }
+                continue;
+            }
+            if (trimmed.StartsWith("```", StringComparison.Ordinal))
+            {
+                var count = trimmed.TakeWhile(c => c == '`').Count();
+                if (!trimmed[count..].Contains('`'))
+                {
+                    openChar = '`';
+                    openLen = count;
+                }
+            }
+            else if (trimmed.StartsWith("~~~", StringComparison.Ordinal))
+            {
+                openChar = '~';
+                openLen = trimmed.TakeWhile(c => c == '~').Count();
+            }
+        }
+        if (openChar is null) return markdown;
+        return $"{markdown.TrimEnd('\n')}\n{new string(openChar.Value, openLen)}";
+    }
+
+    private static string EscapeDetailsWrapperTags(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(
+            text,
+            @"<(?=\/?(?:details|summary)(?=[\s/>]))",
+            "&lt;",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>
     /// 灌入自检数据，验证每种条目的渲染。
@@ -838,6 +1383,11 @@ public sealed class ConversationView : UserControl
         _expandedReasoning.Clear();
         _expandedSkills.Clear();
         _feedbackRatings.Clear();
+        _planReviewDecisions.Clear();
+        _reasoningTranslations.Clear();
+        _reasoningTranslating.Clear();
+        _reasoningShowOriginal.Clear();
+        _reasoningTranslationErrors.Clear();
         _approvalHost.Children.Clear();
         _approvalCards.Clear();
         _historyWindow.Clear();
@@ -847,10 +1397,15 @@ public sealed class ConversationView : UserControl
         _lastCompensatedOffset = null;
         _baselineKnown = false;
         _compensationRounds = 0;
+        _scrollQueued = false;
+        _liveMarkdownStreams.Clear();
         _lastOffset = 0;
         _lastExtent = 0;
-        _list.ItemsSource = null;
-        _list.ItemsSource = _roots;
+        _list.ItemsSource = Array.Empty<ConversationRoot>();
+        _latestUsage = null;
+        _turnUsages.Clear();
+        StatsBar.Reset();
+        SelectSessionTab(SessionTabs.Chat);
         _emptyHint.IsVisible = true;
         _hasSessionTitle = false;
         SyncHeaderChrome();
@@ -1084,7 +1639,33 @@ public sealed class ConversationView : UserControl
     {
         if (turnId is not { Length: > 0 }) return;
         _turnStatus[turnId] = status;
+
+        // 轮次一旦离开 Running，防御性收尾该轮内所有仍处流式态的助手/思考条目，
+        // 立刻移除 MarkdownStream 光标并挂载尾部 FeedbackBar（无需切会话重开）
+        if (status != TurnStatus.Running)
+        {
+            for (var i = 0; i < _items.Count; i++)
+            {
+                var item = _items[i];
+                var itemTurn = TurnIdOf(item);
+                if (itemTurn is not null && !string.Equals(itemTurn, turnId, StringComparison.Ordinal))
+                    continue;
+
+                if (item is AssistantMessageItem { IsStreaming: true } a)
+                {
+                    _items[i] = a with { IsStreaming = false };
+                    _liveMarkdownStreams.Remove(a.Id);
+                }
+                else if (item is ReasoningItem { IsStreaming: true } r)
+                {
+                    _items[i] = r with { IsStreaming = false };
+                }
+            }
+        }
+
         Refresh();
+        if (status != TurnStatus.Running && _stickToBottom)
+            QueueScrollToBottom();
     }
 
     /// <summary>按轮次分组后的结果（供诊断与 M15 使用）。</summary>
@@ -1188,24 +1769,51 @@ public sealed class ConversationView : UserControl
     /// 6 轮足够覆盖虚拟化列表的几轮测量，再多就是逻辑错了。
     /// </para>
     /// </remarks>
-    private void QueueScrollToBottom()
+    private void UpdateScrollToBottomVisibility(double extent, double viewport, double distance)
     {
-        // 只排两批：一批 Background（布局前），一批 Loaded（布局后）。
-        // 用固定优先级而不是"Background + round"——后者是枚举加法，
-        // 会撞上相邻优先级的语义，行为不可预期。
-        QueueScrollToBottomAt(Avalonia.Threading.DispatcherPriority.Background);
-        QueueScrollToBottomAt(Avalonia.Threading.DispatcherPriority.Loaded);
-        QueueScrollToBottomAt(Avalonia.Threading.DispatcherPriority.Render);
+        var shouldShow = !_stickToBottom
+            && extent > viewport + 2
+            && distance > ConversationMetrics.FollowThreshold;
+        if (_scrollToBottom.IsVisible != shouldShow)
+            _scrollToBottom.IsVisible = shouldShow;
     }
 
-    private void QueueScrollToBottomAt(Avalonia.Threading.DispatcherPriority priority) =>
+    private void QueueScrollToBottom()
+    {
+        if (_scrollQueued) return;
+        _scrollQueued = true;
         Avalonia.Threading.Dispatcher.UIThread.Post(
             () =>
             {
-                if (!_stickToBottom) return;   // 排队期间用户可能滚走了
-                _scroll.ScrollToEnd();
+                _scrollQueued = false;
+                if (!_stickToBottom || _positioningHistory) return;
+                PerformProgrammaticScrollToBottom();
             },
-            priority);
+            Avalonia.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void PerformProgrammaticScrollToBottom()
+    {
+        var viewport = _scroll.Viewport.Height;
+        var extent = _scroll.Extent.Height;
+        if (viewport <= 0 || extent <= 0) return;
+
+        var targetY = Math.Max(0, extent - viewport);
+        _programmaticScroll = true;
+        try
+        {
+            if (Math.Abs(_scroll.Offset.Y - targetY) > 0.5)
+                _scroll.Offset = new Vector(_scroll.Offset.X, targetY);
+            _lastOffset = _scroll.Offset.Y;
+            _lastExtent = _scroll.Extent.Height;
+            _baselineKnown = true;
+            _scrollToBottom.IsVisible = false;
+        }
+        finally
+        {
+            _programmaticScroll = false;
+        }
+    }
 
     /// <summary>
     /// 插入一张审批卡片。
@@ -1325,6 +1933,22 @@ public sealed class ConversationView : UserControl
         }
 
         _items[index] = item;
+
+        // 流式助手正文真正就地增量推进 MarkdownStream，严禁每次 delta 重建整表导致闪烁与滚动条乱跳
+        if (item is AssistantMessageItem { IsStreaming: true } streaming
+            && _liveMarkdownStreams.TryGetValue(streaming.Id, out var live)
+            && streaming.Text.StartsWith(live.RenderedText, StringComparison.Ordinal))
+        {
+            if (streaming.Text.Length > live.RenderedText.Length)
+            {
+                live.Stream.Push(streaming.Text[live.RenderedText.Length..]);
+                _liveMarkdownStreams[streaming.Id] = (live.Stream, streaming.Text);
+            }
+            if (_stickToBottom) QueueScrollToBottom();
+            return;
+        }
+
+        _liveMarkdownStreams.Remove(item.Id);
         Refresh();
     }
 
@@ -1385,7 +2009,6 @@ public sealed class ConversationView : UserControl
         _hasSessionTitle = !string.IsNullOrWhiteSpace(title);
         var label = _hasSessionTitle ? title!.Trim() : "会话";
         _headerTitle.Text = label;
-        ToolTip.SetTip(_headerTitle, label);
         SyncHeaderChrome();
     }
 
@@ -1511,6 +2134,19 @@ public sealed class ConversationView : UserControl
     {
         var result = new List<ConversationRoot>(roots.Count);
         var run = new List<ProcessGroupRoot>();
+        var foldIntermediateReplies = _presentation.FoldedReplies == FoldedReplies.Final
+                                      && _presentation.FoldCompletedTurns;
+
+        Dictionary<string, string>? finalAssistantByTurn = null;
+        if (foldIntermediateReplies)
+        {
+            finalAssistantByTurn = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var item in _items)
+            {
+                if (item is AssistantMessageItem a && TurnIdOf(a) is { Length: > 0 } tid)
+                    finalAssistantByTurn[tid] = a.Id;
+            }
+        }
 
         void FlushRun()
         {
@@ -1533,6 +2169,17 @@ public sealed class ConversationView : UserControl
                 // 轮次变了要断块（不同轮的过程不能共用一个控制条）
                 if (run.Count > 0 && run[0].TurnId != g.TurnId) FlushRun();
                 run.Add(g);
+            }
+            else if (foldIntermediateReplies
+                     && root is IndependentRoot(AssistantMessageItem midReply)
+                     && TurnIdOf(midReply) is { Length: > 0 } replyTurnId
+                     && finalAssistantByTurn is not null
+                     && finalAssistantByTurn.TryGetValue(replyTurnId, out var finalId)
+                     && !string.Equals(midReply.Id, finalId, StringComparison.Ordinal))
+            {
+                // FoldedReplies.Final：把同轮中间回复收入整轮过程块，仅保留最终回复在折叠体外
+                if (run.Count > 0 && run[0].TurnId != replyTurnId) FlushRun();
+                run.Add(new ProcessGroupRoot(replyTurnId, [midReply]));
             }
             else
             {
@@ -1594,20 +2241,41 @@ public sealed class ConversationView : UserControl
 
         var bodyOpen = userCollapsed ? false : userExpanded || !hiddenByDefault;
 
+        var promoted = new List<ConversationItem>();
         var body = new StackPanel();
         foreach (var group in turn.Groups)
-            body.Children.Add(BuildProcessGroup(group));
+        {
+            if (group.Items.Count == 1 && group.Items[0] is AssistantMessageItem foldedMidReply)
+            {
+                body.Children.Add(BuildItem(foldedMidReply));
+                continue;
+            }
 
-        body.IsVisible = bodyOpen;
+            var hasRegular = false;
+            foreach (var item in group.Items)
+            {
+                if (IsPromotedInteractiveTool(item))
+                    promoted.Add(item);
+                else
+                    hasRegular = true;
+            }
+
+            if (hasRegular)
+                body.Children.Add(BuildProcessGroup(group, omitPromoted: true));
+        }
+
+        var hasProcessBody = body.Children.Count > 0;
+        body.IsVisible = hasProcessBody && bodyOpen;
 
         var turnChevron = new TKCode.Arc.Icons.Lucide.LucideIcon
         {
-            Kind = bodyOpen
-                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
-                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight,
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight,
             Size = 13,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        var turnChevronRotate = DshMotion.AttachChevronRotation(turnChevron, bodyOpen ? 90 : 0);
+        DshMotion.AttachOpacityTransition(body, DshMotion.Fast);
+        body.Opacity = bodyOpen ? 1 : 0;
         var turnText = new TextBlock
         {
             Text = TurnControlText(turn),
@@ -1630,9 +2298,9 @@ public sealed class ConversationView : UserControl
             Padding = new Thickness(ConversationMetrics.Gutter, 4, 12, 4),
             HorizontalAlignment = HorizontalAlignment.Left,
             HorizontalContentAlignment = HorizontalAlignment.Left,
-            IsVisible = collapsible,
-            IsEnabled = collapsible,
-            Cursor = collapsible
+            IsVisible = hasProcessBody && collapsible,
+            IsEnabled = hasProcessBody && collapsible,
+            Cursor = hasProcessBody && collapsible
                 ? new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)
                 : Avalonia.Input.Cursor.Default,
         };
@@ -1647,13 +2315,18 @@ public sealed class ConversationView : UserControl
             _collapsedTurns.Remove(key);
             (nowOpen ? _expandedTurns : _collapsedTurns).Add(key);
             body.IsVisible = nowOpen;
-            turnChevron.Kind = nowOpen
-                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
-                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight;
+            body.Opacity = nowOpen ? 1 : 0;
+            turnChevronRotate.Angle = nowOpen ? 90 : 0;
         };
 
-        return new StackPanel { Children = { control, body } };
+        var root = new StackPanel { Children = { control, body } };
+        foreach (var item in promoted)
+            root.Children.Add(BuildItem(item));
+        return root;
     }
+
+    private static bool IsPromotedInteractiveTool(ConversationItem item) =>
+        item is IpcToolCallItem tool && (IsExitPlanModeToolCall(tool) || IsPresentFilesToolCall(tool));
 
     /// <summary>整轮控制条的文案。</summary>
     /// <remarks>
@@ -1685,7 +2358,7 @@ public sealed class ConversationView : UserControl
     /// 那是用户意图，优先级高于默认值。
     /// </para>
     /// </remarks>
-    private Control BuildProcessGroup(ProcessGroupRoot group)
+    private Control BuildProcessGroup(ProcessGroupRoot group, bool omitPromoted = false)
     {
         var policy = _presentation;
         var running = group.IsRunning;
@@ -1706,20 +2379,31 @@ public sealed class ConversationView : UserControl
             ? false
             : userExpanded || openByDefault;
 
+        var promoted = new List<ConversationItem>();
         var body = new StackPanel();
         foreach (var item in group.Items)
+        {
+            if (IsPromotedInteractiveTool(item))
+            {
+                if (!omitPromoted)
+                    promoted.Add(item);
+                continue;
+            }
             body.Children.Add(BuildItem(item));
+        }
 
-        body.IsVisible = bodyOpen;
+        var hasRegular = body.Children.Count > 0;
+        body.IsVisible = hasRegular && bodyOpen;
 
         var groupChevron = new TKCode.Arc.Icons.Lucide.LucideIcon
         {
-            Kind = bodyOpen
-                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
-                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight,
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight,
             Size = 13,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        var groupChevronRotate = DshMotion.AttachChevronRotation(groupChevron, bodyOpen ? 90 : 0);
+        DshMotion.AttachOpacityTransition(body, DshMotion.Fast);
+        body.Opacity = bodyOpen ? 1 : 0;
         var groupLabel = new TextBlock
         {
             // 中文标签：本项目界面是中文（dsh 的 locale.ts 两套都有，用中文那套）
@@ -1743,9 +2427,9 @@ public sealed class ConversationView : UserControl
             Padding = new Thickness(ConversationMetrics.Gutter, 4, 12, 4),
             HorizontalAlignment = HorizontalAlignment.Left,
             HorizontalContentAlignment = HorizontalAlignment.Left,
-            IsVisible = showHeader,
-            IsEnabled = showHeader,
-            Cursor = showHeader
+            IsVisible = hasRegular && showHeader,
+            IsEnabled = hasRegular && showHeader,
+            Cursor = hasRegular && showHeader
                 ? new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)
                 : Avalonia.Input.Cursor.Default,
         };
@@ -1765,12 +2449,14 @@ public sealed class ConversationView : UserControl
             (nowOpen ? _expandedGroups : _collapsedGroups).Add(key);
 
             body.IsVisible = nowOpen;
-            groupChevron.Kind = nowOpen
-                ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
-                : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight;
+            body.Opacity = nowOpen ? 1 : 0;
+            groupChevronRotate.Angle = nowOpen ? 90 : 0;
         };
 
-        return new StackPanel { Children = { header, body } };
+        var root = new StackPanel { Children = { header, body } };
+        foreach (var item in promoted)
+            root.Children.Add(BuildItem(item));
+        return root;
     }
 
     /// <summary>组的稳定标识：由成员 Id 拼成，重算后同一组得到同一个键。</summary>
@@ -1830,24 +2516,64 @@ public sealed class ConversationView : UserControl
 
     private void Refresh()
     {
-        // List<T> 不触发集合通知，重建 ItemsSource 强制刷新。
-        // 真正的虚拟化在 ItemsPanel，重建 source 不会重建所有容器。
+        var preserveOffset = !_stickToBottom && !_positioningHistory && _scroll.Viewport.Height > 0
+            ? _scroll.Offset.Y
+            : (double?)null;
+
+        _liveMarkdownStreams.Clear();
         RebuildRoots();
-        _list.ItemsSource = null;
-        _list.ItemsSource = _roots;
+        var snapshot = _roots.ToArray();
+        _programmaticScroll = true;
+        try
+        {
+            SelectSessionTab(SessionTabs.Chat);
+            _list.ItemsSource = snapshot;
+        }
+        finally
+        {
+            _programmaticScroll = false;
+        }
 
         _emptyHint.IsVisible = _items.Count == 0 && !_historyWindow.HasEarlier;
         SyncHeaderChrome();
+        RefreshSessionStats();
         UpdateLoadEarlierBar();
 
         // 轨道刻度跟随轮次变化（M13 + M14 未加载刻度）
         RefreshTurnRail();
 
-        // 重建 source 会让 Offset 归零、Extent 先缩后涨，那些中间态
-        // 不该被当成"用户滚走了"。把基准标成未知，下一个 ScrollChanged
-        // 只做记录不做判断。
         _baselineKnown = false;
         _compensationRounds = 0;
+
+        if (preserveOffset is { } savedY)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(
+                () =>
+                {
+                    if (_stickToBottom || _positioningHistory) return;
+                    var maxY = Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height);
+                    var clamped = Math.Clamp(savedY, 0, maxY);
+                    _programmaticScroll = true;
+                    try
+                    {
+                        _scroll.Offset = new Vector(_scroll.Offset.X, clamped);
+                        _lastOffset = _scroll.Offset.Y;
+                        _lastExtent = _scroll.Extent.Height;
+                        _baselineKnown = true;
+                        var dist = Math.Max(0, _lastExtent - _lastOffset - _scroll.Viewport.Height);
+                        UpdateScrollToBottomVisibility(_lastExtent, _scroll.Viewport.Height, dist);
+                    }
+                    finally
+                    {
+                        _programmaticScroll = false;
+                    }
+                },
+                Avalonia.Threading.DispatcherPriority.Loaded);
+        }
+        else if (_stickToBottom && _items.Count > 0)
+        {
+            QueueScrollToBottom();
+        }
     }
 
     // ── 条目构建：按 kind 分派 ──────────────────────────────
@@ -1895,6 +2621,111 @@ public sealed class ConversationView : UserControl
         UpdateHeaderPadding();
     }
 
+    private void RefreshSessionStats()
+    {
+        var turns = _historyWindow.AllTurnIds.Count;
+        if (turns == 0)
+            turns = _itemTurn.Values.Distinct(StringComparer.Ordinal).Count();
+        if (turns == 0 && _items.Count > 0)
+            turns = Math.Max(1, _items.OfType<UserMessageItem>().Count());
+
+        var assistantSteps = _items.OfType<AssistantMessageItem>().Count();
+        var steps = assistantSteps > 0
+            ? assistantSteps
+            : _items.Count(i => i is DougongDesktop.Ipc.ToolCallItem);
+        StatsBar.Update(turns, steps, _latestUsage);
+
+        var totalTokens = _latestUsage is null
+            ? 0
+            : (_latestUsage.CumulativeInputTokens + _latestUsage.CumulativeOutputTokens) is > 0 and var cum
+                ? cum
+                : (_latestUsage.TotalTokens ?? 0);
+        var contextRatio = _latestUsage?.WindowRatio ?? 0;
+        if (contextRatio <= 0 && _latestUsage is { ContextWindowTokens: > 0 } u)
+        {
+            var used = u.EstimatedContextTokens ?? u.VerifiedInputTokens ?? u.InputTokens ?? 0;
+            contextRatio = Math.Clamp((double)used / u.ContextWindowTokens.Value, 0, 1);
+        }
+        FleetView.UpdateLeadSummary(
+            _hasSessionTitle ? _headerTitle?.Text : null,
+            _activeModelName,
+            _turnRunning,
+            Math.Max(turns, _latestUsage?.TurnCount ?? 0),
+            Math.Max(steps, _latestUsage?.StepCount ?? 0),
+            totalTokens,
+            contextRatio);
+
+        ContextView.UpdateUsage(turns, steps, _latestUsage);
+        RefreshContextPanelSummary();
+    }
+
+    private void RefreshContextPanelSummary()
+    {
+        var userCount = 0;
+        var asstCount = 0;
+        var toolCount = 0;
+        var reasonCount = 0;
+        long userTok = 0;
+        long asstTok = 0;
+        long reasonTok = 0;
+        long toolTok = 0;
+        var nodes = new List<(string Role, string Label, long EstTokens, string Preview)>();
+
+        static long EstimateTok(string? text) =>
+            string.IsNullOrEmpty(text) ? 0 : Math.Max(1, (long)Math.Ceiling(text.Length / 2.8));
+
+        static string Clip(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "(空)";
+            var flat = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            return flat.Length > 120 ? flat[..120] + "…" : flat;
+        }
+
+        foreach (var item in _items)
+        {
+            switch (item)
+            {
+                case UserMessageItem u:
+                    userCount++;
+                    var ut = EstimateTok(u.Text);
+                    userTok += ut;
+                    nodes.Add(("user", "用户", ut, Clip(u.Text)));
+                    break;
+                case AssistantMessageItem a:
+                    asstCount++;
+                    var at = EstimateTok(a.Text);
+                    asstTok += at;
+                    nodes.Add(("assistant", "助手", at, Clip(a.Text)));
+                    break;
+                case ReasoningItem r:
+                    reasonCount++;
+                    var rt = EstimateTok(r.Text);
+                    reasonTok += rt;
+                    nodes.Add(("reasoning", "思考", rt, Clip(r.Text)));
+                    break;
+                case DougongDesktop.Ipc.ToolCallItem t:
+                    toolCount++;
+                    var tt = EstimateTok(t.ArgumentsJson) + EstimateTok(t.ResultText);
+                    toolTok += tt;
+                    nodes.Add(("tool", t.ToolName, tt, Clip(t.Diagnostic ?? t.ResultText ?? t.ArgumentsJson)));
+                    break;
+            }
+        }
+
+        ContextView.UpdateSessionSummary(new ConversationContextSummary(
+            SessionId: _activeSessionId ?? string.Empty,
+            SessionTitle: _hasSessionTitle ? (_headerTitle?.Text ?? "当前会话") : "新会话",
+            UserMessages: userCount,
+            AssistantMessages: asstCount,
+            ToolCalls: toolCount,
+            ReasoningBlocks: reasonCount,
+            EstimatedUserTokens: userTok,
+            EstimatedAssistantTokens: asstTok,
+            EstimatedReasoningTokens: reasonTok,
+            EstimatedToolTokens: toolTok,
+            RecentNodes: nodes));
+    }
+
     private void SyncHeaderChrome()
     {
         var isEmpty = _emptyHint.IsVisible;
@@ -1902,6 +2733,10 @@ public sealed class ConversationView : UserControl
         if (_headerTitle is not null) _headerTitle.IsVisible = showSessionMeta;
         if (_headerMode is not null) _headerMode.IsVisible = showSessionMeta;
         if (_headerTools is not null) _headerTools.IsVisible = showSessionMeta;
+        if (_headerTabsRow is not null) _headerTabsRow.IsVisible = showSessionMeta;
+        if (!showSessionMeta && _activeSessionTab != SessionTabs.Chat)
+            SelectSessionTab(SessionTabs.Chat);
+
         Header.BorderThickness = showSessionMeta ? new Thickness(0, 0, 0, 0.5) : default;
 
         if (_rootGrid is { RowDefinitions.Count: > 4 })
@@ -1913,15 +2748,17 @@ public sealed class ConversationView : UserControl
         if (_composerContextBar is not null)
             _composerContextBar.IsVisible = isEmpty;
         Composer.SetHeroMode(isEmpty);
+        StatsBar.SetHeroMode(isEmpty);
     }
 
     private void BuildHeader()
     {
-        Header.Height = Columns.MacTopStripHeight;
+        // 空白新会话仅显示第 1 行（48px，与 MacTopStripHeight 一致）；有会话内容后自动展开第 2 行「对话 | 轨迹 | 编队」Tab 栏
+        Header.Height = double.NaN;
         Header.Background = Brushes.Transparent;
         UpdateHeaderPadding();
         Header.BorderThickness = default;
-        DshTheme.Bind(Header, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        DshTheme.Bind(Header, Border.BorderBrushProperty, () => DshTheme.BorderL1);
 
         // macOS 侧栏隐藏后顶部条成为窗口最上方拖拽区：空白处按下即可拖窗口
         if (OperatingSystem.IsMacOS())
@@ -1935,14 +2772,15 @@ public sealed class ConversationView : UserControl
             };
         }
 
-        var row = new Grid
+        // ── 第 1 行：会话标题 + 模式词 + 右上角「…」菜单 ──────────
+        var titleRow = new Grid
         {
+            Height = Columns.MacTopStripHeight,
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
-            ColumnSpacing = 12,
+            ColumnSpacing = 10,
             VerticalAlignment = VerticalAlignment.Center,
         };
 
-        // 标题（空白新会话隐藏，对齐 dsh 干净首屏）
         _headerTitle = new TextBlock
         {
             Text = "会话",
@@ -1954,9 +2792,8 @@ public sealed class ConversationView : UserControl
             IsVisible = false,
         };
         Grid.SetColumn(_headerTitle, 0);
-        row.Children.Add(_headerTitle);
+        titleRow.Children.Add(_headerTitle);
 
-        // 状态词：随 SetPresentation 同步更新
         _headerMode = new TextBlock
         {
             Text = "标准模式",
@@ -1967,9 +2804,9 @@ public sealed class ConversationView : UserControl
         };
         DshTheme.Bind(_headerMode, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
         Grid.SetColumn(_headerMode, 1);
-        row.Children.Add(_headerMode);
+        titleRow.Children.Add(_headerMode);
 
-        // 会话顶栏右上角工具条（空白新会话隐藏，对齐 dsh 首屏；右栏折叠开关由 AppShell 固定锚定在窗口右上角）
+        // 对齐 DSH 右上角：仅保留干净的「…」会话操作菜单按钮（紧邻 AppShell 固定锚定的右栏折叠按钮）
         var tools = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -1979,64 +2816,282 @@ public sealed class ConversationView : UserControl
             IsVisible = false,
         };
 
-        var filesBtn = HeaderToolButton(
-            TKCode.Arc.Icons.Lucide.LucideIconKind.Folder, "打开工作区文件",
-            () => OpenFilesRequested?.Invoke());
-
-        var refreshBtn = HeaderToolButton(
-            TKCode.Arc.Icons.Lucide.LucideIconKind.RotateCw, "刷新会话与工作区",
-            () => RefreshSessionRequested?.Invoke());
-
         var moreBtn = HeaderToolButton(
             TKCode.Arc.Icons.Lucide.LucideIconKind.Ellipsis, "更多操作",
             null);
+        AutomationProperties.SetAutomationId(moreBtn, "ConversationHeaderMoreButton");
         moreBtn.Click += (_, _) => ShowHeaderMoreMenu(moreBtn);
 
-        tools.Children.Add(filesBtn);
-        tools.Children.Add(refreshBtn);
         tools.Children.Add(moreBtn);
         _headerTools = tools;
 
         Grid.SetColumn(tools, 2);
-        row.Children.Add(tools);
+        titleRow.Children.Add(tools);
 
-        Header.Child = row;
+        // ── 第 2 行：会话视图标签栏（对话 | 轨迹 | 编队 + 旁边的「…」更多视图按钮，1:1 对齐 DSH ConversationSession.tsx）──
+        var tabStrip = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 28,
+            VerticalAlignment = VerticalAlignment.Bottom,
+        };
+
+        var tabDefs = new (string Id, string Label)[]
+        {
+            (SessionTabs.Chat, "对话"),
+            (SessionTabs.Trajectory, "轨迹"),
+            (SessionTabs.Context, "上下文"),
+            (SessionTabs.Fleet, "编队"),
+        };
+
+        _sessionTabControls.Clear();
+        foreach (var (tabId, tabLabel) in tabDefs)
+        {
+            var capturedId = tabId;
+            var labelBlock = new TextBlock
+            {
+                Text = tabLabel,
+                FontSize = 13,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 8),
+            };
+            var indicator = new Border
+            {
+                Height = 2,
+                CornerRadius = new CornerRadius(1),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Bottom,
+            };
+            var tabStack = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                Children = { labelBlock, indicator },
+            };
+            var tabBtn = new TKCode.Arc.Button
+            {
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                MinWidth = 0,
+                MinHeight = 0,
+                Height = 32,
+                Padding = new Thickness(2, 2, 2, 0),
+                CornerRadius = new CornerRadius(4),
+                Content = tabStack,
+            };
+            AutomationProperties.SetAutomationId(tabBtn, $"ConversationTab_{tabId}");
+            AutomationProperties.SetName(tabBtn, tabLabel);
+            tabBtn.Click += (_, _) => SelectSessionTab(capturedId);
+            _sessionTabControls[tabId] = (tabBtn, labelBlock, indicator);
+            tabStrip.Children.Add(tabBtn);
+        }
+
+        // 紧邻标签右侧的「…」按钮（对齐 DSH ConversationRoot.module.css .viewsMore 22×22 + EntryMenuContent.tsx）
+        _viewsMoreIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Ellipsis,
+            Size = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        _viewsMoreButton = new TKCode.Arc.Button
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Width = 22,
+            Height = 22,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(18, 0, 0, 7),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Content = _viewsMoreIcon,
+        };
+        ToolTip.SetTip(_viewsMoreButton, "更多视图");
+        AutomationProperties.SetAutomationId(_viewsMoreButton, "ConversationViewsMoreButton");
+        AutomationProperties.SetName(_viewsMoreButton, "更多视图");
+        _viewsMoreButton.Click += (_, _) => ShowViewsMoreMenu(_viewsMoreButton);
+
+        var tabsRowPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Children = { tabStrip, _viewsMoreButton },
+        };
+
+        _headerTabsRow = new Border
+        {
+            Height = 35,
+            IsVisible = false,
+            Child = tabsRowPanel,
+        };
+        UpdateSessionTabVisuals();
+
+        Header.Child = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Children = { titleRow, _headerTabsRow },
+        };
+    }
+
+    private void UpdateSessionTabVisuals()
+    {
+        var activeInMore = false;
+        foreach (var (tabId, (btn, label, indicator)) in _sessionTabControls)
+        {
+            var available = tabId != SessionTabs.Context || IsDshContextTabAvailable;
+            var pinned = available && IsSessionTabPinned(tabId);
+            btn.IsVisible = pinned;
+            var active = available && string.Equals(tabId, _activeSessionTab, StringComparison.Ordinal);
+            if (active && !pinned)
+                activeInMore = true;
+
+            label.FontWeight = active ? FontWeight.Medium : FontWeight.Normal;
+            DshTheme.Bind(label, TextBlock.ForegroundProperty, () =>
+                active ? DshTheme.Accent : DshTheme.LabelTertiary);
+            indicator.IsVisible = active;
+            DshTheme.Bind(indicator, Border.BackgroundProperty, () => DshTheme.Accent);
+        }
+
+        if (_viewsMoreIcon is not null)
+        {
+            DshTheme.Bind(_viewsMoreIcon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () =>
+                activeInMore ? DshTheme.Accent : DshTheme.LabelSecondary);
+        }
+    }
+
+    /// <summary>构建并打开会话标签栏旁「…」的视图自定义菜单（1:1 对齐 DSH <c>EntryMenuContent.tsx</c>）。</summary>
+    public IReadOnlyList<DshPopupSurface.ActionMenuEntry> BuildViewsMoreMenuEntries()
+    {
+        var entries = new List<DshPopupSurface.ActionMenuEntry>();
+        var optionalList = new List<(string Id, string Label)>
+        {
+            (SessionTabs.Trajectory, "轨迹"),
+        };
+        if (IsDshContextTabAvailable)
+            optionalList.Add((SessionTabs.Context, "上下文"));
+        optionalList.Add((SessionTabs.Fleet, "编队"));
+        var optionalTabs = optionalList.ToArray();
+
+        var folded = optionalTabs.Where(t => !IsSessionTabPinned(t.Id)).ToArray();
+        foreach (var (tabId, tabLabel) in folded)
+        {
+            var captured = tabId;
+            var isCurrent = string.Equals(_activeSessionTab, tabId, StringComparison.Ordinal);
+            entries.Add(new DshPopupSurface.ActionMenuEntry(
+                tabLabel,
+                () => SelectSessionTab(captured),
+                SecondaryText: isCurrent ? "✓" : null));
+        }
+
+        if (folded.Length > 0)
+            entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
+
+        // 固定 / 收起当前可选视图（与 DSH view-pins 语义一致）
+        foreach (var (tabId, tabLabel) in optionalTabs)
+        {
+            var captured = tabId;
+            var pinned = IsSessionTabPinned(tabId);
+            entries.Add(new DshPopupSurface.ActionMenuEntry(
+                pinned ? $"从标签栏收起「{tabLabel}」" : $"固定「{tabLabel}」到标签栏",
+                () => SetSessionTabPinned(captured, !pinned),
+                Icon: pinned ? TKCode.Arc.Icons.Lucide.LucideIconKind.PinOff : TKCode.Arc.Icons.Lucide.LucideIconKind.Pin));
+        }
+
+        entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
+        entries.Add(new DshPopupSurface.ActionMenuEntry(
+            "浏览更多插件",
+            () => BrowsePluginsRequested?.Invoke(),
+            Icon: TKCode.Arc.Icons.Lucide.LucideIconKind.Blocks));
+        entries.Add(new DshPopupSurface.ActionMenuEntry(
+            "创建你的插件",
+            () => CreateViewPluginRequested?.Invoke(),
+            Icon: TKCode.Arc.Icons.Lucide.LucideIconKind.Plus));
+
+        return entries;
+    }
+
+    private void ShowViewsMoreMenu(Control anchor)
+    {
+        var entries = BuildViewsMoreMenuEntries();
+        var flyout = DshPopupSurface.CreateActionMenuFlyout(entries, PlacementMode.BottomEdgeAlignedLeft, minWidth: 248);
+        flyout.ShowAt(anchor);
+    }
+
+    /// <summary>
+    /// 构建会话顶栏右上角「…」菜单项（1:1 对齐 DSH <c>sessionHeader</c>：
+    /// 100 复制会话为 Markdown / 下载 Session 日志；500 分隔线 + 在应用中打开子菜单；600 分隔线 + 反馈）。
+    /// </summary>
+    public IReadOnlyList<DshPopupSurface.ActionMenuEntry> BuildHeaderMoreMenuEntries()
+    {
+        var entries = new List<DshPopupSurface.ActionMenuEntry>
+        {
+            new("复制会话为 Markdown", () => _ = CopySessionAsMarkdownAsync(),
+                Icon: TKCode.Arc.Icons.Lucide.LucideIconKind.Copy),
+            new("下载 Session 日志", () => ExportSessionLogRequested?.Invoke(),
+                Icon: TKCode.Arc.Icons.Lucide.LucideIconKind.Download),
+        };
+
+        var targets = OpenInAppTargetsProvider?.Invoke() ??
+        [
+            new DougongDesktop.App.Services.OpenInAppTarget("finder", OperatingSystem.IsMacOS() ? "访达" : "文件管理器"),
+            new DougongDesktop.App.Services.OpenInAppTarget("terminal", "终端"),
+        ];
+
+        if (targets.Count > 0)
+        {
+            entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
+            var subItems = targets.Select(t =>
+            {
+                var id = t.Id;
+                return new DshPopupSurface.ActionMenuEntry(
+                    t.Label,
+                    () => OpenInAppRequested?.Invoke(id),
+                    Icon: t.Icon is null ? TKCode.Arc.Icons.Lucide.LucideIconKind.ArrowUpRight : null,
+                    ImageIcon: t.Icon);
+            }).ToArray();
+
+            entries.Add(new DshPopupSurface.ActionMenuEntry(
+                "在应用中打开",
+                Icon: TKCode.Arc.Icons.Lucide.LucideIconKind.ArrowUpRight,
+                SubItems: subItems));
+        }
+
+        entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
+        entries.Add(new DshPopupSurface.ActionMenuEntry(
+            "反馈",
+            () => SessionFeedbackRequested?.Invoke(),
+            Icon: TKCode.Arc.Icons.Lucide.LucideIconKind.Send));
+
+        return entries;
+    }
+
+    public async Task CopySessionAsMarkdownAsync()
+    {
+        var md = BuildSessionMarkdown();
+        var copiedOk = false;
+        try
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+            {
+                await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(cb, md);
+                copiedOk = true;
+            }
+        }
+        catch
+        {
+            copiedOk = false;
+        }
+
+        CopySessionMarkdownRequested?.Invoke(md);
+        CopySessionMarkdownCompleted?.Invoke(copiedOk);
     }
 
     private void ShowHeaderMoreMenu(Control anchor)
     {
-        var menu = new MenuFlyout();
-        var modes = new (string Key, string Label, TranscriptViewMode Mode)[]
-        {
-            ("compact", "过程显示：紧凑", TranscriptViewMode.Compact),
-            ("standard", "过程显示：标准", TranscriptViewMode.Standard),
-            ("detailed", "过程显示：详细", TranscriptViewMode.Detailed),
-            ("verbose", "过程显示：完整", TranscriptViewMode.Verbose),
-        };
-        foreach (var (key, label, mode) in modes)
-        {
-            var item = new MenuItem
-            {
-                Header = label,
-                ToggleType = MenuItemToggleType.Radio,
-                IsChecked = _presentation.Mode == mode,
-            };
-            var targetKey = key;
-            item.Click += (_, _) => PresentationModeRequested?.Invoke(targetKey);
-            menu.Items.Add(item);
-        }
-
-        menu.Items.Add(new Separator());
-
-        var cmdItem = new MenuItem { Header = OperatingSystem.IsMacOS() ? "命令面板（⌘K）" : "命令面板（Ctrl+K）" };
-        cmdItem.Click += (_, _) => OpenCommandPaletteRequested?.Invoke();
-        menu.Items.Add(cmdItem);
-
-        var settingsItem = new MenuItem { Header = OperatingSystem.IsMacOS() ? "打开设置（⌘,）" : "打开设置（Ctrl+,）" };
-        settingsItem.Click += (_, _) => OpenSettingsRequested?.Invoke();
-        menu.Items.Add(settingsItem);
-
-        menu.ShowAt(anchor);
+        var entries = BuildHeaderMoreMenuEntries();
+        var flyout = DshPopupSurface.CreateActionMenuFlyout(entries, PlacementMode.BottomEdgeAlignedRight, minWidth: 216);
+        flyout.ShowAt(anchor);
     }
 
     /// <summary>顶栏的纯图标按钮（Arc Ghost 按钮，28×28，支持焦点环与浅/深色悬停）。</summary>
@@ -2107,6 +3162,8 @@ public sealed class ConversationView : UserControl
         UserMessageItem user => BuildUserMessage(user),
         AssistantMessageItem assistant => BuildAssistantMessage(assistant),
         IpcToolCallItem tool when SkillProjection.IsSkillToolCall(tool) => BuildSkillCard(tool),
+        IpcToolCallItem tool when IsExitPlanModeToolCall(tool) => BuildPlanReviewCard(tool),
+        IpcToolCallItem tool when IsPresentFilesToolCall(tool) => BuildPresentFilesCard(tool),
         IpcToolCallItem tool => BuildToolCall(tool),
         PlanItem plan => BuildPlan(plan),
         NoticeItem notice => BuildNotice(notice),
@@ -2114,6 +3171,344 @@ public sealed class ConversationView : UserControl
 
         // 未知 kind：不崩溃、不丢弃，降级为通用卡片
         _ => BuildUnknown(item),
+    };
+
+    private static bool IsExitPlanModeToolCall(IpcToolCallItem tool) =>
+        string.Equals(tool.ToolName, "exit_plan_mode", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPresentFilesToolCall(IpcToolCallItem tool) =>
+        string.Equals(tool.ToolName, "present_files", StringComparison.OrdinalIgnoreCase);
+
+    private Control BuildPlanReviewCard(IpcToolCallItem tool)
+    {
+        var planMarkdown = ExtractJsonStringField(tool.ResultText, "plan")
+            ?? ExtractJsonStringField(tool.ArgumentsJson, "plan")
+            ?? tool.ResultText
+            ?? "正在整理实施方案…";
+
+        var decision = _planReviewDecisions.TryGetValue(tool.Id, out var d) ? d : null;
+        var badgeText = decision switch
+        {
+            "approved" => "已批准",
+            "revised" => "待修改",
+            _ => tool.Status == DougongDesktop.Ipc.ToolCallStatus.Succeeded ? "待确认" : "生成中",
+        };
+
+        var icon = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.ClipboardCheck,
+            Size = 15,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(icon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.Accent);
+
+        var titleText = new TextBlock
+        {
+            Text = "计划审阅",
+            FontSize = 13.5,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(titleText, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        var statusLabel = new TextBlock
+        {
+            Text = badgeText,
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(statusLabel, TextBlock.ForegroundProperty, () =>
+            decision == "approved" ? DshTheme.Success : DshTheme.Accent);
+        var statusPill = new Border
+        {
+            Padding = new Thickness(7, 2),
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = statusLabel,
+        };
+        DshTheme.Bind(statusPill, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(statusPill, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+
+        var header = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 8,
+        };
+        Grid.SetColumn(icon, 0);
+        Grid.SetColumn(titleText, 1);
+        Grid.SetColumn(statusPill, 2);
+        header.Children.Add(icon);
+        header.Children.Add(titleText);
+        header.Children.Add(statusPill);
+
+        var planBody = new TextBlock
+        {
+            Text = planMarkdown,
+            FontSize = 12.5,
+            LineHeight = 19,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        DshTheme.Bind(planBody, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        var planScroll = new ScrollViewer
+        {
+            MaxHeight = 320,
+            Content = planBody,
+        };
+
+        var approveBtn = new TKCode.Arc.Button
+        {
+            Variant = TKCode.Arc.ButtonVariant.Primary,
+            Size = TKCode.Arc.ControlSize.Small,
+            Content = decision == "approved" ? "已批准" : "批准并开始实施",
+            IsEnabled = decision != "approved",
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(approveBtn, "PlanReviewApproveButton");
+        var capturedToolId = tool.Id;
+        var capturedPlan = planMarkdown;
+        approveBtn.Click += (_, _) =>
+        {
+            _planReviewDecisions[capturedToolId] = "approved";
+            approveBtn.Content = "已批准";
+            approveBtn.IsEnabled = false;
+            statusLabel.Text = "已批准";
+            PlanReviewApproved?.Invoke(capturedPlan);
+        };
+
+        var reviseBtn = new TKCode.Arc.Button
+        {
+            Variant = TKCode.Arc.ButtonVariant.Secondary,
+            Size = TKCode.Arc.ControlSize.Small,
+            Content = "提出修改意见",
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(reviseBtn, "PlanReviewReviseButton");
+        reviseBtn.Click += (_, _) =>
+        {
+            _planReviewDecisions[capturedToolId] = "revised";
+            statusLabel.Text = "待修改";
+            PlanReviewRevisionRequested?.Invoke(capturedPlan);
+        };
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Margin = new Thickness(0, 4, 0, 0),
+            Children = { approveBtn, reviseBtn },
+        };
+
+        var content = new StackPanel
+        {
+            Spacing = 10,
+            Children = { header, planScroll, actions },
+        };
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(14, 12),
+            Margin = new Thickness(0, 4, 0, 4),
+            Child = content,
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(card, $"PlanReviewCard_{tool.Id}");
+        DshTheme.Bind(card, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(card, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        return card;
+    }
+
+    private Control BuildPresentFilesCard(IpcToolCallItem tool)
+    {
+        var files = new List<(string Path, long SizeBytes)>();
+        var missing = new List<string>();
+        string? summary = null;
+
+        if (!string.IsNullOrWhiteSpace(tool.ResultText))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(tool.ResultText);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("summary", out var sEl) && sEl.ValueKind == System.Text.Json.JsonValueKind.String)
+                    summary = sEl.GetString();
+                if (root.TryGetProperty("deliverables", out var delEl) && delEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var d in delEl.EnumerateArray())
+                    {
+                        var p = d.TryGetProperty("path", out var pe) ? pe.GetString() : null;
+                        var sz = d.TryGetProperty("sizeBytes", out var se) && se.TryGetInt64(out var n) ? n : 0L;
+                        if (!string.IsNullOrWhiteSpace(p)) files.Add((p, sz));
+                    }
+                }
+                if (root.TryGetProperty("missing", out var misEl) && misEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var m in misEl.EnumerateArray())
+                    {
+                        var mp = m.GetString();
+                        if (!string.IsNullOrWhiteSpace(mp)) missing.Add(mp);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (files.Count == 0 && missing.Count == 0)
+            return BuildToolCall(tool);
+
+        var icon = new TKCode.Arc.Icons.Lucide.LucideIcon
+        {
+            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.PackageCheck,
+            Size = 15,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(icon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.Success);
+
+        var titleText = new TextBlock
+        {
+            Text = $"本轮交付文件（{files.Count}）",
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(titleText, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        var header = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 7,
+            Children = { icon, titleText },
+        };
+
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(header);
+
+        if (!string.IsNullOrWhiteSpace(summary))
+        {
+            var sumText = new TextBlock
+            {
+                Text = summary,
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            DshTheme.Bind(sumText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+            body.Children.Add(sumText);
+        }
+
+        foreach (var (filePath, sizeBytes) in files)
+        {
+            var fileIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
+            {
+                Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.FileText,
+                Size = 13,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DshTheme.Bind(fileIcon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+            var pathText = new TextBlock
+            {
+                Text = filePath,
+                FontSize = 12,
+                FontFamily = DshTheme.MonoFont,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DshTheme.Bind(pathText, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+            var sizeText = new TextBlock
+            {
+                Text = FormatFileBytes(sizeBytes),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DshTheme.Bind(sizeText, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+
+            var openBtn = new TKCode.Arc.Button
+            {
+                Variant = TKCode.Arc.ButtonVariant.Secondary,
+                Size = TKCode.Arc.ControlSize.Small,
+                Height = 26,
+                MinHeight = 0,
+                Padding = new Thickness(9, 0),
+                Content = "预览",
+            };
+            Avalonia.Automation.AutomationProperties.SetAutomationId(openBtn, $"PresentFileOpenButton_{filePath}");
+            var capturedPath = filePath;
+            openBtn.Click += (_, _) => DeliveredFileOpenRequested?.Invoke(capturedPath);
+
+            var rowGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
+                ColumnSpacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(fileIcon, 0);
+            Grid.SetColumn(pathText, 1);
+            Grid.SetColumn(sizeText, 2);
+            Grid.SetColumn(openBtn, 3);
+            rowGrid.Children.Add(fileIcon);
+            rowGrid.Children.Add(pathText);
+            rowGrid.Children.Add(sizeText);
+            rowGrid.Children.Add(openBtn);
+
+            var rowBorder = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 6),
+                Child = rowGrid,
+            };
+            DshTheme.Bind(rowBorder, Border.BackgroundProperty, () => DshTheme.PageBackground);
+            DshTheme.Bind(rowBorder, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+            body.Children.Add(rowBorder);
+        }
+
+        if (missing.Count > 0)
+        {
+            var warnText = new TextBlock
+            {
+                Text = $"未找到或无权访问：{string.Join("、", missing)}",
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            DshTheme.Bind(warnText, TextBlock.ForegroundProperty, () => DshTheme.Danger);
+            body.Children.Add(warnText);
+        }
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(14, 12),
+            Margin = new Thickness(0, 4, 0, 4),
+            Child = body,
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(card, $"PresentFilesCard_{tool.Id}");
+        DshTheme.Bind(card, Border.BackgroundProperty, () => DshTheme.Layer2);
+        DshTheme.Bind(card, Border.BorderBrushProperty, () => DshTheme.BorderL3);
+        return card;
+    }
+
+    private static string? ExtractJsonStringField(string? json, string key)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && doc.RootElement.TryGetProperty(key, out var val)
+                && val.ValueKind == System.Text.Json.JsonValueKind.String)
+                return val.GetString();
+        }
+        catch { }
+        return null;
+    }
+
+    private static string FormatFileBytes(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
+        _ => $"{bytes / (1024.0 * 1024.0):0.##} MB",
     };
 
     private Control BuildUserMessage(UserMessageItem item)
@@ -2186,6 +3581,9 @@ public sealed class ConversationView : UserControl
         DshTheme.Bind(bubble, Border.BackgroundProperty, () => DshTheme.Bubble);
 
         var actions = new MessageActions(item.Text, item.At);
+        var isLatestItem = _items.Count > 0 && ReferenceEquals(_items[^1], item);
+        if (!isLatestItem)
+            actions.Opacity = 0.42;
 
         var stack = new StackPanel
         {
@@ -2212,8 +3610,14 @@ public sealed class ConversationView : UserControl
                 ConversationMetrics.GapDefault,
                 ConversationMetrics.Gutter,
                 ConversationMetrics.GapDefault),
+            Background = Brushes.Transparent,
             Child = stack,
         };
+        if (!isLatestItem)
+        {
+            container.PointerEntered += (_, _) => actions.Opacity = 1.0;
+            container.PointerExited += (_, _) => actions.Opacity = 0.42;
+        }
 
         // 挂在撑满列宽的 container 上而不是右对齐的 stack 上，避免窗口缩窄后再拉宽时气泡永久锁死在窄宽度
         container.SizeChanged += (_, _) => ApplyBubbleLimit();
@@ -2243,12 +3647,12 @@ public sealed class ConversationView : UserControl
 
         if (item.IsStreaming)
         {
-            // 流式：用 Stream 属性拿"只解析增量"的能力。
-            // Text 每次重设会重解析全文，长回复时明显（实测 500 段后卡顿）。
+            // 流式：用 Stream 属性拿"只解析增量"的能力，并登记供 Update() 就地 Push 而不重建整表。
             var stream = new StreamMark.Avalonia.MarkdownStream(
                 pacing: default, smooth: true, fadeDuration: null, profile: default);
             markdown.Stream = stream;
             stream.Push(item.Text);
+            _liveMarkdownStreams[item.Id] = (stream, item.Text);
         }
         else
         {
@@ -2270,13 +3674,42 @@ public sealed class ConversationView : UserControl
         }
 
         var savedRating = _feedbackRatings.GetValueOrDefault(item.Id, IpcFeedbackRating.None);
-        var feedback = new FeedbackBar(item.Id, item.Text, item.At, savedRating);
+        var turnId = _itemTurn.GetValueOrDefault(item.Id);
+        var isTurnTail = IsTailAssistantOfTurn(item, turnId);
+        var branchAvailable = isTurnTail
+            && (turnId is null || !_turnStatus.TryGetValue(turnId, out var turnState) || turnState != TurnStatus.Running);
+        var turnUsage = isTurnTail && turnId is not null ? _turnUsages.GetValueOrDefault(turnId) : null;
+        var feedback = new FeedbackBar(
+            item.Id,
+            item.Text,
+            item.At,
+            savedRating,
+            readAloudEnabled: _readAloudEnabled,
+            turnId: turnId,
+            isTurnTail: isTurnTail,
+            branchAvailable: branchAvailable,
+            turnUsage: turnUsage);
         feedback.Submitted += (id, rating, reason) =>
         {
             if (rating == IpcFeedbackRating.None) _feedbackRatings.Remove(id);
             else _feedbackRatings[id] = rating;
             FeedbackRequested?.Invoke(id, rating, reason);
         };
+        feedback.ReadAloudRequested += text => ReadAloudRequested?.Invoke(text);
+        var capturedItemText = item.Text;
+        feedback.ContextJumpRequested += _ =>
+        {
+            if (IsDshContextTabAvailable)
+            {
+                ContextView.HighlightMessagePreview(capturedItemText);
+                SelectSessionTab(SessionTabs.Context);
+            }
+            else
+            {
+                SelectSessionTab(SessionTabs.Trajectory);
+            }
+        };
+        feedback.BranchRequested += (tid, id) => BranchRequested?.Invoke(tid, id);
 
         var stack = new StackPanel { Children = { markdown } };
 
@@ -2302,6 +3735,10 @@ public sealed class ConversationView : UserControl
             stack.Children.Add(stoppedBadge);
         }
 
+        DshMotion.AttachOpacityTransition(feedback, DshMotion.Fast);
+        var isLatestAssistant = IsLatestAssistantItem(item);
+        if (!isLatestAssistant)
+            feedback.Opacity = 0.45;
         stack.Children.Add(feedback);
 
         // 相邻 assistant 消息之间 12px（dsh ChatView.module.css:77-93）。
@@ -2312,8 +3749,14 @@ public sealed class ConversationView : UserControl
                 ConversationMetrics.Gutter, ConversationMetrics.GapAssistant,
                 ConversationMetrics.Gutter, ConversationMetrics.GapDefault),
             Padding = new Thickness(2, 4),
+            Background = Brushes.Transparent,
             Child = stack,
         };
+        if (!isLatestAssistant)
+        {
+            container.PointerEntered += (_, _) => feedback.Opacity = 1.0;
+            container.PointerExited += (_, _) => feedback.Opacity = 0.45;
+        }
 
         if (_contextMenus is not null)
         {
@@ -2339,6 +3782,86 @@ public sealed class ConversationView : UserControl
     /// 引擎（这是分层的既定点）。主窗口把它接到 <c>SubmitFeedbackCommand</c>。
     /// </remarks>
     public event Action<string, IpcFeedbackRating, string?>? FeedbackRequested;
+
+    /// <summary>用户点击助手消息朗读按钮（实验性插件 <c>read-aloud</c> 开启时可见）。</summary>
+    public event Action<string>? ReadAloudRequested;
+
+    /// <summary>用户点击助手消息尾行「在新对话中分支」按钮（turnId, itemId）。</summary>
+    public event Action<string?, string>? BranchRequested;
+
+    private bool IsLatestAssistantItem(AssistantMessageItem item)
+    {
+        for (var i = _items.Count - 1; i >= 0; i--)
+        {
+            if (_items[i] is AssistantMessageItem last)
+                return string.Equals(last.Id, item.Id, StringComparison.Ordinal);
+        }
+        return true;
+    }
+
+    private bool IsTailAssistantOfTurn(AssistantMessageItem item, string? turnId)
+    {
+        if (string.IsNullOrEmpty(turnId)) return true;
+        for (var i = _items.Count - 1; i >= 0; i--)
+        {
+            if (_items[i] is AssistantMessageItem a
+                && _itemTurn.TryGetValue(a.Id, out var tid)
+                && string.Equals(tid, turnId, StringComparison.Ordinal))
+            {
+                return string.Equals(a.Id, item.Id, StringComparison.Ordinal);
+            }
+        }
+        return true;
+    }
+
+    private bool _readAloudEnabled;
+    private bool _cotTranslationEnabled;
+    private readonly Dictionary<string, (string SourceText, string TranslatedText, string Provider)> _reasoningTranslations = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _reasoningTranslating = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _reasoningShowOriginal = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _reasoningTranslationErrors = new(StringComparer.Ordinal);
+
+    /// <summary>用户展开思考块且已开启「思考过程机器翻译」时触发（itemId, originalText）。</summary>
+    public event Action<string, string>? ReasoningTranslationRequested;
+
+    /// <summary>当前是否启用了朗读回复按钮。</summary>
+    public bool IsReadAloudEnabled => _readAloudEnabled;
+
+    /// <summary>当前是否启用了思考过程机器翻译。</summary>
+    public bool IsCotTranslationEnabled => _cotTranslationEnabled;
+
+    /// <summary>切换朗读回复按钮显隐，并即时同步当前对话中的所有反馈条。</summary>
+    public void SetReadAloudEnabled(bool enabled)
+    {
+        _readAloudEnabled = enabled;
+        foreach (var bar in this.GetVisualDescendants().OfType<FeedbackBar>())
+            bar.SetReadAloudVisible(enabled);
+    }
+
+    /// <summary>切换思考过程机器翻译开关，保留原文不变并在展开区即时刷新译文/原文切换条。</summary>
+    public void SetCotTranslationEnabled(bool enabled)
+    {
+        if (_cotTranslationEnabled == enabled) return;
+        _cotTranslationEnabled = enabled;
+        Refresh();
+    }
+
+    /// <summary>写入宿主返回的思考过程翻译结果并刷新对应条目（原文始终保留在 Session 中）。</summary>
+    public void ApplyReasoningTranslation(string itemId, string? translatedText, string? provider, string? error)
+    {
+        _reasoningTranslating.Remove(itemId);
+        if (!string.IsNullOrWhiteSpace(error) || string.IsNullOrWhiteSpace(translatedText))
+        {
+            _reasoningTranslationErrors[itemId] = string.IsNullOrWhiteSpace(error) ? "翻译返回空结果。" : error;
+        }
+        else
+        {
+            var sourceText = _items.OfType<ReasoningItem>().FirstOrDefault(r => r.Id == itemId)?.Text ?? string.Empty;
+            _reasoningTranslationErrors.Remove(itemId);
+            _reasoningTranslations[itemId] = (sourceText, translatedText, provider ?? "bing");
+        }
+        Refresh();
+    }
 
     /// <summary>工具输出超过这么多行就折叠。</summary>
     /// <remarks>
@@ -2518,52 +4041,34 @@ public sealed class ConversationView : UserControl
 
     private Control BuildEmptyHero()
     {
-        // 对齐 DSH HeroShell.module.css:41-76（26/32 wt500 标题 + 右上角 12px 胶囊预览版徽章）
-        var logo = new TKCode.Arc.Icons.Lucide.LucideIcon
+        // 品牌标志 + 克制主标题，移除无交互装饰性胶囊（遵循 gemini-frontend-design 零视觉冗余规范）
+        var logo = new Image
         {
-            Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Sparkles,
-            Size = 26,
+            Width = 28,
+            Height = 28,
+            Stretch = Stretch.Uniform,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        DshTheme.Bind(logo, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelPrimary);
+        DshTheme.Bind(logo, () => logo.Source = BrandAssets.Symbol(DshTheme.IsDark));
 
         var title = new TextBlock
         {
             Text = "探索未至之境",
             FontSize = 26,
             FontWeight = FontWeight.Medium,
+            LetterSpacing = -0.3,
             VerticalAlignment = VerticalAlignment.Center,
         };
         DshTheme.Bind(title, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
 
-        var badgeText = new TextBlock
-        {
-            Text = "预览版",
-            FontSize = 12,
-            FontWeight = FontWeight.Medium,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        DshTheme.Bind(badgeText, TextBlock.ForegroundProperty, () => DshTheme.Accent);
-
-        var badge = new Border
-        {
-            Padding = new Thickness(7, 1),
-            CornerRadius = new CornerRadius(999),
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 2, 0, 0),
-            Child = badgeText,
-        };
-        DshTheme.Bind(badge, Border.BackgroundProperty, () => DshTheme.WithAlpha(DshTheme.Accent, 32));
-
-        // 对齐 DSH HeroShell.module.css:19-20 & ConversationRoot.module.css:685-687（标题与工作区行间距 12px）
         return new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 10,
+            Spacing = 12,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 0, 14),
-            Children = { logo, title, badge },
+            Margin = new Thickness(0, 0, 0, 16),
+            Children = { logo, title },
         };
     }
 
@@ -2584,14 +4089,11 @@ public sealed class ConversationView : UserControl
     private void ScrollToBottom()
     {
         _stickToBottom = true;
+        _compensationRounds = 0;
+        _jumpToBottomGuardUntilUtc = DateTimeOffset.UtcNow.AddMilliseconds(140);
         _scrollToBottom.IsVisible = false;
-
-        // 用 ScrollToEnd 而不是自己算 Offset。
-        //
-        // 自己算的版本会**静默失败**：Extent 还没测量完时算出的目标是旧值，
-        // 赋值后看起来"滚了"，实际停在上一版底部（实测距底 572px）。
-        // ScrollToEnd 是控件自己的滚动入口，它会等布局就绪再滚。
-        _scroll.ScrollToEnd();
+        PerformProgrammaticScrollToBottom();
+        QueueScrollToBottom();
     }
 
     private static Control BuildToolCall(IpcToolCallItem item)
@@ -3085,6 +4587,7 @@ public sealed class ConversationView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Background = DshTheme.Brush(DshTheme.BorderL4),
         };
+        DshMotion.AttachHoverSurfaceTransition(bar);
 
         var mark = new Border
         {
@@ -3174,10 +4677,51 @@ public sealed class ConversationView : UserControl
         RefreshTurnRail();
     }
 
+    /// <summary>滚动时实时同步右侧 TurnRail 激活刻度（仅采样已渲染容器，绝不触发重排）。</summary>
+    private void SyncActiveTurnFromScroll(double scrollOffset)
+    {
+        if (_turnMarks.Count <= 1 || _roots.Count == 0 || _scroll.Content is not Control scrollContent)
+            return;
+
+        string? visibleTurnId = null;
+        var probeY = scrollOffset + 84;
+        for (var i = 0; i < _roots.Count; i++)
+        {
+            var container = _list.ContainerFromIndex(i);
+            if (container is null) continue;
+            var pos = container.TranslatePoint(default, scrollContent);
+            if (pos is null) continue;
+            var turnId = TurnIdOf(FirstItem(_roots[i]));
+            if (string.IsNullOrEmpty(turnId)) continue;
+            if (pos.Value.Y <= probeY)
+                visibleTurnId = turnId;
+            else
+                break;
+        }
+
+        if (string.IsNullOrEmpty(visibleTurnId) || string.Equals(visibleTurnId, _currentTurnId, StringComparison.Ordinal))
+            return;
+
+        _currentTurnId = visibleTurnId;
+        foreach (var (turnId, markControl) in _turnMarks)
+        {
+            var active = string.Equals(turnId, _currentTurnId, StringComparison.Ordinal);
+            var isLoaded = _historyWindow.IsTurnLoaded(turnId);
+            var markState = active
+                ? TurnMarkState.Active
+                : isLoaded ? TurnMarkState.Resting : TurnMarkState.Unloaded;
+            ApplyTurnMarkState(markControl, markState, active);
+        }
+    }
+
     /// <summary>把一个刻度拨到指定状态。</summary>
     private static void ApplyTurnMarkState(Border mark, TurnMarkState state, bool active)
     {
-        mark.RenderTransform = new Avalonia.Media.ScaleTransform(TurnRail.ScaleFor(state), 1);
+        var targetScale = TurnRail.ScaleFor(state);
+        if (mark.RenderTransform is Avalonia.Media.ScaleTransform scale)
+            scale.ScaleX = targetScale;
+        else
+            mark.RenderTransform = new Avalonia.Media.ScaleTransform(targetScale, 1);
 
         var bar = mark.Child as Border ?? mark;
         bar.Background = DshTheme.Brush(state switch
@@ -3264,15 +4808,140 @@ public sealed class ConversationView : UserControl
         // 这时用一行占位，而不是把整段正文摊开。
         var collapsedLabel = preview ?? "思考中";
 
+        var expanded = _expandedReasoning.Contains(item.Id);
+
+        var hasEntry = _reasoningTranslations.TryGetValue(item.Id, out var cachedTr);
+        var hasValidTranslation = _cotTranslationEnabled
+            && hasEntry
+            && string.Equals(cachedTr.SourceText, item.Text, StringComparison.Ordinal);
+        var showingOriginal = _reasoningShowOriginal.Contains(item.Id);
+        var isTranslating = _cotTranslationEnabled && _reasoningTranslating.Contains(item.Id);
+        var translationError = _cotTranslationEnabled && _reasoningTranslationErrors.TryGetValue(item.Id, out var trErr)
+            ? trErr
+            : null;
+
+        if (expanded && _cotTranslationEnabled && !item.IsStreaming && !hasValidTranslation && !isTranslating && translationError is null)
+        {
+            _reasoningTranslating.Add(item.Id);
+            isTranslating = true;
+            ReasoningTranslationRequested?.Invoke(item.Id, item.Text);
+        }
+
+        var displayBodyText = hasValidTranslation && !showingOriginal
+            ? cachedTr.TranslatedText
+            : item.Text;
+
         var body = new TextBlock
         {
-            Text = item.Text,
+            Text = displayBodyText,
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
             FontStyle = FontStyle.Italic,
             Margin = new Thickness(0, 4, 0, 0),
         };
         DshTheme.Bind(body, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        Border? cotBar = null;
+        TextBlock? cotStatusLabel = null;
+        Avalonia.Controls.Button? cotToggleBtn = null;
+        if (_cotTranslationEnabled)
+        {
+            var providerLabel = hasValidTranslation
+                ? (cachedTr.Provider.ToLowerInvariant() switch
+                {
+                    "bing" => "Bing",
+                    "google" => "Google",
+                    "llm" => "模型",
+                    _ => cachedTr.Provider,
+                })
+                : string.Empty;
+
+            var statusLabel = new TextBlock
+            {
+                Text = isTranslating
+                    ? "正在翻译思考过程…"
+                    : translationError is not null
+                        ? $"翻译失败：{translationError}"
+                        : hasValidTranslation
+                            ? (showingOriginal ? "当前显示原文" : $"思考译文 · {providerLabel}")
+                            : "展开时自动翻译思考过程",
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            DshTheme.Bind(statusLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+            cotStatusLabel = statusLabel;
+
+            var toggleBtn = new Avalonia.Controls.Button
+            {
+                Content = translationError is not null
+                    ? "重试翻译"
+                    : hasValidTranslation
+                        ? (showingOriginal ? "查看译文" : "查看原文")
+                        : "立即翻译",
+                FontSize = 11,
+                Padding = new Thickness(6, 2),
+                Background = Avalonia.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+                IsVisible = !isTranslating && !item.IsStreaming,
+            };
+            cotToggleBtn = toggleBtn;
+            DshTheme.Bind(toggleBtn, Avalonia.Controls.Button.BorderBrushProperty, () => DshTheme.BorderL3);
+            DshTheme.Bind(toggleBtn, Avalonia.Controls.Button.ForegroundProperty, () => DshTheme.LabelSecondary);
+            AutomationProperties.SetAutomationId(toggleBtn, $"CotToggleOriginalButton_{item.Id}");
+            toggleBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                if (translationError is not null || !hasValidTranslation)
+                {
+                    _reasoningTranslationErrors.Remove(item.Id);
+                    _reasoningShowOriginal.Remove(item.Id);
+                    _reasoningTranslating.Add(item.Id);
+                    ReasoningTranslationRequested?.Invoke(item.Id, item.Text);
+                    Refresh();
+                }
+                else
+                {
+                    if (_reasoningShowOriginal.Contains(item.Id))
+                        _reasoningShowOriginal.Remove(item.Id);
+                    else
+                        _reasoningShowOriginal.Add(item.Id);
+                    Refresh();
+                }
+            };
+
+            var barGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                ColumnSpacing = 6,
+            };
+            var langIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
+            {
+                Kind = TKCode.Arc.Icons.Lucide.LucideIconKind.Languages,
+                Size = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DshTheme.Bind(langIcon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
+            Grid.SetColumn(langIcon, 0);
+            Grid.SetColumn(statusLabel, 1);
+            Grid.SetColumn(toggleBtn, 2);
+            barGrid.Children.Add(langIcon);
+            barGrid.Children.Add(statusLabel);
+            barGrid.Children.Add(toggleBtn);
+
+            cotBar = new Border
+            {
+                Margin = new Thickness(0, 4, 0, 2),
+                Padding = new Thickness(6, 3),
+                CornerRadius = new CornerRadius(5),
+                Child = barGrid,
+                IsVisible = expanded,
+            };
+            cotBar.PointerPressed += (_, e) => e.Handled = true;
+            DshTheme.Bind(cotBar, Border.BackgroundProperty, () => DshTheme.Layer2);
+        }
 
         var previewText = new TextBlock
         {
@@ -3293,7 +4962,6 @@ public sealed class ConversationView : UserControl
         };
         DshTheme.Bind(brainIcon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
 
-        var expanded = _expandedReasoning.Contains(item.Id);
         var chevron = new TKCode.Arc.Icons.Lucide.LucideIcon
         {
             Kind = expanded
@@ -3317,7 +4985,9 @@ public sealed class ConversationView : UserControl
         row.Children.Add(previewText);
         row.Children.Add(chevron);
 
-        var content = new StackPanel { Children = { row, body } };
+        var content = new StackPanel { Children = { row } };
+        if (cotBar is not null) content.Children.Add(cotBar);
+        content.Children.Add(body);
         body.IsVisible = expanded;
 
         var host = new Border
@@ -3340,10 +5010,25 @@ public sealed class ConversationView : UserControl
             if (nowExpanded) _expandedReasoning.Add(item.Id);
 
             body.IsVisible = nowExpanded;
+            if (cotBar is not null) cotBar.IsVisible = nowExpanded;
             row.IsVisible = !nowExpanded;
             chevron.Kind = nowExpanded
                 ? TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronDown
                 : TKCode.Arc.Icons.Lucide.LucideIconKind.ChevronRight;
+
+            if (nowExpanded && _cotTranslationEnabled && !item.IsStreaming)
+            {
+                var stillValid = _reasoningTranslations.TryGetValue(item.Id, out var c)
+                    && string.Equals(c.SourceText, item.Text, StringComparison.Ordinal);
+                if (!stillValid && !_reasoningTranslating.Contains(item.Id))
+                {
+                    _reasoningTranslationErrors.Remove(item.Id);
+                    _reasoningTranslating.Add(item.Id);
+                    if (cotStatusLabel is not null) cotStatusLabel.Text = "正在翻译思考过程…";
+                    if (cotToggleBtn is not null) cotToggleBtn.IsVisible = false;
+                    ReasoningTranslationRequested?.Invoke(item.Id, item.Text);
+                }
+            }
         }
 
         host.PointerPressed += (_, e) =>
