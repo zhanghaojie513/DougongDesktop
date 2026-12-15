@@ -559,8 +559,9 @@ public sealed class NuGetPluginInstaller : IDisposable
                 return Fail($"包清单 {canonicalId} {canonicalVersion} 与所选包 {expectedPackageId} {expectedVersion} 不符。");
 
             var selected = SelectBestPayloadEntries(archive.Entries);
-            if (selected.Entries.Count == 0)
-                return Fail($"包 {canonicalId} {canonicalVersion} 中未找到与当前 .NET 运行时兼容的 lib/ 程序集。");
+            var skillEntries = SelectSkillPayloadEntries(archive.Entries);
+            if (selected.Entries.Count == 0 && skillEntries.Count == 0)
+                return Fail($"包 {canonicalId} {canonicalVersion} 中未找到兼容的 lib/ 程序集或 skills/ 技能文件。");
 
             var rootFull = Path.GetFullPath(installRoot);
             Directory.CreateDirectory(rootFull);
@@ -570,8 +571,9 @@ public sealed class NuGetPluginInstaller : IDisposable
 
             long totalExtracted = 0;
             var extractedDlls = 0;
+            var extractedSkills = 0;
 
-            foreach (var (entry, relativePath) in selected.Entries)
+            foreach (var (entry, relativePath) in selected.Entries.Concat(skillEntries))
             {
                 var destPath = ResolveSafeExtractPath(stagingDir, relativePath);
                 var destParent = Path.GetDirectoryName(destPath);
@@ -584,10 +586,12 @@ public sealed class NuGetPluginInstaller : IDisposable
 
                 if (destPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                     extractedDlls++;
+                if (string.Equals(Path.GetFileName(destPath), "SKILL.md", StringComparison.OrdinalIgnoreCase))
+                    extractedSkills++;
             }
 
-            if (extractedDlls == 0)
-                return Fail($"包 {canonicalId} {canonicalVersion} 解包后不含任何 .dll 程序集。");
+            if (extractedDlls == 0 && extractedSkills == 0)
+                return Fail($"包 {canonicalId} {canonicalVersion} 解包后不含任何 .dll 程序集或 SKILL.md 技能。");
 
             var packageRootDir = Path.Combine(rootFull, canonicalId.ToLowerInvariant());
             var finalVersionDir = Path.Combine(packageRootDir, canonicalVersion.ToLowerInvariant());
@@ -602,7 +606,7 @@ public sealed class NuGetPluginInstaller : IDisposable
                 Title: nuspec?.Title,
                 Authors: nuspec?.Authors,
                 Description: nuspec?.Description,
-                TargetFramework: selected.TargetFramework);
+                TargetFramework: string.IsNullOrEmpty(selected.TargetFramework) ? null : selected.TargetFramework);
 
             var manifestPath = Path.Combine(stagingDir, ManifestFileName);
             File.WriteAllText(manifestPath, JsonSerializer.Serialize(installedPkg, JsonOptions));
@@ -864,6 +868,29 @@ public sealed class NuGetPluginInstaller : IDisposable
             return (bestTfm, byTfm[bestTfm]);
 
         return (string.Empty, []);
+    }
+
+    /// <summary>提取包内 <c>skills/</c>、<c>content/skills/</c> 或 <c>contentFiles/any/any/skills/</c> 技能资产。</summary>
+    internal static List<(ZipArchiveEntry Entry, string RelativePath)> SelectSkillPayloadEntries(
+        IReadOnlyCollection<ZipArchiveEntry> entries)
+    {
+        var result = new List<(ZipArchiveEntry, string)>();
+        foreach (var entry in entries)
+        {
+            if (string.IsNullOrEmpty(entry.Name)) continue;
+            var norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+            string? rel = null;
+            if (norm.StartsWith("skills/", StringComparison.OrdinalIgnoreCase))
+                rel = norm;
+            else if (norm.StartsWith("content/skills/", StringComparison.OrdinalIgnoreCase))
+                rel = norm["content/".Length..];
+            else if (norm.StartsWith("contentFiles/any/any/skills/", StringComparison.OrdinalIgnoreCase))
+                rel = norm["contentFiles/any/any/".Length..];
+
+            if (!string.IsNullOrWhiteSpace(rel))
+                result.Add((entry, rel));
+        }
+        return result;
     }
 
     internal static string? PickBestCompatibleTfm(IEnumerable<string> availableTfms)

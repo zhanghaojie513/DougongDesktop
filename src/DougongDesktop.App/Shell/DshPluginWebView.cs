@@ -1,7 +1,10 @@
+using System.Net.Http;
 using System.Text.Json;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Threading;
 using DougongDesktop.App.Services;
 
 namespace DougongDesktop.App.Shell;
@@ -11,11 +14,15 @@ namespace DougongDesktop.App.Shell;
 /// 在 Avalonia 内直接嵌入系统原生 <see cref="NativeWebViewHost"/>（macOS <c>WKWebView</c>），
 /// 加载 Sidecar 本地环回网关（<c>http://127.0.0.1:&lt;port&gt;/</c>）上运行的真实插件自带
 /// <c>lib/client.js</c> React 界面，支持任意 DSH 第三方插件（如 <c>dsh-context</c>、
-/// <c>dsh-media-desk</c>、<c>dsh-guizang-design</c> 等），并与宿主实时同步会话与明暗主题。
+/// <c>dsh-image-gen</c>、<c>dsh-media-desk</c> 等），并与宿主实时同步会话、明暗主题与内嵌配置页高度。
 /// </summary>
 public sealed class DshPluginWebView : UserControl, IDisposable
 {
+    private static readonly HttpClient HeightProbeHttp = new() { Timeout = TimeSpan.FromSeconds(2) };
+
     private readonly NativeWebViewHost _webView = new();
+    private DispatcherTimer? _heightPollTimer;
+    private bool _heightPollInFlight;
     private string? _clientHostUrl;
     private string? _bundleName;
     private string? _slotName;
@@ -24,6 +31,9 @@ public sealed class DshPluginWebView : UserControl, IDisposable
     private string? _loadedUrl;
     private string? _loadedBundleKey;
     private bool _disposed;
+
+    /// <summary>是否根据前端宿主上报的 <c>ResizeObserver</c> 内容高度自动伸缩（用于详情页内嵌配置区 <c>plugins.bundle.config</c>）。</summary>
+    public bool AutoSizeHeight { get; set; }
 
     public DshPluginWebView()
     {
@@ -35,7 +45,13 @@ public sealed class DshPluginWebView : UserControl, IDisposable
         _webView.HorizontalAlignment = HorizontalAlignment.Stretch;
         _webView.VerticalAlignment = VerticalAlignment.Stretch;
         AutomationProperties.SetAutomationId(_webView, "DshPluginNativeWebView");
-        _webView.AttachmentChanged += () => LiveAttachmentChanged?.Invoke();
+        _webView.AttachmentChanged += () =>
+        {
+            SyncHeightPolling();
+            LiveAttachmentChanged?.Invoke();
+        };
+        AttachedToVisualTree += (_, _) => SyncHeightPolling();
+        DetachedFromVisualTree += (_, _) => StopHeightPolling();
 
         Content = _webView;
     }
@@ -95,6 +111,7 @@ public sealed class DshPluginWebView : UserControl, IDisposable
         _loadedBundleKey = bundleKey;
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
             _webView.Navigate(uri);
+        SyncHeightPolling();
         LiveAttachmentChanged?.Invoke();
     }
 
@@ -175,10 +192,70 @@ public sealed class DshPluginWebView : UserControl, IDisposable
         _webView.EvaluateJavaScript($"window.__DSH_HOST_UPDATE__?.({payload});");
     }
 
+    private void SyncHeightPolling()
+    {
+        if (_disposed || !AutoSizeHeight || !_webView.IsNativeAttached || string.IsNullOrWhiteSpace(_clientHostUrl) || string.IsNullOrWhiteSpace(_bundleName))
+        {
+            StopHeightPolling();
+            return;
+        }
+
+        if (_heightPollTimer is null)
+        {
+            _heightPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
+            _heightPollTimer.Tick += (_, _) => _ = PollReportedHeightAsync();
+        }
+        if (!_heightPollTimer.IsEnabled)
+            _heightPollTimer.Start();
+    }
+
+    private void StopHeightPolling()
+    {
+        _heightPollTimer?.Stop();
+    }
+
+    private async Task PollReportedHeightAsync()
+    {
+        if (_disposed || !AutoSizeHeight || _heightPollInFlight || !_webView.IsNativeAttached)
+            return;
+        var host = _clientHostUrl;
+        var bundle = _bundleName;
+        var slot = _slotName;
+        var slotId = _slotId ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(bundle) || string.IsNullOrWhiteSpace(slot))
+            return;
+
+        _heightPollInFlight = true;
+        try
+        {
+            var probeUrl = $"{host}/__dsh_host__/slot-height?bundle={Uri.EscapeDataString(bundle)}&slot={Uri.EscapeDataString(slot)}&id={Uri.EscapeDataString(slotId)}";
+            using var res = await HeightProbeHttp.GetAsync(probeUrl).ConfigureAwait(false);
+            if (!res.IsSuccessStatusCode) return;
+            var json = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("height", out var hEl) && hEl.ValueKind == JsonValueKind.Number)
+            {
+                var clamped = Math.Clamp(hEl.GetDouble(), 240, 2600);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_disposed || !AutoSizeHeight) return;
+                    if (double.IsNaN(Height) || Math.Abs(Height - clamped) >= 4)
+                        Height = clamped;
+                });
+            }
+        }
+        catch { }
+        finally
+        {
+            _heightPollInFlight = false;
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        StopHeightPolling();
         _webView.Dispose();
     }
 }

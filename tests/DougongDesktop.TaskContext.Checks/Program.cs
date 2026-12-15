@@ -253,7 +253,7 @@ try
         && compressionClient.Calls.Last().Last().Text == "exact current");
 
     AppBuilder.Configure<DougongDesktop.App.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).UseSkia()
-        .UseArc(arc => arc.UseArcControls().UseArcSpecial().UseArcBlocks().UseArcDock().UseArcMarkdown().UseArcHighlighting()).SetupWithoutStarting();
+        .UseArc(arc => arc.UseArcControls().UseArcSpecialAi().UseArcBlocksApp().UseArcBlocksAi().UseArcDock().UseArcMarkdown().UseArcHighlighting().UseArcCodeEditor()).SetupWithoutStarting();
     var connectorView = new PluginsView();
     connectorView.SetMcpServers(genericConnectors);
     McpServerConfig? addedConnector = null;

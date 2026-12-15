@@ -168,7 +168,9 @@ public static class WorkspaceDiff
                 LinesRemoved: removed,
                 UnifiedDiff: unified,
                 IsBinary: false,
-                Truncated: truncated));
+                Truncated: truncated,
+                BeforeText: change.Kind == ChangeKind.Added ? string.Empty : beforeText,
+                AfterText: change.Kind == ChangeKind.Deleted ? string.Empty : afterText));
         }
 
         return results;

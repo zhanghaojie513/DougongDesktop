@@ -30,6 +30,9 @@ public sealed class DeliverableCard : UserControl
     /// <summary>用户点击某份文件的「预览」按钮（参数为相对工作区路径）。</summary>
     public event Action<string>? OpenFileRequested;
 
+    /// <summary>用户点击某份文件的「对比」按钮，在右栏 <c>DiffEditor</c> 中展开完整差异对比。</summary>
+    public event Action<DeliverableFileView>? InspectDiffRequested;
+
     /// <summary>用户点击收起/关闭按钮（仅在允许关闭的附着卡片形态下触发）。</summary>
     public event Action? DismissRequested;
 
@@ -207,6 +210,22 @@ public sealed class DeliverableCard : UserControl
             };
             diffButton.Click += (_, _) => ToggleDiff(capturedPath);
             actions.Children.Add(diffButton);
+        }
+
+        if (file.HasDiffTexts)
+        {
+            var capturedFile = file;
+            var compareButton = new ArcButton
+            {
+                Content = "对比",
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            ToolTip.SetTip(compareButton, "在 DiffEditor 中并排/行内对比");
+            AutomationProperties.SetName(compareButton, $"对比 {file.Path}");
+            compareButton.Click += (_, _) => InspectDiffRequested?.Invoke(capturedFile);
+            actions.Children.Add(compareButton);
         }
 
         if (file.CanOpenPreview)

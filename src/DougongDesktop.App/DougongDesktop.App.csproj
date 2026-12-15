@@ -12,6 +12,8 @@
     <!-- 明确关闭 AOT：不是忘记开，是为了支持 UI 插件 -->
     <PublishAot>false</PublishAot>
     <IsAotCompatible>false</IsAotCompatible>
+    <!-- Arc 1.3.3+ 源生成按需注册：仅注册项目实际用到的控件/主题/令牌（减少冷启动样式注册开销） -->
+    <ArcAutoRegister>true</ArcAutoRegister>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,8 +29,9 @@
 
     <PackageReference Include="TKCode.Arc" />
     <PackageReference Include="TKCode.Arc.Fonts" />
-    <PackageReference Include="TKCode.Arc.Special" />
-    <PackageReference Include="TKCode.Arc.Blocks" />
+    <PackageReference Include="TKCode.Arc.Special.Ai" />
+    <PackageReference Include="TKCode.Arc.Blocks.App" />
+    <PackageReference Include="TKCode.Arc.Blocks.Ai" />
     <!-- 终端：Ghostty 内核 + PTY + IME，P8f 的终端直接用 TerminalView。
          Icons.Lucide：图标集，不必自己画。
          **Workflow 已移除**：引用过但代码里从未用到 WorkflowCanvas
@@ -39,6 +42,8 @@
     <PackageReference Include="TKCode.Arc.Highlighting" />
     <!-- Dock：右栏的分裂标签树（P8e E4） -->
     <PackageReference Include="TKCode.Arc.Dock" />
+    <!-- CodeEditor：右栏文件预览（PieceTree / Monarch / 查找 / Minimap / 折叠） -->
+    <PackageReference Include="TKCode.Arc.Editor.Controls" />
 
     <!-- 只在 Debug 构建里引用：Release 包不该带调试探针 -->
     <PackageReference Include="TKCode.Spyglass.Agent" Condition="'$(Configuration)' == 'Debug'" />

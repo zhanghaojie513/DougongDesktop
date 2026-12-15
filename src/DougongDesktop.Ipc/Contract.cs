@@ -301,6 +301,7 @@ public enum NoticeLevel
 // 桌面端自有
 [JsonDerivedType(typeof(ListDirectoryCommand), "fs/list")]
 [JsonDerivedType(typeof(ReadFileCommand), "fs/read")]
+[JsonDerivedType(typeof(WriteFileCommand), "fs/write")]
 [JsonDerivedType(typeof(SubmitFeedbackCommand), "feedback/submit")]
 [JsonDerivedType(typeof(RespondUserQuestionCommand), "question/respond")]
 [JsonDerivedType(typeof(UpdateGoalCommand), "goal/update")]
@@ -500,6 +501,7 @@ public sealed record CancelSubagentCommand : ClientCommand
 // 桌面端自有
 [JsonDerivedType(typeof(DirectoryListedEvent), "fs/listed")]
 [JsonDerivedType(typeof(FileReadEvent), "fs/file")]
+[JsonDerivedType(typeof(FileSavedEvent), "fs/saved")]
 [JsonDerivedType(typeof(WorkspaceChangedEvent), "fs/changed")]
 [JsonDerivedType(typeof(UserQuestionRequestedEvent), "question/requested")]
 [JsonDerivedType(typeof(GoalUpdatedEvent), "goal/updated")]
@@ -799,7 +801,9 @@ public sealed record SessionSnapshot(
     long Sequence,
     IReadOnlyList<TurnSnapshot> Turns,
     bool IsRunning,
-    string? ModelName);
+    string? ModelName,
+    string? AgentPresetId = null,
+    string? AgentPresetName = null);
 
 /// <summary>一个回合的快照。</summary>
 /// <remarks>
@@ -820,7 +824,9 @@ public sealed record SessionSummary(
     string Workspace,
     DateTimeOffset UpdatedAt,
     int ItemCount,
-    bool HasPendingApproval);
+    bool HasPendingApproval,
+    string? AgentPresetId = null,
+    string? AgentPresetName = null);
 
 // ─────────────────────────────────────────────────────────────
 // 审批

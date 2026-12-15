@@ -24,9 +24,9 @@
 
 检索采用本地词语匹配和中文相邻字匹配，默认最多返回 5 条、合计 6000 字符。历史资料应结合当前项目文件和指令使用。
 
-## 本地 SDK 开发包
+## NuGet 来源与本地 SDK 联调
 
-项目决策记忆随 `0.2.0-alpha.3` 发布，桌面端已从 nuget.org 恢复验证。当前桌面端依赖已升级到待发布的 `0.2.0-alpha.5`，包含自动上下文；发布前本地恢复步骤见 [上下文集成](task-context.md)。以下本地打包步骤仅用于 SDK 开发联调；新改动应使用独立预览版本号。
+项目决策记忆随 `0.2.0-alpha.3` 发布；当前桌面端依赖已直接从公开源 `nuget.org` 升级并验证至 **`0.2.0-alpha.6`**（含自动上下文与连接器加固），日常构建无需本地包源。以下本地打包步骤仅用于 SDK 未发布改动的开发联调；新改动应使用独立预览版本号：
 
 ```bash
 # dougong 仓库根目录
@@ -37,7 +37,7 @@ dotnet restore DougongDesktop.slnx --source ../dougong/artifacts/project-memory 
 dotnet build DougongDesktop.slnx -c Release
 ```
 
-当前版本的公开 NuGet 发布仍待后续执行。桌面端保持 NuGet 包引用，与 SDK 仓库通过包产物交换接口。
+桌面端保持 NuGet 包引用，与 SDK 仓库通过包产物交换接口。
 
 ## 验证
 

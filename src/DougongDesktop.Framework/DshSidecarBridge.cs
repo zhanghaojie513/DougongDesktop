@@ -54,6 +54,7 @@ public sealed class DshSidecarBridge : IAsyncDisposable
     private Task? _readLoop;
     private long _reqSeq;
     private bool _disposed;
+    private string? _lastBundleTargetSignature;
 
     private volatile IReadOnlyList<DshSidecarToolDescriptor> _tools = [];
     private volatile IReadOnlyList<DshSidecarSkillDescriptor> _skills = [];
@@ -103,8 +104,10 @@ public sealed class DshSidecarBridge : IAsyncDisposable
     /// <summary>
     /// 按当前已启用的 DSH Bundle 清单启动或热重载 Sidecar。
     /// 若没有任何启用的 Bundle，则保持待机（零额外进程与内存开销）并清空已注册表。
+    /// 当 <paramref name="restartProcess"/> 为 true，或检测到任意 Bundle 的符号链接真实目录/版本已变化（如 pnpm 升级替换 `.pnpm/pkg@old`）时，
+    /// 会主动重启 Node Sidecar 进程以彻底清除 V8 ESM 图与 Node 内部 realpath 缓存，避免升级后报 ENOENT。
     /// </summary>
-    public async Task ReloadAsync(CancellationToken ct = default)
+    public async Task ReloadAsync(CancellationToken ct = default, bool restartProcess = false)
     {
         if (_disposed) return;
 
@@ -118,6 +121,7 @@ public sealed class DshSidecarBridge : IAsyncDisposable
                 _skills = [];
                 _commands = [];
                 ClientHostUrl = null;
+                _lastBundleTargetSignature = null;
                 await StopProcessLockedAsync().ConfigureAwait(false);
                 _pluginManager.UpdateRuntimeState("idle", null, new Dictionary<string, DshBundleRuntimeOverlay>(), null);
                 return;
@@ -130,6 +134,21 @@ public sealed class DshSidecarBridge : IAsyncDisposable
                 return;
             }
 
+            var resolvedTargets = targets
+                .Select(t => (
+                    t.Name,
+                    PackageDir: ResolveCanonicalPath(t.PackageDir),
+                    PatchPath: ResolveCanonicalPath(t.PatchPath)))
+                .ToArray();
+            var targetSignature = ComputeTargetSignature(resolvedTargets);
+            var mustRestart = restartProcess
+                || (_lastBundleTargetSignature is not null
+                    && !string.Equals(_lastBundleTargetSignature, targetSignature, StringComparison.Ordinal));
+            if (mustRestart && _process is { HasExited: false })
+            {
+                await StopProcessLockedAsync().ConfigureAwait(false);
+            }
+
             _pluginManager.UpdateRuntimeState("starting", null);
             var started = await EnsureProcessStartedLockedAsync().ConfigureAwait(false);
             if (!started) return;
@@ -140,7 +159,7 @@ public sealed class DshSidecarBridge : IAsyncDisposable
                 profileDir = _pluginManager.ProfileDirectory,
                 sessionsDir = Path.Combine(profileParent, "sessions"),
                 workspace = _workspace,
-                bundles = targets.Select(t => new
+                bundles = resolvedTargets.Select(t => new
                 {
                     name = t.Name,
                     packageDir = t.PackageDir,
@@ -154,6 +173,7 @@ public sealed class DshSidecarBridge : IAsyncDisposable
             ClientHostUrl = res.TryGetProperty("clientHostUrl", out var urlEl) && urlEl.ValueKind == JsonValueKind.String
                 ? urlEl.GetString()
                 : null;
+            _lastBundleTargetSignature = targetSignature;
             _pluginManager.UpdateRuntimeState("running", null, BuildOverlaysFromResult(res), ClientHostUrl);
         }
         catch (Exception ex)
@@ -613,6 +633,52 @@ public sealed class DshSidecarBridge : IAsyncDisposable
         }
 
         return map;
+    }
+
+    private static string ResolveCanonicalPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return path;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            if (Directory.Exists(full))
+            {
+                var target = new DirectoryInfo(full).ResolveLinkTarget(returnFinalTarget: true);
+                return target is not null ? Path.GetFullPath(target.FullName) : full;
+            }
+            if (File.Exists(full))
+            {
+                var target = new FileInfo(full).ResolveLinkTarget(returnFinalTarget: true);
+                return target is not null ? Path.GetFullPath(target.FullName) : full;
+            }
+            return full;
+        }
+        catch
+        {
+            return path;
+        }
+    }
+
+    private static string ComputeTargetSignature(
+        IReadOnlyList<(string Name, string PackageDir, string PatchPath)> targets)
+    {
+        var sb = new StringBuilder();
+        foreach (var t in targets.OrderBy(x => x.Name, StringComparer.Ordinal))
+        {
+            sb.Append(t.Name).Append('|').Append(t.PackageDir).Append('|').Append(t.PatchPath);
+            var pkgJson = Path.Combine(t.PackageDir, "package.json");
+            try
+            {
+                if (File.Exists(pkgJson))
+                {
+                    var fi = new FileInfo(pkgJson);
+                    sb.Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append(':').Append(fi.Length);
+                }
+            }
+            catch { }
+            sb.Append('\n');
+        }
+        return sb.ToString();
     }
 
     private async Task StopProcessLockedAsync()

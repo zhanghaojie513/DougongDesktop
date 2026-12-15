@@ -300,7 +300,9 @@ public sealed class DshPluginManager
                 : null;
             var icon = manifest is not null ? TryReadIconDataUrl(pkgDir!, manifest.Icon) : null;
             var readme = pkgDir is not null ? TryReadLocalizedReadme(pkgDir, language) : null;
-            var hasBundleConfig = pkgDir is not null && DetectHasBundleConfig(pkgDir);
+            var (hasBundleConfig, clientSlots) = pkgDir is not null
+                ? DetectClientSlots(pkgDir, language)
+                : (false, (IReadOnlyList<DshClientSlotInfo>)[]);
 
             IReadOnlyList<DshBundleRowInfo> rows = manifest?.BundlePatch is { Length: > 0 } patchRel && pkgDir is not null
                 ? ParsePatchRows(Path.Combine(pkgDir, patchRel.TrimStart('.', '/')))
@@ -362,7 +364,8 @@ public sealed class DshPluginManager
                 HasClientBundle: hasClientBundle,
                 ReadmeMarkdown: readme,
                 PackageDir: pkgDir,
-                HasBundleConfig: hasBundleConfig));
+                HasBundleConfig: hasBundleConfig,
+                ClientSlots: clientSlots.Count > 0 ? clientSlots : null));
         }
 
         return results;
@@ -421,8 +424,15 @@ public sealed class DshPluginManager
         return enriched;
     }
 
-    private static bool DetectHasBundleConfig(string packageDir)
+    private static (bool HasBundleConfig, IReadOnlyList<DshClientSlotInfo> Slots) DetectClientSlots(
+        string packageDir,
+        string language)
     {
+        const long maxClientScriptBytes = 32 * 1024 * 1024;
+        var hasBundleConfig = false;
+        var slots = new List<DshClientSlotInfo>();
+        var isEn = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+
         try
         {
             foreach (var rel in new[] { "lib/client.js", "dist/client.js", "client.js" })
@@ -430,14 +440,134 @@ public sealed class DshPluginManager
                 var p = Path.Combine(packageDir, rel);
                 if (!File.Exists(p)) continue;
                 var info = new FileInfo(p);
-                if (info.Length == 0 || info.Length > 4 * 1024 * 1024) continue;
+                if (info.Length == 0 || info.Length > maxClientScriptBytes) continue;
+
                 var content = File.ReadAllText(p);
-                if (content.Contains("plugins.bundle.config", StringComparison.Ordinal))
-                    return true;
+                if (content.Contains("plugins.bundle.config", StringComparison.Ordinal)
+                    || content.Contains("settings.plugin.item", StringComparison.Ordinal))
+                {
+                    hasBundleConfig = true;
+                }
+
+                ExtractSlotDeclarations(content, "conversation.view", isEn, slots);
+                ExtractSlotDeclarations(content, "sidebar.panellist", isEn, slots);
+                ExtractSlotDeclarations(content, "sidebar.right.pane.tab", isEn, slots);
+                break;
             }
         }
         catch { }
-        return false;
+
+        return (hasBundleConfig, slots);
+    }
+
+    private static void ExtractSlotDeclarations(
+        string jsContent,
+        string slotName,
+        bool isEn,
+        List<DshClientSlotInfo> target)
+    {
+        // 匹配 register({ name: "<slotName>", ... }) 的元数据块（支持双引号、单引号与反引号模板字符串）
+        var nameRegex = new Regex(
+            $@"name\s*:\s*[""'`]{Regex.Escape(slotName)}[""'`]",
+            RegexOptions.CultureInvariant);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (Match match in nameRegex.Matches(jsContent))
+        {
+            var idx = match.Index;
+            var windowLen = Math.Min(640, jsContent.Length - idx);
+            var snippet = jsContent.Substring(idx, windowLen);
+
+            string id;
+            var idLiteralMatch = Regex.Match(snippet, @"\b(?:id|key)\s*:\s*[""'`]([^""'`]+)[""'`]");
+            if (idLiteralMatch.Success)
+            {
+                id = idLiteralMatch.Groups[1].Value;
+            }
+            else
+            {
+                var idIdentMatch = Regex.Match(snippet, @"\b(?:id|key)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)");
+                var resolved = idIdentMatch.Success ? ResolveJsStringConstant(jsContent, idIdentMatch.Groups[1].Value) : null;
+                id = !string.IsNullOrWhiteSpace(resolved) ? resolved! : slotName;
+            }
+            if (!seen.Add(id)) continue;
+
+            // sidebar.right.pane.tab 的 guide.order 与 title 通常定义在紧邻其前的 sidebarTabs.register({ ... }) 中
+            var backWindow = ExtractPrecedingRegisterBlock(jsContent, idx);
+
+            var order = 100;
+            var orderMatch = Regex.Match(snippet, @"\border\s*:\s*(-?\d+)");
+            if (!orderMatch.Success && !string.IsNullOrEmpty(backWindow))
+                orderMatch = Regex.Match(backWindow, @"\border\s*:\s*(-?\d+)");
+            if (orderMatch.Success && int.TryParse(orderMatch.Groups[1].Value, out var parsedOrder))
+                order = parsedOrder;
+
+            var label = TryResolveSlotLabel(jsContent, snippet, isEn)
+                ?? (!string.IsNullOrEmpty(backWindow) ? TryResolveSlotLabel(jsContent, backWindow, isEn) : null);
+
+            target.Add(new DshClientSlotInfo(slotName, id, label, order));
+        }
+    }
+
+    private static string ExtractPrecedingRegisterBlock(string jsContent, int slotNameIndex)
+    {
+        var lookbackStart = Math.Max(0, slotNameIndex - 700);
+        var segment = jsContent.Substring(lookbackStart, slotNameIndex - lookbackStart);
+        var regIdx = segment.LastIndexOf(".register({", StringComparison.Ordinal);
+        return regIdx >= 0 ? segment[regIdx..] : string.Empty;
+    }
+
+    private static string? ResolveJsStringConstant(string jsContent, string identifier)
+    {
+        if (string.IsNullOrWhiteSpace(identifier)) return null;
+        var m = Regex.Match(
+            jsContent,
+            $@"\b(?:const|let|var)\s+{Regex.Escape(identifier)}\s*=\s*[""'`]([^""'`]+)[""'`]");
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    private static string? TryResolveSlotLabel(string jsContent, string region, bool isEn)
+    {
+        // 1) 三元本地化表达式：() => { return (locale?.getSnapshot?.()?.active)?.startsWith("en") ? "Gallery" : "画廊"; }
+        var ternaryMatch = Regex.Match(
+            region,
+            @"\b(?:label|title)\s*:\s*[^}]*?\?\s*[""'`]([^""'`]+)[""'`]\s*:\s*[""'`]([^""'`]+)[""'`]",
+            RegexOptions.Singleline);
+        if (ternaryMatch.Success)
+            return isEn ? ternaryMatch.Groups[1].Value : ternaryMatch.Groups[2].Value;
+
+        // 2) 引用辅助函数：title: () => sidebarTitle()
+        var fnCallMatch = Regex.Match(region, @"\b(?:label|title)\s*:\s*\(\)\s*=>\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*\)");
+        if (fnCallMatch.Success)
+        {
+            var fnName = fnCallMatch.Groups[1].Value;
+            var fnBodyMatch = Regex.Match(
+                jsContent,
+                $@"\b(?:const|let|var)\s+{Regex.Escape(fnName)}\s*=\s*\([^)]*\)\s*=>\s*\{{?([^}}]+)\}}?",
+                RegexOptions.Singleline);
+            if (fnBodyMatch.Success)
+            {
+                var bodyTernary = Regex.Match(
+                    fnBodyMatch.Groups[1].Value,
+                    @"\?\s*[""'`]([^""'`]+)[""'`]\s*:\s*[""'`]([^""'`]+)[""'`]",
+                    RegexOptions.Singleline);
+                if (bodyTernary.Success)
+                    return isEn ? bodyTernary.Groups[1].Value : bodyTernary.Groups[2].Value;
+            }
+        }
+
+        // 3) 本地化翻译键：title: () => n(`tab.context`)
+        var localeKeyMatch = Regex.Match(region, @"\b(?:label|title)\s*:\s*\(\)\s*=>\s*[A-Za-z_$][A-Za-z0-9_$]*\(\s*[""'`]([^""'`]+)[""'`]\s*\)");
+        if (localeKeyMatch.Success)
+        {
+            var key = localeKeyMatch.Groups[1].Value;
+            if (string.Equals(key, "tab.context", StringComparison.Ordinal))
+                return isEn ? "Context" : "上下文";
+        }
+
+        // 4) 字面量标题
+        var literalMatch = Regex.Match(region, @"\b(?:label|title)\s*:\s*[""'`]([^""'`]+)[""'`]");
+        return literalMatch.Success ? literalMatch.Groups[1].Value : null;
     }
 
     private static string? TryReadLocalizedReadme(string packageDir, string language)
@@ -468,56 +598,142 @@ public sealed class DshPluginManager
         return null;
     }
 
-    private static string NormalizeReadmeMarkdown(string raw)
-    {
-        // 按 fenced code block 分段：代码块内部原样保留，仅清洗非代码块里的 GitHub 风格 HTML 标签，
-        // 同时保留真实内容图片 ![alt](src)（并把 <picture>/<img> 转为 Markdown 图片），过滤外部小徽章噪音。
-        var normalized = raw.Replace("\r\n", "\n");
-        var sb = new System.Text.StringBuilder(normalized.Length);
-        var lines = normalized.Split('\n');
-        var proseBuf = new System.Text.StringBuilder();
-        var inFence = false;
-        string fenceMarker = string.Empty;
+    private static readonly Regex HtmlBlockType6StartRegex = new(
+        @"^\s*</?(?:div|p|table|thead|tbody|tfoot|tr|td|th|colgroup|col|caption|picture|source|figure|figcaption|details|summary|center|section|article|header|footer|nav|aside|main|h[1-6]|ul|ol|li|dl|dt|dd|blockquote|pre|hr|script|style|iframe|video|audio|svg|form|fieldset)(?:\s|>|/|$)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        void FlushProse()
-        {
-            if (proseBuf.Length == 0) return;
-            sb.Append(CleanProseHtml(proseBuf.ToString()));
-            proseBuf.Clear();
-        }
+    private static readonly Regex HtmlBlockType7OnlyRegex = new(
+        @"^\s*(?:<!--[\s\S]*?-->\s*|</?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?/?>\s*)+$",
+        RegexOptions.Compiled);
+
+    private static readonly Regex BacktickSpanSplitRegex = new(
+        @"(`+[^`]*?`+)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex InlineHtmlTagRegex = new(
+        @"</?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?/?>",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// 按 DSH <c>DetailDocument</c>（纯 CommonMark/GFM，未启用 raw HTML）口径规范化插件 README：
+    /// 保留 fenced 代码块、标准 Markdown 标题/正文/引用/列表/表格/图片（过滤外部徽章）及行内代码里的尖括号；
+    /// 忽略原始 HTML 块（如 <c>&lt;div&gt;</c>、<c>&lt;p&gt;</c>、<c>&lt;table&gt;</c>、<c>&lt;picture&gt;</c>、<c>&lt;img&gt;</c>、<c>&lt;details&gt;</c>）
+    /// 并剔除普通 Markdown 行里的内联 HTML 标签（避免 <c># &lt;img ... /&gt; title</c> 被折行截断成孤立 <c>#</c>）。
+    /// </summary>
+    public static string NormalizeReadmeMarkdown(string raw)
+    {
+        var normalized = raw.Replace("\r\n", "\n");
+        var lines = normalized.Split('\n');
+        var outLines = new List<string>(lines.Length);
+        var inFence = false;
+        var fenceMarker = string.Empty;
+        var inHtmlBlock = false;
+        var inHtmlComment = false;
 
         foreach (var line in lines)
         {
             var trimmed = line.TrimStart();
-            if (!inFence)
+            if (inFence)
             {
-                if (trimmed.StartsWith("```", StringComparison.Ordinal) || trimmed.StartsWith("~~~", StringComparison.Ordinal))
+                outLines.Add(line);
+                if (trimmed.StartsWith(fenceMarker, StringComparison.Ordinal))
+                    inFence = false;
+                continue;
+            }
+
+            if (trimmed.StartsWith("```", StringComparison.Ordinal) || trimmed.StartsWith("~~~", StringComparison.Ordinal))
+            {
+                inHtmlBlock = false;
+                inFence = true;
+                fenceMarker = trimmed[..3];
+                outLines.Add(line);
+                continue;
+            }
+
+            if (inHtmlComment)
+            {
+                if (line.Contains("-->", StringComparison.Ordinal))
+                    inHtmlComment = false;
+                continue;
+            }
+
+            if (inHtmlBlock)
+            {
+                if (trimmed.Length == 0)
                 {
-                    FlushProse();
-                    inFence = true;
-                    fenceMarker = trimmed[..3];
-                    sb.Append(line).Append('\n');
+                    inHtmlBlock = false;
+                    outLines.Add(string.Empty);
                 }
-                else if (trimmed.StartsWith('|'))
-                {
-                    FlushProse();
-                    sb.Append(CleanTableRowHtml(line)).Append('\n');
-                }
-                else
-                {
-                    proseBuf.Append(line).Append('\n');
-                }
+                continue;
+            }
+
+            if (trimmed.StartsWith("<!--", StringComparison.Ordinal))
+            {
+                if (!trimmed.Contains("-->", StringComparison.Ordinal))
+                    inHtmlComment = true;
+                continue;
+            }
+
+            if (trimmed.StartsWith('|'))
+            {
+                outLines.Add(CleanTableRowHtml(line));
+                continue;
+            }
+
+            if (HtmlBlockType6StartRegex.IsMatch(line))
+            {
+                inHtmlBlock = true;
+                continue;
+            }
+
+            if (trimmed.Length > 0 && HtmlBlockType7OnlyRegex.IsMatch(line))
+                continue;
+
+            var cleaned = StripInlineHtmlOutsideCode(line);
+            cleaned = Regex.Replace(cleaned, @"\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+)\)", m =>
+            {
+                var imgUrl = m.Groups[2].Value.Trim();
+                return IsBadgeImageUrl(imgUrl) ? string.Empty : m.Value;
+            });
+            cleaned = Regex.Replace(cleaned, @"!\[([^\]]*)\]\(([^)]+)\)", m =>
+            {
+                var imgUrl = m.Groups[2].Value.Trim();
+                return IsBadgeImageUrl(imgUrl) ? string.Empty : m.Value;
+            });
+
+            if (Regex.IsMatch(cleaned, @"^\s*#{1,6}\s*$"))
+                continue;
+
+            cleaned = Regex.Replace(cleaned, @"^(\s*#{1,6})\s+", "$1 ");
+            outLines.Add(cleaned.TrimEnd());
+        }
+
+        return Regex.Replace(string.Join('\n', outLines), @"\n{3,}", "\n\n").Trim();
+    }
+
+    private static string StripInlineHtmlOutsideCode(string line)
+    {
+        if (!line.Contains('<'))
+            return line;
+
+        var parts = BacktickSpanSplitRegex.Split(line);
+        var sb = new System.Text.StringBuilder(line.Length);
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var part = parts[i];
+            if (part.Length == 0) continue;
+            if ((i & 1) == 1)
+            {
+                sb.Append(part);
             }
             else
             {
-                sb.Append(line).Append('\n');
-                if (trimmed.StartsWith(fenceMarker, StringComparison.Ordinal))
-                    inFence = false;
+                var stripped = Regex.Replace(part, @"<!--[\s\S]*?-->", string.Empty);
+                stripped = InlineHtmlTagRegex.Replace(stripped, string.Empty);
+                sb.Append(stripped);
             }
         }
-        FlushProse();
-
-        return Regex.Replace(sb.ToString(), @"\n{3,}", "\n\n").Trim();
+        return sb.ToString();
     }
 
     private static string CleanTableRowHtml(string line)
@@ -546,72 +762,6 @@ public sealed class DshPluginManager
         || url.Contains("dshfind.com/api/badge", StringComparison.OrdinalIgnoreCase)
         || url.Contains("badgen.net", StringComparison.OrdinalIgnoreCase)
         || url.Contains("badge.fury.io", StringComparison.OrdinalIgnoreCase);
-
-    private static string CleanProseHtml(string prose)
-    {
-        var s = prose;
-        s = Regex.Replace(s, @"<!--[\s\S]*?-->", string.Empty);
-
-        // 将 <picture>...<img src="..." alt="...">...</picture> 提取为标准 Markdown 图片
-        s = Regex.Replace(s, @"<picture\b[^>]*>([\s\S]*?)</picture>", m =>
-        {
-            var imgMatch = Regex.Match(m.Groups[1].Value, @"<img\b[^>]*>", RegexOptions.IgnoreCase);
-            return imgMatch.Success ? ConvertImgTagToMarkdown(imgMatch.Value, inline: false) : string.Empty;
-        }, RegexOptions.IgnoreCase);
-
-        // 过滤 [![alt](badge)](href) 徽章链，保留非徽章内容图及其外链 href
-        s = Regex.Replace(s, @"\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+)\)", m =>
-        {
-            var imgUrl = m.Groups[2].Value.Trim();
-            if (IsBadgeImageUrl(imgUrl)) return string.Empty;
-            var alt = m.Groups[1].Value.Trim();
-            var href = m.Groups[3].Value.Trim();
-            return $"\n[![{alt}]({imgUrl})]({href})\n";
-        });
-
-        // 过滤独立徽章图 ![alt](badge)
-        s = Regex.Replace(s, @"!\[([^\]]*)\]\(([^)]+)\)", m =>
-        {
-            var imgUrl = m.Groups[2].Value.Trim();
-            return IsBadgeImageUrl(imgUrl) ? string.Empty : m.Value;
-        });
-
-        // 将 <a href="href"><img ...></a> 保留为带链接的 Markdown 图片 [![alt](src)](href)
-        s = Regex.Replace(s, @"<a\b[^>]*href=[""']([^""']+)[""'][^>]*>\s*(<img\b[^>]*>)\s*</a>", m =>
-        {
-            var mdImg = ConvertImgTagToMarkdown(m.Groups[2].Value, inline: true);
-            return string.IsNullOrEmpty(mdImg) ? string.Empty : $"\n[{mdImg}]({m.Groups[1].Value})\n";
-        }, RegexOptions.IgnoreCase);
-
-        // 将其余 <img src="..." alt="..."> 转为 Markdown 图片（自动跳过小徽章）
-        s = Regex.Replace(s, @"<img\b[^>]*>", m => ConvertImgTagToMarkdown(m.Value, inline: false), RegexOptions.IgnoreCase);
-
-        s = Regex.Replace(s, @"<h1\b[^>]*>([\s\S]*?)</h1>", m => $"\n# {StripHtmlTags(m.Groups[1].Value).Trim()}\n", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"<h2\b[^>]*>([\s\S]*?)</h2>", m => $"\n## {StripHtmlTags(m.Groups[1].Value).Trim()}\n", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"<h3\b[^>]*>([\s\S]*?)</h3>", m => $"\n### {StripHtmlTags(m.Groups[1].Value).Trim()}\n", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"<summary\b[^>]*>([\s\S]*?)</summary>", m =>
-        {
-            var label = StripHtmlTags(m.Groups[1].Value).Trim();
-            return string.IsNullOrEmpty(label)
-                || label.Contains("折叠", StringComparison.Ordinal)
-                || label.Contains("展开", StringComparison.Ordinal)
-                ? string.Empty
-                : $"\n**{label}**\n";
-        }, RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"<a\b[^>]*href=[""']([^""']+)[""'][^>]*>([\s\S]*?)</a>", m =>
-        {
-            var rawInner = m.Groups[2].Value.Trim();
-            if (rawInner.StartsWith("![", StringComparison.Ordinal))
-                return $"\n[{rawInner}]({m.Groups[1].Value})\n";
-            var inner = StripHtmlTags(rawInner).Trim();
-            return string.IsNullOrEmpty(inner) ? string.Empty : $"[{inner}]({m.Groups[1].Value})";
-        }, RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"<br\s*/?>", "\n", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"</?(?:p|div|span|center|strong|b|em|i|sub|sup|details|table|thead|tbody|tr|td|th)\b[^>]*>", "\n", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"\[\s*\]\([^)]+\)", string.Empty);
-        s = Regex.Replace(s, @"[ \t]+\n", "\n");
-        return s;
-    }
 
     private static string ConvertImgTagToMarkdown(string imgTag, bool inline)
     {

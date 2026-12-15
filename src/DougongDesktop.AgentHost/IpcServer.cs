@@ -69,6 +69,7 @@ public sealed class IpcServer : IAsyncDisposable
         _composer.AttachDshPluginServices(_dshPlugins, _dshMarket);
         _composer.AttachComputerUseService(_computerUse);
         _composer.AttachAgentPresetChangedCallback(() => _ = NotifyAgentPresetsChangedAsync());
+        _composer.AttachNativePluginsChangedCallback(() => _ = NotifyNativePluginsChangedAsync());
         _subagents = SubagentProjection.CreateRegistry(
             maxDepth: options.SubagentMaxDepth,
             maxConcurrent: options.SubagentMaxConcurrency);
@@ -461,6 +462,10 @@ public sealed class IpcServer : IAsyncDisposable
                     await ReadFileAsync(readFile, connection, cancellationToken).ConfigureAwait(false);
                     break;
 
+                case WriteFileCommand writeFile:
+                    await WriteFileAsync(writeFile, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
                 case ListPermissionPresetsCommand presets:
                     await connection.SendAsync(new PermissionPresetListedEvent
                     {
@@ -655,10 +660,12 @@ public sealed class IpcServer : IAsyncDisposable
                 case ListSkillsCommand listSkills:
                     try
                     {
+                        if (_composer.NativeAgentExtensions.EnsureFresh())
+                            await EvictIdleSessionsAsync().ConfigureAwait(false);
                         var ws = !string.IsNullOrWhiteSpace(listSkills.Workspace) && Directory.Exists(listSkills.Workspace)
                             ? listSkills.Workspace
                             : _workspace;
-                        var skills = SessionComposer.DiscoverSkills(ws, _dshSidecar);
+                        var skills = SessionComposer.DiscoverSkills(ws, _dshSidecar, _composer.NativeAgentExtensions);
                         await connection.SendAsync(new SkillsListedEvent
                         {
                             Sequence = NextStatusSequence(),
@@ -951,7 +958,7 @@ public sealed class IpcServer : IAsyncDisposable
                                 NextStatusSequence,
                                 CancellationToken.None).ConfigureAwait(false);
                             if (changed.Changed)
-                                await ReloadDshSidecarAndRefreshIdleSessionsAsync(connection, CancellationToken.None).ConfigureAwait(false);
+                                await ReloadDshSidecarAndRefreshIdleSessionsAsync(connection, CancellationToken.None, restartSidecar: true).ConfigureAwait(false);
                             var env = await _dshPlugins.ProbeEnvironmentAsync(CancellationToken.None).ConfigureAwait(false);
                             await connection.SendAsync(changed with { Bundles = _dshPlugins.ListBundles(), Environment = env }, CancellationToken.None)
                                 .ConfigureAwait(false);
@@ -1007,7 +1014,7 @@ public sealed class IpcServer : IAsyncDisposable
                         var changed = await _dshPlugins.RemoveBundleAsync(removeDsh, NextStatusSequence, cancellationToken)
                             .ConfigureAwait(false);
                         if (changed.Changed)
-                            await ReloadDshSidecarAndRefreshIdleSessionsAsync(connection, cancellationToken).ConfigureAwait(false);
+                            await ReloadDshSidecarAndRefreshIdleSessionsAsync(connection, cancellationToken, restartSidecar: true).ConfigureAwait(false);
                         var env = await _dshPlugins.ProbeEnvironmentAsync(cancellationToken).ConfigureAwait(false);
                         await connection.SendAsync(changed with { Bundles = _dshPlugins.ListBundles(), Environment = env }, cancellationToken)
                             .ConfigureAwait(false);
@@ -1895,10 +1902,10 @@ public sealed class IpcServer : IAsyncDisposable
     {
         var (presets, activeId) = AgentPresetStore.Activate(cmd.Id);
 
-        // 释放空闲内存会话，让下次发言自动按新激活的 Agent 预设系统提示词重建
+        // 仅释放尚无对话内容的空闲内存会话，避免切换新会话默认模式时改动已有历史会话锁定的模式
         foreach (var (sid, runtime) in _sessions.ToArray())
         {
-            if (!runtime.IsRunning && _sessions.TryRemove(sid, out var removed))
+            if (!runtime.IsRunning && runtime.Summary().ItemCount == 0 && _sessions.TryRemove(sid, out var removed))
                 await removed.DisposeAsync().ConfigureAwait(false);
         }
 
@@ -1924,6 +1931,22 @@ public sealed class IpcServer : IAsyncDisposable
                 Sequence = NextStatusSequence(),
                 Presets = presets,
                 ActivePresetId = activeId,
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private async Task NotifyNativePluginsChangedAsync()
+    {
+        try
+        {
+            await EvictIdleSessionsAsync().ConfigureAwait(false);
+            var client = _client;
+            if (client is null) return;
+            await client.SendAsync(new SkillsListedEvent
+            {
+                Sequence = NextStatusSequence(),
+                Skills = SessionComposer.DiscoverSkills(_workspace, _dshSidecar, _composer.NativeAgentExtensions),
             }, CancellationToken.None).ConfigureAwait(false);
         }
         catch { }
@@ -2312,6 +2335,89 @@ public sealed class IpcServer : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 安全写回工作区内单个文本文件（右栏 CodeEditor 轻编辑保存）。
+    /// 与 <see cref="ReadFileAsync"/> 共享同一套工作区逃逸边界规则。
+    /// </summary>
+    private async Task WriteFileAsync(
+        WriteFileCommand command, IpcConnection connection, CancellationToken cancellationToken)
+    {
+        const int maxWriteBytes = 2 * 1024 * 1024;
+        var relative = command.Path ?? string.Empty;
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(relative))
+            {
+                await connection.SendAsync(new FileSavedEvent
+                {
+                    Sequence = NextStatusSequence(),
+                    RequestId = command.RequestId,
+                    Path = relative,
+                    Error = "文件路径为空。",
+                }, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var baseWorkspace = !string.IsNullOrWhiteSpace(command.Workspace) && Directory.Exists(command.Workspace)
+                ? command.Workspace
+                : _workspace;
+            var root = Path.GetFullPath(baseWorkspace);
+            var target = Path.GetFullPath(Path.Combine(root, relative));
+            var rootWithSep = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var inside = target.Equals(root, StringComparison.OrdinalIgnoreCase)
+                         || target.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase);
+
+            if (!inside)
+            {
+                await connection.SendAsync(new FileSavedEvent
+                {
+                    Sequence = NextStatusSequence(),
+                    RequestId = command.RequestId,
+                    Path = relative,
+                    Error = $"路径 '{relative}' 在工作区之外，已拒绝保存。",
+                }, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var bytes = System.Text.Encoding.UTF8.GetBytes(command.Content ?? string.Empty);
+            if (bytes.Length > maxWriteBytes)
+            {
+                await connection.SendAsync(new FileSavedEvent
+                {
+                    Sequence = NextStatusSequence(),
+                    RequestId = command.RequestId,
+                    Path = relative,
+                    Error = $"保存内容超过 {maxWriteBytes / (1024 * 1024)} MB 上限。",
+                }, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var parent = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(parent))
+                Directory.CreateDirectory(parent);
+
+            await File.WriteAllBytesAsync(target, bytes, cancellationToken).ConfigureAwait(false);
+            await connection.SendAsync(new FileSavedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = command.RequestId,
+                Path = relative,
+                SizeBytes = bytes.LongLength,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await connection.SendAsync(new FileSavedEvent
+            {
+                Sequence = NextStatusSequence(),
+                RequestId = command.RequestId,
+                Path = relative,
+                Error = $"保存文件失败：{ex.Message}",
+            }, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private async Task HandleTaskHandoffAsync(TaskHandoffCommand command, IpcConnection connection, CancellationToken ct)
     {
         try
@@ -2637,6 +2743,9 @@ public sealed class IpcServer : IAsyncDisposable
     private async Task StartTurnAsync(
         StartTurnCommand command, IpcConnection connection, CancellationToken cancellationToken)
     {
+        if (_composer.NativeAgentExtensions.EnsureFresh())
+            await EvictIdleSessionsAsync().ConfigureAwait(false);
+
         var runtime = await EnsureSessionLoadedAsync(command.SessionId, connection, cancellationToken)
             .ConfigureAwait(false);
         if (runtime is null)
@@ -3666,7 +3775,8 @@ public sealed class IpcServer : IAsyncDisposable
                 var dueTasks = ScheduledTaskStore.Load()
                     .Where(t => t.Enabled
                         && (t.LastRunAt is null
-                            || now - t.LastRunAt.Value >= TimeSpan.FromMinutes(Math.Max(1, t.IntervalMinutes))))
+                            ? (t.FirstRunAt is null || now >= t.FirstRunAt.Value)
+                            : now - t.LastRunAt.Value >= TimeSpan.FromMinutes(Math.Max(1, t.IntervalMinutes))))
                     .ToArray();
 
                 foreach (var task in dueTasks)
@@ -3820,9 +3930,12 @@ public sealed class IpcServer : IAsyncDisposable
         return new { exitCode = res.ExitCode, output = res.Output, timedOut = res.TimedOut };
     }
 
-    private async Task ReloadDshSidecarAndRefreshIdleSessionsAsync(IpcConnection connection, CancellationToken ct)
+    private async Task ReloadDshSidecarAndRefreshIdleSessionsAsync(
+        IpcConnection connection,
+        CancellationToken ct,
+        bool restartSidecar = false)
     {
-        await _dshSidecar.ReloadAsync(ct).ConfigureAwait(false);
+        await _dshSidecar.ReloadAsync(ct, restartProcess: restartSidecar).ConfigureAwait(false);
 
         // 热重载：释放空闲会话，使其下次发言立即绑定最新的 DSH 插件工具与系统提示词
         foreach (var (sid, runtime) in _sessions.ToArray())
@@ -3836,7 +3949,7 @@ public sealed class IpcServer : IAsyncDisposable
             await connection.SendAsync(new SkillsListedEvent
             {
                 Sequence = NextStatusSequence(),
-                Skills = SessionComposer.DiscoverSkills(_workspace, _dshSidecar),
+                Skills = SessionComposer.DiscoverSkills(_workspace, _dshSidecar, _composer.NativeAgentExtensions),
             }, CancellationToken.None).ConfigureAwait(false);
         }
         catch { }

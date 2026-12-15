@@ -304,10 +304,20 @@ public static class WorkspaceCatalog
     }
 
     /// <summary>工作区显示名：默认工作区显示为「默认工作区」，其余取末级目录名，根目录回退为完整路径。</summary>
-    public static string DisplayNameOf(string? path)
+    public static string DisplayNameOf(string? path) => DisplayNameOf(path, customTitles: null);
+
+    /// <summary>工作区显示名（优先使用用户重命名后的自定义标题）。</summary>
+    public static string DisplayNameOf(string? path, IReadOnlyDictionary<string, string>? customTitles)
     {
         var normalized = NormalizePath(path);
         if (normalized.Length == 0) return "未分组";
+
+        if (customTitles is not null
+            && customTitles.TryGetValue(normalized, out var custom)
+            && !string.IsNullOrWhiteSpace(custom))
+        {
+            return custom.Trim();
+        }
 
         var leaf = Path.GetFileName(normalized);
         if (string.IsNullOrWhiteSpace(leaf)) return normalized;
@@ -322,7 +332,9 @@ public static class WorkspaceCatalog
     public static IReadOnlyList<WorkspaceEntry> BuildEntries(
         IEnumerable<string>? knownWorkspaces,
         IReadOnlyList<SessionSummary>? sessions,
-        string? activeWorkspace)
+        string? activeWorkspace,
+        IReadOnlyDictionary<string, string>? customTitles = null,
+        IReadOnlySet<string>? deletedWorkspaces = null)
     {
         var cmp = PathComparer;
         var active = NormalizePath(activeWorkspace);
@@ -330,10 +342,12 @@ public static class WorkspaceCatalog
         var stats = new Dictionary<string, (int Count, DateTimeOffset? LastActivity, int Order)>(cmp);
         var order = 0;
 
+        bool IsDeleted(string norm) => deletedWorkspaces is not null && deletedWorkspaces.Contains(norm);
+
         void Register(string? rawPath)
         {
             var norm = NormalizePath(rawPath);
-            if (norm.Length == 0) return;
+            if (norm.Length == 0 || IsDeleted(norm)) return;
             if (!stats.ContainsKey(norm))
                 stats[norm] = (0, null, order++);
         }
@@ -351,7 +365,7 @@ public static class WorkspaceCatalog
             foreach (var s in sessions)
             {
                 var norm = NormalizePath(s.Workspace);
-                if (norm.Length == 0) continue;
+                if (norm.Length == 0 || IsDeleted(norm)) continue;
 
                 if (stats.TryGetValue(norm, out var existing))
                 {
@@ -370,7 +384,7 @@ public static class WorkspaceCatalog
         return stats
             .Select(kv => new WorkspaceEntry(
                 Path: kv.Key,
-                DisplayName: DisplayNameOf(kv.Key),
+                DisplayName: DisplayNameOf(kv.Key, customTitles),
                 IsCurrent: active.Length > 0 && cmp.Equals(kv.Key, active),
                 SessionCount: kv.Value.Count,
                 LastActivity: kv.Value.LastActivity))
@@ -389,7 +403,9 @@ public static class WorkspaceCatalog
         ArchivedFilter archivedFilter = ArchivedFilter.Default,
         IReadOnlySet<string>? pinnedIds = null,
         IReadOnlySet<string>? archivedIds = null,
-        IReadOnlyList<string>? manualOrder = null)
+        IReadOnlyList<string>? manualOrder = null,
+        IReadOnlyDictionary<string, string>? customTitles = null,
+        IReadOnlySet<string>? deletedWorkspaces = null)
     {
         var cmp = PathComparer;
         var active = NormalizePath(activeWorkspace);
@@ -397,10 +413,12 @@ public static class WorkspaceCatalog
         var registerOrder = new Dictionary<string, int>(cmp);
         var orderCounter = 0;
 
+        bool IsDeleted(string norm) => deletedWorkspaces is not null && deletedWorkspaces.Contains(norm);
+
         void EnsureBucket(string rawPath)
         {
             var norm = NormalizePath(rawPath);
-            if (norm.Length == 0) return;
+            if (norm.Length == 0 || IsDeleted(norm)) return;
             if (!buckets.ContainsKey(norm))
             {
                 buckets[norm] = [];
@@ -420,6 +438,8 @@ public static class WorkspaceCatalog
                 continue;
 
             var key = NormalizePath(s.Workspace);
+            if (key.Length > 0 && IsDeleted(key))
+                key = string.Empty; // 已删除的工作区会话归入「未分组」（对齐 DSH delete.desc）
             if (!buckets.TryGetValue(key, out var list))
             {
                 buckets[key] = list = [];
@@ -437,7 +457,7 @@ public static class WorkspaceCatalog
                 var sorted = OrderSessions(kv.Value, orderBy, pinnedIds, archivedIds, manualOrder);
                 return new WorkspaceSessionGroup(
                     WorkspacePath: kv.Key,
-                    DisplayName: DisplayNameOf(kv.Key),
+                    DisplayName: DisplayNameOf(kv.Key, customTitles),
                     Sessions: sorted);
             })
             .OrderByDescending(g => active.Length > 0 && cmp.Equals(g.WorkspacePath, active))
@@ -458,10 +478,12 @@ public static class WorkspaceCatalog
         ArchivedFilter archivedFilter = ArchivedFilter.Default,
         IReadOnlySet<string>? pinnedIds = null,
         IReadOnlySet<string>? archivedIds = null,
-        IReadOnlyList<string>? manualOrder = null)
+        IReadOnlyList<string>? manualOrder = null,
+        IReadOnlyDictionary<string, string>? customTitles = null,
+        IReadOnlySet<string>? deletedWorkspaces = null)
     {
         var groups = GroupSessions(
-            sessions, activeWorkspace, knownWorkspaces, orderBy, archivedFilter, pinnedIds, archivedIds, manualOrder);
+            sessions, activeWorkspace, knownWorkspaces, orderBy, archivedFilter, pinnedIds, archivedIds, manualOrder, customTitles, deletedWorkspaces);
         if (groups.Count == 0) return [];
 
         var cmp = PathComparer;
@@ -628,6 +650,8 @@ public sealed class WorkspacePickerOwner
     private readonly List<string> _manualSessionOrder = [];
     private IReadOnlyList<SessionSummary>? _sessions;
     private IReadOnlyList<WorkspaceEntry> _entries = [];
+    private readonly Dictionary<string, string> _workspaceTitles = new(WorkspaceCatalog.PathComparer);
+    private readonly HashSet<string> _deletedWorkspaces = new(WorkspaceCatalog.PathComparer);
 
     /// <summary>当前活动工作区路径；null 表示尚未选定。</summary>
     public string? ActiveWorkspace { get; private set; }
@@ -665,10 +689,20 @@ public sealed class WorkspacePickerOwner
     /// <summary>持久化用的最近工作区列表（规范化去重）。</summary>
     public IReadOnlyList<string> RecentWorkspaces => _recent;
 
+    /// <summary>用户重命名后的工作区自定义标题映射。</summary>
+    public IReadOnlyDictionary<string, string> WorkspaceTitles => _workspaceTitles;
+
+    /// <summary>已从侧栏移除的工作区规范化路径集合。</summary>
+    public IReadOnlySet<string> DeletedWorkspaces => _deletedWorkspaces;
+
+    /// <summary>查询指定工作区路径的当前显示名（优先返回自定义重命名标题）。</summary>
+    public string DisplayNameOf(string? path) =>
+        WorkspaceCatalog.DisplayNameOf(path, _workspaceTitles);
+
     /// <summary>当前活动工作区的显示名；未选定时返回"选择工作区"。</summary>
     public string ActiveDisplayName => string.IsNullOrWhiteSpace(ActiveWorkspace)
         ? "选择工作区"
-        : WorkspaceCatalog.DisplayNameOf(ActiveWorkspace);
+        : DisplayNameOf(ActiveWorkspace);
 
     /// <summary>任一字段变化时通知所有 picker 表面刷新文本/状态。</summary>
     public event Action? StateChanged;
@@ -698,8 +732,32 @@ public sealed class WorkspacePickerOwner
         ArchivedFilter archivedFilter = ArchivedFilter.Default,
         IEnumerable<string>? pinnedSessionIds = null,
         IEnumerable<string>? archivedSessionIds = null,
-        IEnumerable<string>? manualSessionOrder = null)
+        IEnumerable<string>? manualSessionOrder = null,
+        IReadOnlyDictionary<string, string>? workspaceTitles = null,
+        IEnumerable<string>? deletedWorkspaces = null)
     {
+        _deletedWorkspaces.Clear();
+        if (deletedWorkspaces is not null)
+        {
+            foreach (var raw in deletedWorkspaces)
+            {
+                var norm = WorkspaceCatalog.NormalizePath(raw);
+                if (norm.Length > 0) _deletedWorkspaces.Add(norm);
+            }
+        }
+
+        _workspaceTitles.Clear();
+        if (workspaceTitles is not null)
+        {
+            foreach (var (rawKey, rawTitle) in workspaceTitles)
+            {
+                var norm = WorkspaceCatalog.NormalizePath(rawKey);
+                var title = rawTitle?.Trim() ?? string.Empty;
+                if (norm.Length > 0 && title.Length > 0 && !_deletedWorkspaces.Contains(norm))
+                    _workspaceTitles[norm] = title;
+            }
+        }
+
         _recent.Clear();
         if (recentWorkspaces is not null)
         {
@@ -708,6 +766,8 @@ public sealed class WorkspacePickerOwner
         }
 
         var normActive = WorkspaceCatalog.NormalizePath(activeWorkspace);
+        if (normActive.Length > 0 && _deletedWorkspaces.Contains(normActive))
+            normActive = string.Empty;
         ActiveWorkspace = normActive.Length > 0 ? normActive : null;
         if (ActiveWorkspace is not null)
             PromoteRecentInternal(ActiveWorkspace);
@@ -757,6 +817,7 @@ public sealed class WorkspacePickerOwner
         var norm = WorkspaceCatalog.NormalizePath(path);
         if (norm.Length == 0) return false;
 
+        _deletedWorkspaces.Remove(norm);
         PromoteRecentInternal(norm);
         var changed = !WorkspaceCatalog.PathComparer.Equals(ActiveWorkspace, norm);
         ActiveWorkspace = norm;
@@ -775,6 +836,7 @@ public sealed class WorkspacePickerOwner
         var norm = WorkspaceCatalog.NormalizePath(path);
         if (norm.Length == 0) return;
 
+        _deletedWorkspaces.Remove(norm);
         if (select)
         {
             SelectWorkspace(norm);
@@ -784,6 +846,70 @@ public sealed class WorkspacePickerOwner
         AppendRecentInternal(norm);
         RebuildEntries();
         StateChanged?.Invoke();
+    }
+
+    /// <summary>检查目标名称是否与其他已存在工作区重名（排除自身路径）。</summary>
+    public bool HasDuplicateWorkspaceTitle(string path, string candidateTitle)
+    {
+        var norm = WorkspaceCatalog.NormalizePath(path);
+        var trimmed = candidateTitle?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0) return false;
+
+        var cmp = WorkspaceCatalog.PathComparer;
+        return _entries.Any(e => !cmp.Equals(e.Path, norm)
+            && string.Equals(e.DisplayName, trimmed, StringComparison.Ordinal));
+    }
+
+    /// <summary>重命名指定工作区显示标题（持久化至 ui.json，不修改磁盘文件夹名，对齐 DSH renameWorkspace）。</summary>
+    public bool RenameWorkspace(string path, string newTitle)
+    {
+        var norm = WorkspaceCatalog.NormalizePath(path);
+        var trimmed = newTitle?.Trim() ?? string.Empty;
+        if (norm.Length == 0 || trimmed.Length == 0) return false;
+        if (HasDuplicateWorkspaceTitle(norm, trimmed)) return false;
+
+        var currentDisplay = DisplayNameOf(norm);
+        if (string.Equals(currentDisplay, trimmed, StringComparison.Ordinal))
+            return false;
+
+        var defaultDisplay = WorkspaceCatalog.DisplayNameOf(norm);
+        if (string.Equals(trimmed, defaultDisplay, StringComparison.Ordinal))
+            _workspaceTitles.Remove(norm);
+        else
+            _workspaceTitles[norm] = trimmed;
+
+        RebuildEntries();
+        StateChanged?.Invoke();
+        ViewPreferencesChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// 从工作区列表移除指定工作区（保留磁盘文件夹与会话日志，其会话自动归入「未分组」，对齐 DSH deleteWorkspace）。
+    /// </summary>
+    public bool DeleteWorkspace(string path)
+    {
+        var norm = WorkspaceCatalog.NormalizePath(path);
+        if (norm.Length == 0) return false;
+
+        var cmp = WorkspaceCatalog.PathComparer;
+        _recent.RemoveAll(x => cmp.Equals(x, norm));
+        _workspaceTitles.Remove(norm);
+        _deletedWorkspaces.Add(norm);
+
+        var activeChanged = ActiveWorkspace is not null && cmp.Equals(ActiveWorkspace, norm);
+        if (activeChanged)
+        {
+            ActiveWorkspace = _recent.FirstOrDefault();
+        }
+
+        RebuildEntries();
+        StateChanged?.Invoke();
+        ViewPreferencesChanged?.Invoke();
+        if (activeChanged && ActiveWorkspace is { Length: > 0 } nextWs)
+            WorkspaceChanged?.Invoke(nextWs);
+
+        return true;
     }
 
     /// <summary>切换侧栏会话分组模式（按工作区 / 按工作区树 / 单列表）。</summary>
@@ -911,13 +1037,13 @@ public sealed class WorkspacePickerOwner
 
     private void RebuildEntries()
     {
-        _entries = WorkspaceCatalog.BuildEntries(_recent, _sessions, ActiveWorkspace);
+        _entries = WorkspaceCatalog.BuildEntries(_recent, _sessions, ActiveWorkspace, _workspaceTitles, _deletedWorkspaces);
     }
 
     private void AppendRecentInternal(string? raw)
     {
         var norm = WorkspaceCatalog.NormalizePath(raw);
-        if (norm.Length == 0) return;
+        if (norm.Length == 0 || _deletedWorkspaces.Contains(norm)) return;
         if (_recent.Contains(norm, WorkspaceCatalog.PathComparer)) return;
         if (_recent.Count < WorkspaceCatalog.MaxRecentWorkspaces)
             _recent.Add(norm);

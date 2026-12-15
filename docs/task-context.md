@@ -14,20 +14,17 @@ Framework 每个新回合按原始用户输入重新调用 SDK `TaskContextAssem
 
 仅精确交接关联、排除键和预算作为会话元数据保存；资料正文和复核结果不缓存为下次输入。接续交接会话只预填一条简短接续请求，历史正文经每轮临时上下文注入。切换会话或工作区立即清除当前显示，预览响应必须匹配当前未完成请求 ID，运行事件必须匹配当前 turn ID 与递增序号；切换或重置会话（包括同一会话）都会使旧响应失效。正在准备和已收到 used 事件时，旧预览都不能覆盖当前资料。旧工作区的晚到事件不能覆盖新页面。异常会明确终止本轮，取消不会回退复用旧资料。
 
-## 本地集成
+## NuGet 集成与本地联调
 
-用户已批准 SDK 源码与桌面端依赖升级到 `0.2.0-alpha.5`，API 基线不变，包尚未公开发布。先在同组 SDK 仓库打包，再从本地包源恢复桌面端：
+桌面端依赖已统一升级至公开源 `nuget.org` 的 **`0.2.0-alpha.6`**（包含 `0.2.0-alpha.5` 的自动上下文与 `0.2.0-alpha.6` 的工具调用线协议加固），可直接从公开源还原构建，无需本地包源：
 
 ```bash
-# dougong 仓库
-dotnet pack Dougong.slnx -c Release -o artifacts/task-context-release
-
 # Dougong Desktop 仓库
-dotnet restore DougongDesktop.slnx --source ../dougong/artifacts/task-context-release --source https://api.nuget.org/v3/index.json
+dotnet restore DougongDesktop.slnx --source https://api.nuget.org/v3/index.json
 dotnet build DougongDesktop.slnx -c Release --no-restore
 ```
 
-也可运行 `bash scripts/check-task-context-local.sh`，它默认读取 SDK 源码版本，在独立目录中打包、从排除旧 Dougong 包的源恢复到全新缓存，并串行构建整个 solution，执行上下文、交接和记忆回归。SDK 路径可用 `DOUGONG_SDK_PATH` 指定；有需要时通过 `DOUGONG_TASK_CONTEXT_PREVIEW_VERSION` 和 `DougongSdkPreviewVersion` 使用独立预览版本。SDK 版本身份不可复用已发布的 `.4`。
+联调尚未发布的 SDK 源码改动时，可运行 `bash scripts/check-task-context-local.sh`（通过 `DOUGONG_SDK_PATH` / `DOUGONG_TASK_CONTEXT_PREVIEW_VERSION` / `DougongSdkPreviewVersion` 指定独立预览版本），避免与已发布的 `0.2.0-alpha.6` 复用版本号。
 
 无头预览截图保存在 `/tmp/dougong-task-context-preview.png`。测试使用脚本模型，验证真实 Loop、日志、工具审批和 IPC；不宣称调用了在线模型。
 

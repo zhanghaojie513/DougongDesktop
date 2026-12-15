@@ -14,6 +14,9 @@ public static class ContextMenuSurfaces
 
     /// <summary>侧边栏的会话条目。</summary>
     public const string SidebarSession = "sidebar.session";
+
+    /// <summary>侧边栏的工作区文件夹条目（对齐 DSH target: 'workspace'）。</summary>
+    public const string SidebarWorkspace = "sidebar.workspace";
 }
 
 /// <summary>触发右键菜单时的目标上下文。</summary>
@@ -39,6 +42,9 @@ public sealed record ContextMenuTarget(
 /// <param name="IsEnabled">可选可用性谓词；返回 false 或抛异常时该项置灰。</param>
 /// <param name="IsDanger">是否为破坏性操作（用于视觉区分）。</param>
 /// <param name="Origin">来源（默认 <see cref="SlotOccupantOrigin.Installed"/>）。</param>
+/// <param name="IconKey">可选语义图标键（如 <c>rename</c>、<c>open-in-app</c> 或 <c>app:vscode</c>）。</param>
+/// <param name="ShortcutText">可选右侧快捷键展示文本（如 macOS <c>⌥ ⌘ G</c>）。</param>
+/// <param name="SubItemsProvider">可选级联子菜单条目提供器（如「在应用中打开」子菜单）。</param>
 public sealed record ContextMenuContribution(
     string Id,
     string Surface,
@@ -50,7 +56,10 @@ public sealed record ContextMenuContribution(
     Func<ContextMenuTarget, bool>? When = null,
     Func<ContextMenuTarget, bool>? IsEnabled = null,
     bool IsDanger = false,
-    SlotOccupantOrigin Origin = SlotOccupantOrigin.Installed);
+    SlotOccupantOrigin Origin = SlotOccupantOrigin.Installed,
+    string? IconKey = null,
+    string? ShortcutText = null,
+    Func<ContextMenuTarget, IReadOnlyList<ContextMenuContribution>>? SubItemsProvider = null);
 
 /// <summary>经过上下文求值后的单条可渲染菜单项。</summary>
 public sealed record ResolvedContextMenuItem(

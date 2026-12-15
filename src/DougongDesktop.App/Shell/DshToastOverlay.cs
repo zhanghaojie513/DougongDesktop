@@ -76,13 +76,7 @@ public sealed class DshToastOverlay : Grid
             Children = { _icon, _text, _actionsPanel },
         };
 
-        _slide = new TranslateTransform(0, 10)
-        {
-            Transitions =
-            [
-                new DoubleTransition { Property = TranslateTransform.YProperty, Duration = DshMotion.Standard, Easing = DshMotion.EaseOut() },
-            ],
-        };
+        _slide = new TranslateTransform(0, 10);
 
         _pill = new Border
         {
@@ -95,12 +89,26 @@ public sealed class DshToastOverlay : Grid
             Opacity = 0,
             RenderTransform = _slide,
             IsVisible = false,
-            Transitions =
-            [
-                new DoubleTransition { Property = Visual.OpacityProperty, Duration = DshMotion.Standard, Easing = DshMotion.EaseOut() },
-            ],
             Child = row,
         };
+        DshMotion.BindReducedMotion(_pill, () =>
+        {
+            var dur = DshMotion.Effective(DshMotion.Standard);
+            if (dur <= TimeSpan.Zero)
+            {
+                _slide.Transitions = null;
+                _pill.Transitions = null;
+                return;
+            }
+            _slide.Transitions =
+            [
+                new DoubleTransition { Property = TranslateTransform.YProperty, Duration = dur, Easing = DshMotion.EaseOut() },
+            ];
+            _pill.Transitions =
+            [
+                new DoubleTransition { Property = Visual.OpacityProperty, Duration = dur, Easing = DshMotion.EaseOut() },
+            ];
+        });
         AutomationProperties.SetAutomationId(_pill, "DshToastPill");
         DshTheme.Bind(_pill, Border.BackgroundProperty, () => DshTheme.Layer2);
         DshTheme.Bind(_pill, Border.BorderBrushProperty, () => DshTheme.BorderL3);
@@ -174,15 +182,26 @@ public sealed class DshToastOverlay : Grid
 
                 var btn = new Avalonia.Controls.Button
                 {
+                    Theme = DshPopupSurface.MenuItemTheme,
                     Content = linkText,
                     Background = Brushes.Transparent,
                     BorderThickness = new Thickness(0),
-                    Padding = new Thickness(2, 0),
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(6, 2),
                     MinWidth = 0,
                     MinHeight = 0,
                     Cursor = new Cursor(StandardCursorType.Hand),
                     VerticalAlignment = VerticalAlignment.Center,
                 };
+                var actionHovered = false;
+                void RefreshActionSurface() =>
+                    btn.Background = actionHovered
+                        ? DshTheme.Brush(DshTheme.WithAlpha(DshTheme.Accent, 28))
+                        : Brushes.Transparent;
+                DshMotion.AttachHoverSurfaceTransition(btn);
+                DshTheme.Bind(btn, RefreshActionSurface);
+                btn.PointerEntered += (_, _) => { actionHovered = true; RefreshActionSurface(); };
+                btn.PointerExited += (_, _) => { actionHovered = false; RefreshActionSurface(); };
                 btn.Click += (_, _) =>
                 {
                     Dismiss();
@@ -237,12 +256,12 @@ public sealed class DshToastOverlay : Grid
         {
             _hideTimer.Stop();
             _pill.Opacity = 0;
-            _slide.Y = 8;
+            _slide.Y = -8;
             _pill.IsVisible = false;
             return;
         }
         _pill.Opacity = 0;
-        _slide.Y = 8;
+        _slide.Y = -8;
         _hideTimer.Stop();
         _hideTimer.Start();
     }

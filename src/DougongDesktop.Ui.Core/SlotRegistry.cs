@@ -71,6 +71,9 @@ public sealed record SlotOccupant(
     /// </summary>
     public SlotOccupantOrigin Origin { get; init; } = SlotOccupantOrigin.Installed;
 
+    /// <summary>插件的人类可读显示名（供右栏标签条与菜单优先展示，未设置时回退到 Key/Id）。</summary>
+    public string? DisplayName { get; init; }
+
     /// <summary>注册顺序。由注册表赋值，用于同 priority 时稳定排序。</summary>
     internal int RegistrationIndex { get; init; }
 }

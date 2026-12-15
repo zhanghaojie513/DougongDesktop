@@ -183,7 +183,7 @@ public sealed class FeedbackBar : UserControl
         _contextJumpBtn.Click += (_, _) => ContextJumpRequested?.Invoke(_itemId);
 
         // 2) 在新对话中分支按钮（对齐 DSH IconBranchOutlineRegular）
-        _branchIcon = new LucideIcon { Kind = LucideIconKind.Share2, Size = 15, VerticalAlignment = VerticalAlignment.Center };
+        _branchIcon = new LucideIcon { Kind = LucideIconKind.GitBranch, Size = 15, VerticalAlignment = VerticalAlignment.Center };
         _branchBtn = CreateIconActionButton("FeedbackBranchButton", "在新对话中分支", _branchIcon);
         DshTheme.Bind(_branchBtn, RefreshBranchChrome);
         _branchBtn.PointerEntered += (_, _) => { _branchHovered = true; RefreshBranchChrome(); };
@@ -200,6 +200,7 @@ public sealed class FeedbackBar : UserControl
         _turnUsageLabel = new TextBlock
         {
             FontSize = 12,
+            FontFeatures = new FontFeatureCollection { new FontFeature { Tag = "tnum", Value = 1 } },
             VerticalAlignment = VerticalAlignment.Center,
         };
         DshTheme.Bind(dbIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
@@ -251,6 +252,7 @@ public sealed class FeedbackBar : UserControl
             {
                 Text = FormatMessageClock(at),
                 FontSize = 12,
+                FontFeatures = new FontFeatureCollection { new FontFeature { Tag = "tnum", Value = 1 } },
                 VerticalAlignment = VerticalAlignment.Center,
             };
             AutomationProperties.SetAutomationId(_timestampText, "FeedbackTimestamp");
@@ -403,7 +405,14 @@ public sealed class FeedbackBar : UserControl
 
         var icon = new LucideIcon { Kind = LucideIconKind.Database, Size = 14, VerticalAlignment = VerticalAlignment.Center };
         var titleTb = new TextBlock { Text = "本轮用量", FontSize = 12, FontWeight = FontWeight.Medium, VerticalAlignment = VerticalAlignment.Center };
-        var trailingTb = new TextBlock { Text = $"{total:N0} tok", FontSize = 12, FontWeight = FontWeight.Medium, VerticalAlignment = VerticalAlignment.Center };
+        var trailingTb = new TextBlock
+        {
+            Text = $"{total:N0} tok",
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            FontFeatures = new FontFeatureCollection { new FontFeature { Tag = "tnum", Value = 1 } },
+            VerticalAlignment = VerticalAlignment.Center,
+        };
         DshTheme.Bind(icon, LucideIcon.ForegroundProperty, () => DshTheme.LabelPrimary);
         DshTheme.Bind(titleTb, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
         DshTheme.Bind(trailingTb, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
@@ -433,6 +442,7 @@ public sealed class FeedbackBar : UserControl
             {
                 Text = value,
                 FontSize = 12,
+                FontFeatures = new FontFeatureCollection { new FontFeature { Tag = "tnum", Value = 1 } },
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -485,11 +495,11 @@ public sealed class FeedbackBar : UserControl
     {
         // 精确复刻 dsh-context/lib/client.js 的 Oy 图标：16×16 viewBox 三根递增缩进的圆角横条
         var b1 = new Rectangle { Width = 12, Height = 1.8, RadiusX = 0.9, RadiusY = 0.9 };
-        var b2 = new Rectangle { Width = 8.5, Height = 1.8, RadiusX = 0.9, RadiusY = 0.9 };
-        var b3 = new Rectangle { Width = 5.5, Height = 1.8, RadiusX = 0.9, RadiusY = 0.9 };
+        var b2 = new Rectangle { Width = 9.5, Height = 1.8, RadiusX = 0.9, RadiusY = 0.9 };
+        var b3 = new Rectangle { Width = 7, Height = 1.8, RadiusX = 0.9, RadiusY = 0.9 };
         Canvas.SetLeft(b1, 2); Canvas.SetTop(b1, 3.1);
-        Canvas.SetLeft(b2, 2); Canvas.SetTop(b2, 7.1);
-        Canvas.SetLeft(b3, 2); Canvas.SetTop(b3, 11.1);
+        Canvas.SetLeft(b2, 4.5); Canvas.SetTop(b2, 7.1);
+        Canvas.SetLeft(b3, 7); Canvas.SetTop(b3, 11.1);
         bars = [b1, b2, b3];
         return new Canvas
         {

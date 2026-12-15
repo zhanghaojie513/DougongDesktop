@@ -368,7 +368,8 @@ public sealed class PluginsView : UserControl
     };
     private readonly Border _dshDetailCard = new() { IsVisible = false };
     private readonly StackPanel _dshDetailBody = new() { Spacing = 10 };
-    private readonly StackPanel _dshMarketResultsHost = new() { Spacing = 6 };
+    private readonly ContentControl _dshMarketEmptyHost = new() { IsVisible = false };
+    private readonly ItemsControl _dshMarketResultsList;
 
     private readonly TextBlock _dshEnvText = Body("正在检测 Node / pnpm / Git 与 Sidecar 环境…");
     private readonly ArcInput _dshDirectSpecInput = new()
@@ -566,6 +567,24 @@ public sealed class PluginsView : UserControl
         _clearDirectoryButton.Click += (_, _) => ClearDirectoryRequested?.Invoke();
 
         // ── 市场检索与安装控件 ──
+        _dshMarketResultsList = new ItemsControl
+        {
+            ItemsPanel = new Avalonia.Controls.Templates.FuncTemplate<Panel?>(() => new VirtualizingUniformWrapPanel
+            {
+                MinItemWidth = 340,
+                MinColumns = 1,
+                MaxColumns = 2,
+                ItemHeight = 132,
+                ColumnSpacing = 10,
+                RowSpacing = 10,
+                OverscanRows = 2,
+            }),
+            ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<DshMarketPluginInfo>(
+                (plugin, _) => plugin is null ? new Border() : BuildDshMarketPluginCard(plugin)),
+            IsVisible = false,
+        };
+        AutomationProperties.SetAutomationId(_dshMarketResultsList, "DshMarketVirtualizingGrid");
+
         _marketSearchField = new ArcSearchField
         {
             Label = "搜索插件",
@@ -2828,7 +2847,7 @@ public sealed class PluginsView : UserControl
             new StackPanel
             {
                 Spacing = 12,
-                Children = { dshTopCard, _dshDetailCard, _dshMarketResultsHost },
+                Children = { dshTopCard, _dshDetailCard, _dshMarketEmptyHost, _dshMarketResultsList },
             });
 
         // 2) 次区：桌面原生 UI 插件（NuGet / .nupkg，保留完整向后兼容）
@@ -3870,7 +3889,7 @@ public sealed class PluginsView : UserControl
         {
             _activeDshIndexUrl = null;
             _dshMarketStatusText.Text = "尚未添加 DSH 插件索引源。输入 index.json 或 Git 索引 URL 即可浏览。";
-            _dshMarketResultsHost.Children.Clear();
+            ClearDshMarketResults();
             _dshCategoryChipsHost.Children.Clear();
             _dshSortChipsHost.Children.Clear();
         }
@@ -3894,7 +3913,7 @@ public sealed class PluginsView : UserControl
             _dshMarketAlert.Content = result.Error;
             _dshMarketAlert.IsOpen = true;
             _dshMarketStatusText.Text = $"索引：{result.IndexUrl} · 加载失败";
-            _dshMarketResultsHost.Children.Clear();
+            ClearDshMarketResults();
             return;
         }
 
@@ -3936,14 +3955,18 @@ public sealed class PluginsView : UserControl
         }
         else if (detail.Status == "ok" && !string.IsNullOrWhiteSpace(detail.Markdown))
         {
-            var mdText = new TextBlock
+            var docView = DshDetailDocumentView.Build(detail.Markdown, packageDir: null, onImageClick: OpenImageLightbox);
+            docView.Margin = new Thickness(0, 8, 14, 8);
+            var docScroll = new ScrollArea
             {
-                Text = detail.Markdown.Length > 6000 ? detail.Markdown[..6000] + "\n…（已截断）" : detail.Markdown,
-                FontSize = 12.5,
-                TextWrapping = TextWrapping.Wrap,
+                Content = docView,
+                Orientation = ScrollAreaOrientation.Vertical,
+                OverlayScrollbarMode = ScrollAreaScrollbarMode.Always,
+                FadeLength = 0,
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                MaxHeight = 420,
             };
-            DshTheme.Bind(mdText, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
-            _dshDetailBody.Children.Add(mdText);
+            _dshDetailBody.Children.Add(docScroll);
         }
         else
         {
@@ -4400,114 +4423,152 @@ public sealed class PluginsView : UserControl
         }
     }
 
+    private void ClearDshMarketResults()
+    {
+        _dshMarketResultsList.ItemsSource = Array.Empty<DshMarketPluginInfo>();
+        _dshMarketResultsList.IsVisible = false;
+        _dshMarketEmptyHost.Content = null;
+        _dshMarketEmptyHost.IsVisible = false;
+    }
+
     private void RenderDshMarketResults(DshMarketSearchResultEvent result)
     {
-        _dshMarketResultsHost.Children.Clear();
         if (result.Plugins.Count == 0)
         {
-            _dshMarketResultsHost.Children.Add(new EmptyState
+            _dshMarketResultsList.ItemsSource = Array.Empty<DshMarketPluginInfo>();
+            _dshMarketResultsList.IsVisible = false;
+            _dshMarketEmptyHost.Content = new EmptyState
             {
                 Title = "没有匹配的 DSH 插件",
                 Description = "可调整关键词、切换分类或刷新索引。",
                 Size = ControlSize.Small,
-            });
+            };
+            _dshMarketEmptyHost.IsVisible = true;
             return;
         }
 
-        foreach (var plugin in result.Plugins)
+        _dshMarketEmptyHost.Content = null;
+        _dshMarketEmptyHost.IsVisible = false;
+        _dshMarketResultsList.ItemsSource = result.Plugins;
+        _dshMarketResultsList.IsVisible = true;
+    }
+
+    private Control BuildDshMarketPluginCard(DshMarketPluginInfo plugin)
+    {
+        var defaultVer = plugin.Versions.FirstOrDefault(v => string.Equals(v.Version, plugin.DefaultVersion, StringComparison.Ordinal))
+                         ?? plugin.Versions.FirstOrDefault();
+
+        var (badgeText, badgeTone) = plugin.InstallationStatus switch
         {
-            var defaultVer = plugin.Versions.FirstOrDefault(v => string.Equals(v.Version, plugin.DefaultVersion, StringComparison.Ordinal))
-                             ?? plugin.Versions.FirstOrDefault();
+            "installed" => ("已安装", BadgeTone.Success),
+            "update-available" => ("有新版本", BadgeTone.Info),
+            "provided" => ("随附提供", BadgeTone.Neutral),
+            _ => defaultVer is { Compatible: true } ? ("可安装", BadgeTone.Neutral) : ("不兼容", BadgeTone.Warning),
+        };
 
-            var (badgeText, badgeTone) = plugin.InstallationStatus switch
+        var titleRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
             {
-                "installed" => ("已安装", BadgeTone.Success),
-                "update-available" => ("有新版本", BadgeTone.Info),
-                "provided" => ("随附提供", BadgeTone.Neutral),
-                _ => defaultVer is { Compatible: true } ? ("可安装", BadgeTone.Neutral) : ("不兼容", BadgeTone.Warning),
-            };
-
-            var titleRow = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
+                new TextBlock
                 {
-                    new TextBlock { Text = plugin.Title, FontSize = 14, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
-                    new ArcBadge { Content = badgeText, Tone = badgeTone, VerticalAlignment = VerticalAlignment.Center },
+                    Text = plugin.Title,
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
                 },
-            };
-            if (defaultVer is not null)
-            {
-                titleRow.Children.Add(MutedLine($"v{defaultVer.Version}"));
-            }
+                new ArcBadge { Content = badgeText, Tone = badgeTone, VerticalAlignment = VerticalAlignment.Center },
+            },
+        };
+        if (defaultVer is not null)
+        {
+            titleRow.Children.Add(MutedLine($"v{defaultVer.Version}"));
+        }
 
-            var metaLine = string.Join(" · ", new[]
-            {
-                plugin.Name,
-                plugin.Author is { Length: > 0 } a ? $"作者：{a}" : null,
-                defaultVer is not null ? $"来源：{defaultVer.Source.Type}" : null,
-            }.Where(x => x is not null));
+        var metaLine = string.Join(" · ", new[]
+        {
+            plugin.Name,
+            plugin.Author is { Length: > 0 } a ? $"作者：{a}" : null,
+            defaultVer is not null ? $"来源：{defaultVer.Source.Type}" : null,
+        }.Where(x => x is not null));
 
-            var left = new StackPanel
-            {
-                Spacing = 4,
-                Children = { titleRow, MutedLine(metaLine) },
-            };
-            if (!string.IsNullOrWhiteSpace(plugin.Description))
-                left.Children.Add(Body(plugin.Description));
+        var infoStack = new StackPanel
+        {
+            Spacing = 4,
+            Children = { titleRow, MutedLine(metaLine) },
+        };
+        if (!string.IsNullOrWhiteSpace(plugin.Description))
+        {
+            var descText = Body(plugin.Description);
+            descText.MaxLines = 2;
+            descText.TextTrimming = TextTrimming.CharacterEllipsis;
+            infoStack.Children.Add(descText);
+        }
 
-            var detailBtn = new ArcButton
+        var detailBtn = new ArcButton
+        {
+            Content = "详情",
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+        };
+        var capturedPlugin = plugin;
+        var capturedVer = defaultVer;
+        detailBtn.Click += (_, _) =>
+        {
+            if (_activeDshIndexUrl is null || capturedVer is null) return;
+            DshMarketDetailRequested?.Invoke(new ReadDshMarketDetailCommand
             {
-                Content = "详情",
-                Variant = ButtonVariant.Ghost,
+                RequestId = Guid.NewGuid().ToString("N"),
+                IndexUrl = _activeDshIndexUrl,
+                Name = capturedPlugin.Name,
+                Version = capturedVer.Version,
+                Language = "zh",
+            });
+        };
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Children = { detailBtn },
+        };
+
+        if (capturedVer is { Compatible: true } && plugin.InstallationStatus is "not-installed" or "update-available" or "different-version")
+        {
+            var installBtn = new ArcButton
+            {
+                Content = plugin.InstallationStatus == "update-available" ? "更新 DSH 插件" : "安装 DSH 插件",
+                Variant = ButtonVariant.Primary,
                 Size = ControlSize.Small,
             };
-            var capturedPlugin = plugin;
-            var capturedVer = defaultVer;
-            detailBtn.Click += (_, _) =>
-            {
-                if (_activeDshIndexUrl is null || capturedVer is null) return;
-                DshMarketDetailRequested?.Invoke(new ReadDshMarketDetailCommand
-                {
-                    RequestId = Guid.NewGuid().ToString("N"),
-                    IndexUrl = _activeDshIndexUrl,
-                    Name = capturedPlugin.Name,
-                    Version = capturedVer.Version,
-                    Language = "zh",
-                });
-            };
-
-            var actions = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children = { detailBtn },
-            };
-
-            if (capturedVer is { Compatible: true } && plugin.InstallationStatus is "not-installed" or "update-available" or "different-version")
-            {
-                var installBtn = new ArcButton
-                {
-                    Content = plugin.InstallationStatus == "update-available" ? "更新 DSH 插件" : "安装 DSH 插件",
-                    Variant = ButtonVariant.Primary,
-                    Size = ControlSize.Small,
-                };
-                AutomationProperties.SetAutomationId(installBtn, $"DshMarketInstallButton_{plugin.Name}");
-                installBtn.Click += (_, _) => OpenDshInstallConfirmation(capturedPlugin, capturedVer);
-                actions.Children.Add(installBtn);
-            }
-
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
-            grid.Children.Add(PlaceCol(left, 0));
-            grid.Children.Add(PlaceCol(actions, 1));
-
-            var card = WrapCard(grid);
-            AutomationProperties.SetAutomationId(card, $"DshMarketCard_{plugin.Name}");
-            _dshMarketResultsHost.Children.Add(card);
+            AutomationProperties.SetAutomationId(installBtn, $"DshMarketInstallButton_{plugin.Name}");
+            installBtn.Click += (_, _) => OpenDshInstallConfirmation(capturedPlugin, capturedVer);
+            actions.Children.Add(installBtn);
         }
+
+        Grid.SetRow(infoStack, 0);
+        Grid.SetRow(actions, 1);
+        var grid = new Grid
+        {
+            RowDefinitions = new RowDefinitions("*,Auto"),
+            RowSpacing = 6,
+            Children =
+            {
+                infoStack,
+                actions,
+            },
+        };
+
+        var card = WrapCard(grid);
+        card.VerticalAlignment = VerticalAlignment.Stretch;
+        AutomationProperties.SetAutomationId(card, $"DshMarketCard_{plugin.Name}");
+        return card;
     }
 
     private void OpenDshInstallConfirmation(DshMarketPluginInfo plugin, DshMarketVersionInfo version)
@@ -4804,7 +4865,9 @@ public sealed class PluginsView : UserControl
             AutomationProperties.SetAutomationId(box, $"DshBundleArtwork_{bundle.Name}");
             return box;
         }
-        return BuildPluginArtworkBox(ResolveDshBundleIconKind(bundle), isPrimary: false);
+        var fallback = BuildPluginArtworkBox(ResolveDshBundleIconKind(bundle), isPrimary: bundle.Enabled);
+        AutomationProperties.SetAutomationId(fallback, $"DshBundleArtwork_{bundle.Name}");
+        return fallback;
     }
 
     private Control BuildDshDetailTop(
@@ -5026,7 +5089,7 @@ public sealed class PluginsView : UserControl
         };
         if (!string.IsNullOrWhiteSpace(bundle.Description))
         {
-            var desc = new TextBlock
+            var desc = new SelectableTextBlock
             {
                 Text = bundle.Description,
                 FontSize = 14,
@@ -5040,7 +5103,7 @@ public sealed class PluginsView : UserControl
 
         if (!string.IsNullOrWhiteSpace(bundle.Error))
         {
-            var reasonTb = new TextBlock
+            var reasonTb = new SelectableTextBlock
             {
                 Text = $"原因：{bundle.Error}",
                 FontSize = 13,
@@ -5110,6 +5173,21 @@ public sealed class PluginsView : UserControl
             Child = docScroll,
         };
         DshTheme.Bind(docHost, Border.BorderBrushProperty, () => DshTheme.BorderL1);
+        var fullMarkdown = bundle.ReadmeMarkdown ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(fullMarkdown))
+        {
+            var docMenu = new Avalonia.Controls.ContextMenu();
+            var copyAllIcon = new LucideIcon { Kind = LucideIconKind.Files, Size = 14, VerticalAlignment = VerticalAlignment.Center };
+            DshTheme.Bind(copyAllIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+            var copyAllItem = new MenuItem { Header = "复制文档全文", Icon = copyAllIcon };
+            copyAllItem.Click += async (_, _) =>
+            {
+                var cb = TopLevel.GetTopLevel(docHost)?.Clipboard;
+                if (cb is not null) { try { await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(cb, fullMarkdown); } catch { } }
+            };
+            docMenu.Items.Add(copyAllItem);
+            docHost.ContextMenu = docMenu;
+        }
         AutomationProperties.SetAutomationId(docHost, "DshBundleDetailReadmeSection");
         AutomationProperties.SetName(docHost, "详细介绍");
         return docHost;
@@ -5192,11 +5270,13 @@ public sealed class PluginsView : UserControl
         if (_bundleConfigWebView.Parent is Decorator dec) dec.Child = null;
         else if (_bundleConfigWebView.Parent is Panel pnl) pnl.Children.Remove(_bundleConfigWebView);
 
+        _bundleConfigWebView.AutoSizeHeight = true;
+        _bundleConfigWebView.MinHeight = 320;
+        if (double.IsNaN(_bundleConfigWebView.Height) || _bundleConfigWebView.Height < 520)
+            _bundleConfigWebView.Height = 640;
         _bundleConfigWebView.LoadSlot(clientHostUrl, bundle.Name, "plugins.bundle.config", bundle.Name, sessionId: null);
-        _bundleConfigWebView.MinHeight = 220;
-        _bundleConfigWebView.Height = 320;
 
-        // 1:1 对齐 DSH PluginManagerPage.tsx L819-825：插件自带的 plugins.bundle.config 区块直接挂载，不套多余标题与外框
+        // 1:1 对齐 DSH PluginManagerPage.tsx L819-825：插件自带的 plugins.bundle.config 区块直接挂载并随内容高度自适应
         var hostBox = new Border
         {
             Background = Brushes.Transparent,
@@ -6217,7 +6297,7 @@ public sealed class PluginsView : UserControl
                 var rowMain = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { rowTitleTb } };
                 if (!string.IsNullOrWhiteSpace(rowDescText))
                 {
-                    var descTb = new TextBlock
+                    var descTb = new SelectableTextBlock
                     {
                         Text = rowDescText,
                         FontSize = 12,
@@ -6229,7 +6309,7 @@ public sealed class PluginsView : UserControl
                 }
                 if (!string.Equals(rowTitleText, r.RowId, StringComparison.Ordinal))
                 {
-                    var ridTb = new TextBlock
+                    var ridTb = new SelectableTextBlock
                     {
                         Text = r.RowId,
                         FontSize = 11.5,
@@ -6241,7 +6321,7 @@ public sealed class PluginsView : UserControl
                 }
                 if (!string.Equals(rowTitleText, r.ModuleName, StringComparison.Ordinal))
                 {
-                    var modTb = new TextBlock
+                    var modTb = new SelectableTextBlock
                     {
                         Text = r.ModuleName,
                         FontSize = 11.5,
@@ -6321,7 +6401,7 @@ public sealed class PluginsView : UserControl
                 var itemStack = new StackPanel { Spacing = 0, Children = { line } };
                 if (!string.IsNullOrWhiteSpace(r.Diagnostic))
                 {
-                    var diagTb = new TextBlock
+                    var diagTb = new SelectableTextBlock
                     {
                         Text = r.Diagnostic,
                         FontSize = 12,

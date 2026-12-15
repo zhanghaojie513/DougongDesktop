@@ -737,12 +737,20 @@ public sealed class SessionComposer : IDisposable
 
     private ComputerUseService? _computerUse;
     private Action? _onAgentPresetsChanged;
+    private Action? _onNativePluginsChanged;
+    private readonly NativeAgentExtensionLoader _nativeAgentExtensions = new();
+
+    /// <summary>当前进程托管的原生 .NET / NuGet 后端 AI 扩展加载器。</summary>
+    public NativeAgentExtensionLoader NativeAgentExtensions => _nativeAgentExtensions;
 
     /// <summary>挂载进程唯一的 macOS Computer Use 服务，使插件页撤销授权在活跃会话即时生效。</summary>
     public void AttachComputerUseService(ComputerUseService service) => _computerUse = service;
 
     /// <summary>挂载预设变更回调，供创造模式 <c>agent_preset</c> 工具修改或激活预设后即时推送 UI 并刷新空闲会话。</summary>
     public void AttachAgentPresetChangedCallback(Action callback) => _onAgentPresetsChanged = callback;
+
+    /// <summary>挂载原生 NuGet 插件变更回调，供 <c>plugin_manager</c> 安装/卸载 <c>.nupkg</c> 后刷新空闲会话并推送最新 Skill 列表。</summary>
+    public void AttachNativePluginsChangedCallback(Action callback) => _onNativePluginsChanged = callback;
     private MemoryStore? _memoryStore;
     private IMemoryInjector? _memoryInjector;
     private readonly ProjectDecisionService _projectDecisions;
@@ -1112,9 +1120,20 @@ public sealed class SessionComposer : IDisposable
         IDispatcherAccessor? dispatcherAccessorRef = null;
         var sessionGoal = new SessionGoal();
         var sessionJobs = new JobRegistry(workspace);
-        var activePreset = AgentPresetStore.GetActive();
-        var activePresetId = activePreset?.Id ?? "builtin-general";
-        var skillDiscovery = CreateSkillDiscovery(workspace, activePresetId);
+        // 会话级 Agent 模式锁定（对齐 DSH presetForSession）：
+        // 已有会话恢复时沿用当初创建时写入 .meta.json 的 AgentPresetId；
+        // 仅新建会话（尚无已记录预设）才取当前全局选中的默认预设。
+        var lockedPresetId = !string.IsNullOrWhiteSpace(existingMeta?.AgentPresetId)
+            ? existingMeta!.AgentPresetId
+            : null;
+        var activePreset = lockedPresetId is not null
+            ? AgentPresetStore.FindById(lockedPresetId) ?? AgentPresetStore.GetActive()
+            : AgentPresetStore.GetActive();
+        var activePresetId = lockedPresetId ?? activePreset?.Id ?? "builtin-general";
+        var activePresetName = activePreset is not null
+            ? AgentPresetStore.FormatDisplayName(activePreset)
+            : (!string.IsNullOrWhiteSpace(existingMeta?.AgentPresetName) ? existingMeta!.AgentPresetName : "标准模式");
+        var skillDiscovery = CreateSkillDiscovery(workspace, activePresetId, _nativeAgentExtensions, sessionId);
         var workingDirectory = new WorkingDirectory(workspace, workspace);
         IMemoryInjector? memoryInjector = null;
         try
@@ -1146,6 +1165,8 @@ public sealed class SessionComposer : IDisposable
         promptBuilder.Add(new ExperimentalPluginsPromptSection());
         if (_dshSidecar is not null)
             promptBuilder.Add(new DshSidecarPromptSection(_dshSidecar, sessionId, workspace));
+        foreach (var nativeSection in _nativeAgentExtensions.CreatePromptSectionsForSession(sessionId, workspace))
+            promptBuilder.Add(nativeSection);
 
         // 实验性插件「自动授权审查」：在审批链外层挂载安全审查包装器（关闭时直通原审批器，开启时高风险仍回退人工审批）
         IToolApprover effectiveApprover = new AutoReviewToolApprover(
@@ -1234,7 +1255,9 @@ public sealed class SessionComposer : IDisposable
                         computerUse: _computerUse,
                         activePresetId: activePresetId,
                         onAgentPresetsChanged: _onAgentPresetsChanged,
-                        ptcSession: ptcSession);
+                        ptcSession: ptcSession,
+                        nativeAgentExtensions: _nativeAgentExtensions,
+                        onNativePluginsChanged: _onNativePluginsChanged);
                     if (!isMinimalPreset)
                     {
                         try
@@ -1324,6 +1347,8 @@ public sealed class SessionComposer : IDisposable
                 ContextPolicy = taskContext.Policy,
                 LatestUsage = sr.LatestUsageSnapshot() ?? existingMeta?.LatestUsage,
                 TurnUsages = sr.TurnUsagesSnapshot() is { Count: > 0 } tu ? tu : existingMeta?.TurnUsages,
+                AgentPresetId = sr.AgentPresetId ?? existingMeta?.AgentPresetId ?? activePresetId,
+                AgentPresetName = sr.AgentPresetName ?? existingMeta?.AgentPresetName ?? activePresetName,
             });
         }
 
@@ -1346,7 +1371,9 @@ public sealed class SessionComposer : IDisposable
             contextWindowTokens: contextWindowTokens,
             requestOutputReserve: requestOutputReserve,
             initialUsage: existingMeta?.LatestUsage,
-            initialTurnUsages: existingMeta?.TurnUsages) { TaskContext = taskContext };
+            initialTurnUsages: existingMeta?.TurnUsages,
+            agentPresetId: activePresetId,
+            agentPresetName: activePresetName) { TaskContext = taskContext };
 
         PersistMetadata(sessionRuntime);
         return sessionRuntime;
@@ -1410,7 +1437,9 @@ public sealed class SessionComposer : IDisposable
         ComputerUseService? computerUse = null,
         string? activePresetId = null,
         Action? onAgentPresetsChanged = null,
-        PtcExecutorSession? ptcSession = null)
+        PtcExecutorSession? ptcSession = null,
+        NativeAgentExtensionLoader? nativeAgentExtensions = null,
+        Action? onNativePluginsChanged = null)
     {
         var pluginConfig = BuiltInPluginsConfigStore.Current;
         var shellTimeoutMs = pluginConfig.ShellTimeoutMs ?? BuiltInPluginsConfigStore.DefaultShellTimeoutMs;
@@ -1426,7 +1455,7 @@ public sealed class SessionComposer : IDisposable
         dispatcher.Register(new ListDirectoryTool(workspace));
         dispatcher.Register(new WorkingDirectoryTool(workspace));
         dispatcher.Register(new ShellTool(workspace, TimeSpan.FromMilliseconds(shellTimeoutMs), shellMaxOutputBytes));
-        dispatcher.Register(new SkillTool(skillDiscovery ?? CreateSkillDiscovery(workspace, activePresetId)));
+        dispatcher.Register(new SkillTool(skillDiscovery ?? CreateSkillDiscovery(workspace, activePresetId, nativeAgentExtensions, sessionId)));
         if (askUserQuestion is not null)
             dispatcher.Register(new AskUserQuestionTool(askUserQuestion, sessionId));
 
@@ -1453,7 +1482,7 @@ public sealed class SessionComposer : IDisposable
             dispatcher.Register(new OfficeDocumentTool(workspace));
         if (isCreatorPreset)
         {
-            dispatcher.Register(new CordisInspectTool(dshPluginManager));
+            dispatcher.Register(new CordisInspectTool(dshPluginManager, nativeAgentExtensions: nativeAgentExtensions));
             dispatcher.Register(new AgentPresetManageTool(onPresetsChanged: onAgentPresetsChanged));
         }
         if (planMode is not null)
@@ -1463,7 +1492,11 @@ public sealed class SessionComposer : IDisposable
         }
         if (dshPluginManager is not null)
         {
-            dispatcher.Register(new PluginManagerAgentTool(dshPluginManager));
+            dispatcher.Register(new PluginManagerAgentTool(
+                dshPluginManager,
+                workspace: workspace,
+                nativeAgentExtensions: nativeAgentExtensions,
+                onNativePluginsChanged: onNativePluginsChanged));
             if (dshMarketService is not null)
                 dispatcher.Register(new PluginMarketAgentTool(dshMarketService, dshPluginManager));
         }
@@ -1579,6 +1612,16 @@ public sealed class SessionComposer : IDisposable
                     dispatcher.Register(new McpBridgeTool(mcpTool));
             }
         }
+
+        // 原生 .NET / NuGet 后端扩展工具（~/.dougong-desktop/plugins 中实现 IDesktopAgentExtension 的程序集；不允许覆盖内置工具）
+        if (nativeAgentExtensions is not null)
+        {
+            foreach (var nativeTool in nativeAgentExtensions.CreateToolsForSession(sessionId, workspace))
+            {
+                if (existingIds.Add(nativeTool.Descriptor.Id))
+                    dispatcher.Register(nativeTool);
+            }
+        }
     }
 
     /// <summary>按指定 Agent 预设构造工具分发器并返回已注册工具 ID 列表（供回归测试校验不同预设的工具裁剪）。</summary>
@@ -1609,8 +1652,12 @@ public sealed class SessionComposer : IDisposable
         }
     }
 
-    /// <summary>按优先级构建当前工作区与用户目录的 SDK <see cref="SkillDiscovery"/>。</summary>
-    public static SkillDiscovery CreateSkillDiscovery(string workspace, string? activePresetId = null)
+    /// <summary>按优先级构建当前工作区、用户目录与原生 NuGet 扩展的 SDK <see cref="SkillDiscovery"/>。</summary>
+    public static SkillDiscovery CreateSkillDiscovery(
+        string workspace,
+        string? activePresetId = null,
+        NativeAgentExtensionLoader? nativeAgentExtensions = null,
+        string sessionId = "")
     {
         var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var roots = new List<SkillRoot>();
@@ -1653,6 +1700,22 @@ public sealed class SessionComposer : IDisposable
             }
         }
 
+        var nextRank = 7;
+        if (nativeAgentExtensions is not null)
+        {
+            foreach (var (source, path) in nativeAgentExtensions.CollectSkillRoots(workspace, sessionId))
+                roots.Add(new SkillRoot(nextRank++, source, path));
+        }
+        else
+        {
+            foreach (var pkg in NativeNuGetPluginStore.ListInstalled())
+            {
+                var skillsDir = Path.Combine(pkg.EntryDirectory, "skills");
+                if (Directory.Exists(skillsDir))
+                    roots.Add(new SkillRoot(nextRank++, $"nuget:{pkg.PackageId}", skillsDir));
+            }
+        }
+
         return new SkillDiscovery(roots);
     }
 
@@ -1687,10 +1750,13 @@ public sealed class SessionComposer : IDisposable
         }
     }
 
-    /// <summary>扫描当前工作区、用户目录及 L2 DSH Sidecar 插件提供的 Skill 清单并投影为 IPC <see cref="SkillInfo"/>。</summary>
-    public static IReadOnlyList<SkillInfo> DiscoverSkills(string workspace, DshSidecarBridge? dshSidecar = null)
+    /// <summary>扫描当前工作区、用户目录、原生 NuGet 扩展及 L2 DSH Sidecar 插件提供的 Skill 清单并投影为 IPC <see cref="SkillInfo"/>。</summary>
+    public static IReadOnlyList<SkillInfo> DiscoverSkills(
+        string workspace,
+        DshSidecarBridge? dshSidecar = null,
+        NativeAgentExtensionLoader? nativeAgentExtensions = null)
     {
-        var catalog = CreateSkillDiscovery(workspace).Discover();
+        var catalog = CreateSkillDiscovery(workspace, nativeAgentExtensions: nativeAgentExtensions).Discover();
         var list = catalog.Skills.Select(s => new SkillInfo(
             Name: s.Name,
             Description: s.Description,
@@ -1722,6 +1788,7 @@ public sealed class SessionComposer : IDisposable
 
     public void Dispose()
     {
+        _nativeAgentExtensions.Dispose();
         _handoffs.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _projectDecisions.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _client?.Dispose();
@@ -1866,8 +1933,8 @@ public static class AgentPresetStore
         new(
             Id: "builtin-creator",
             Name: "创造模式",
-            Description: "用对话定制工作台：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。",
-            SystemPrompt: "你运行在创造模式，专门帮助用户定制斗拱桌面端（DeepSeek Harness）本身：编写/安装/验证 DSH 组合包插件、扩展前端界面槽位，或组合工具与提示词创建自定义模式。编写插件前，优先调用 `skill` 加载 `dsh-doc` 并使用 `cordis_inspect` 只读查询当前宿主服务、前端槽位和已安装插件目录；创建或修改自定义模式请使用 `agent_preset` 工具。",
+            Description: "用对话定制工作台：让 Agent 编写 DSH 插件或斗拱原生 .NET / NuGet（.nupkg）全栈插件（C# AI 工具 + Skill + 提示词 + Avalonia UI）；也能组合工具和提示词，创建自己的模式。",
+            SystemPrompt: "你运行在创造模式，专门帮助用户定制斗拱桌面端（DeepSeek Harness）本身：既支持编写/安装/验证 DSH 组合包插件（JS/npm + Cordis + WebView，跨 DSH 生态通用），也支持编写/打包/安装斗拱桌面原生 .NET / NuGet（.nupkg）全栈插件——同一个 `.nupkg` 既可在后端 `AgentHost` 通过 `IDesktopAgentExtension` 向 AI 注册 C# `IAgentTool` 工具、`ISystemPromptSection` 系统提示词以及随包解包的 `skills/*/SKILL.md` 技能与 `/斜杠` 命令，也可在前端 `App` 通过 `IDesktopUiExtension` / `IContextMenuContributor` 注册原生 Avalonia 面板与右键菜单，两端独立可回收 ALC 热加载；同时也支持创建普通 NuGet 类库包或用 `agent_preset` 组合工具与提示词创建自定义模式。编写任何插件前，优先调用 `skill` 加载 `dsh-doc` 并使用 `cordis_inspect` 只读查询当前宿主服务、WebView 槽位、原生后端 AI 扩展（`native_agent_extensions`）、原生 Avalonia UI 槽位（`native_ui_slots`）和已安装插件目录；打包 `.nupkg` 后可通过 `plugin_manager`（`inspect_nupkg` / `install_nupkg` / `list_nuget` / `remove_nuget`）直接检验并热安装到 `~/.dougong-desktop/plugins`。",
             IsBuiltIn: true),
     ];
 
@@ -1905,6 +1972,18 @@ public static class AgentPresetStore
         var (presets, activeId) = Load(path);
         return presets.FirstOrDefault(p => string.Equals(p.Id, activeId, StringComparison.Ordinal));
     }
+
+    public static AgentPresetInfo? FindById(string? id, string? path = null)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        var (presets, _) = Load(path);
+        return presets.FirstOrDefault(p => string.Equals(p.Id, id.Trim(), StringComparison.Ordinal));
+    }
+
+    public static string FormatDisplayName(AgentPresetInfo? preset) =>
+        preset is null || (preset.Id == "builtin-general" && (string.IsNullOrWhiteSpace(preset.Name) || preset.Name == "通用助手"))
+            ? "标准模式"
+            : preset.Name;
 
     public static (IReadOnlyList<AgentPresetInfo> Presets, string? ActiveId) SaveCustom(
         AgentPresetInfo preset, string? path = null)
@@ -1980,6 +2059,8 @@ public static class SessionIndexStore
         public TaskContextPolicyInfo? ContextPolicy { get; init; }
         public UsageReportedEvent? LatestUsage { get; init; }
         public IReadOnlyList<TurnUsageInfo>? TurnUsages { get; init; }
+        public string? AgentPresetId { get; init; }
+        public string? AgentPresetName { get; init; }
     }
 
     private static readonly JsonSerializerOptions Json = new()
@@ -2040,6 +2121,9 @@ public static class SessionIndexStore
         {
             ContextPolicy = existing?.ContextPolicy,
             LatestUsage = existing?.LatestUsage,
+            TurnUsages = existing?.TurnUsages,
+            AgentPresetId = existing?.AgentPresetId,
+            AgentPresetName = existing?.AgentPresetName,
         });
     }
 
@@ -2094,6 +2178,8 @@ public static class SessionIndexStore
         {
             LatestUsage = sourceMeta?.LatestUsage is { } lu ? lu with { SessionId = newSessionId } : null,
             TurnUsages = sourceMeta?.TurnUsages,
+            AgentPresetId = sourceMeta?.AgentPresetId,
+            AgentPresetName = sourceMeta?.AgentPresetName,
         };
         SaveMetadata(sessionDirectory, meta);
         return meta;
@@ -2166,7 +2252,9 @@ public static class SessionIndexStore
                     Workspace: workspace,
                     UpdatedAt: updatedAt,
                     ItemCount: itemCount,
-                    HasPendingApproval: false);
+                    HasPendingApproval: false,
+                    AgentPresetId: meta?.AgentPresetId,
+                    AgentPresetName: meta?.AgentPresetName);
             }
         }
 

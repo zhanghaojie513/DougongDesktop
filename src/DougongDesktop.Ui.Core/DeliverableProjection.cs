@@ -29,7 +29,13 @@ public sealed record DeliverableFileView(
     bool HasInlineDiff,
     bool IsBinary,
     string? Note,
-    bool CanOpenPreview);
+    bool CanOpenPreview,
+    string? OriginalText = null,
+    string? ModifiedText = null)
+{
+    /// <summary>是否具备可供 Arc <c>DiffEditor</c> 渲染的改前/改后文本。</summary>
+    public bool HasDiffTexts => !IsBinary && (OriginalText is not null || ModifiedText is not null);
+}
 
 /// <summary>一整组回合交付物的汇总投影（P8d D3）。</summary>
 public sealed record DeliverableSummary(
@@ -82,6 +88,7 @@ public static class DeliverableProjection
 
             var lines = ParseUnifiedDiff(file.UnifiedDiff);
             var hasInlineDiff = lines.Count > 0;
+            var (originalText, modifiedText) = ResolveDiffTexts(file, lines);
 
             string stat;
             if (file.IsBinary)
@@ -107,7 +114,9 @@ public static class DeliverableProjection
                 HasInlineDiff: hasInlineDiff,
                 IsBinary: file.IsBinary,
                 Note: note,
-                CanOpenPreview: file.Kind != WorkspaceFileChangeKind.Deleted));
+                CanOpenPreview: file.Kind != WorkspaceFileChangeKind.Deleted,
+                OriginalText: originalText,
+                ModifiedText: modifiedText));
         }
 
         var statSuffix = (totalAdded > 0 || totalRemoved > 0)
@@ -147,6 +156,53 @@ public static class DeliverableProjection
         }
 
         return result;
+    }
+
+    private static (string? Original, string? Modified) ResolveDiffTexts(
+        WorkspaceFileDiff file,
+        IReadOnlyList<DeliverableDiffLine> parsedLines)
+    {
+        if (file.IsBinary) return (null, null);
+
+        if (file.BeforeText is not null || file.AfterText is not null)
+        {
+            return (file.BeforeText ?? string.Empty, file.AfterText ?? string.Empty);
+        }
+
+        if (parsedLines.Count == 0) return (null, null);
+
+        var orig = new List<string>(parsedLines.Count);
+        var mod = new List<string>(parsedLines.Count);
+        foreach (var line in parsedLines)
+        {
+            switch (line.Kind)
+            {
+                case DeliverableDiffLineKind.HunkHeader:
+                    break;
+                case DeliverableDiffLineKind.Removed:
+                    orig.Add(StripDiffPrefix(line.Text));
+                    break;
+                case DeliverableDiffLineKind.Added:
+                    mod.Add(StripDiffPrefix(line.Text));
+                    break;
+                default:
+                    var ctx = StripDiffPrefix(line.Text);
+                    orig.Add(ctx);
+                    mod.Add(ctx);
+                    break;
+            }
+        }
+
+        return (string.Join('\n', orig), string.Join('\n', mod));
+    }
+
+    private static string StripDiffPrefix(string line)
+    {
+        if (line.Length >= 2 && (line[0] is '+' or '-' or ' ') && line[1] == ' ')
+            return line[2..];
+        if (line.Length >= 1 && (line[0] is '+' or '-' or ' '))
+            return line[1..];
+        return line;
     }
 
     private static string FormatByteDelta(long? before, long? after) => (before, after) switch

@@ -23,6 +23,8 @@ public sealed class SettingsModalOverlay : UserControl
     private readonly TranslateTransform _cardSlide;
     private readonly ScaleTransform _cardScale;
     private readonly SettingsView _content;
+    private readonly ArcButton _closeBtn;
+    private bool _closing;
 
     public SettingsModalOverlay(SettingsView content)
     {
@@ -88,6 +90,7 @@ public sealed class SettingsModalOverlay : UserControl
             Close();
         };
 
+        _closeBtn = closeBtn;
         var topRightBar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -146,12 +149,13 @@ public sealed class SettingsModalOverlay : UserControl
         {
             Children = { _backdrop, _dialogCard },
         };
+        DshModalSurface.InstallFocusTrap(this, _dialogCard, _closeBtn);
         IsVisible = false;
     }
 
     public SettingsView SettingsView => _content;
 
-    public bool IsOpen => IsVisible;
+    public bool IsOpen => IsVisible && !_closing;
 
     public event Action? Closed;
 
@@ -162,14 +166,25 @@ public sealed class SettingsModalOverlay : UserControl
     {
         if (sectionIndex is { } idx)
             _content.SelectSection(idx);
+        _closing = false;
+        IsHitTestVisible = true;
         IsVisible = true;
         DshMotion.PlayModalEntrance(_backdrop, _dialogCard, _cardSlide, _cardScale);
+        DshModalSurface.FocusIntoModal(_dialogCard, _closeBtn);
     }
 
     public void Close()
     {
-        if (!IsVisible) return;
-        IsVisible = false;
-        Closed?.Invoke();
+        if (!IsVisible || _closing) return;
+        _closing = true;
+        IsHitTestVisible = false;
+        DshMotion.PlayModalExit(_backdrop, _dialogCard, _cardSlide, _cardScale, () =>
+        {
+            if (!_closing) return;
+            _closing = false;
+            IsVisible = false;
+            IsHitTestVisible = true;
+            Closed?.Invoke();
+        });
     }
 }

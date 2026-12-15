@@ -102,12 +102,16 @@ public sealed class SessionRuntime : IAsyncDisposable
         int contextWindowTokens = 0,
         int requestOutputReserve = 4096,
         UsageReportedEvent? initialUsage = null,
-        IReadOnlyList<TurnUsageInfo>? initialTurnUsages = null)
+        IReadOnlyList<TurnUsageInfo>? initialTurnUsages = null,
+        string? agentPresetId = null,
+        string? agentPresetName = null)
     {
         SessionId = sessionId;
         Title = title;
         Workspace = workspace;
         ModelName = modelName;
+        AgentPresetId = agentPresetId;
+        AgentPresetName = agentPresetName;
         _runtime = runtime;
         _nextSequence = nextSequence;
         _goal = goal ?? new SessionGoal();
@@ -325,6 +329,12 @@ public sealed class SessionRuntime : IAsyncDisposable
 
     public string? ModelName { get; }
 
+    /// <summary>该会话创建时锁定的 Agent 预设 ID（对齐 DSH session agentPreset 绑定）。</summary>
+    public string? AgentPresetId { get; }
+
+    /// <summary>该会话创建时锁定的 Agent 预设显示名称（如「标准模式」「创造模式」）。</summary>
+    public string? AgentPresetName { get; }
+
     public bool IsRunning => _currentTurn is not null;
 
     /// <summary>最近一次分配的序号。快照用它做增量基准。</summary>
@@ -340,7 +350,7 @@ public sealed class SessionRuntime : IAsyncDisposable
         lock (_sync)
         {
             return new SessionSnapshot(
-                SessionId, Title, Workspace, Sequence, [.. _turns], IsRunning, ModelName);
+                SessionId, Title, Workspace, Sequence, [.. _turns], IsRunning, ModelName, AgentPresetId, AgentPresetName);
         }
     }
 
@@ -430,7 +440,9 @@ public sealed class SessionRuntime : IAsyncDisposable
         Workspace,
         UpdatedAt,
         Turns.Sum(t => t.Items.Count),
-        HasPendingApproval);
+        HasPendingApproval,
+        AgentPresetId,
+        AgentPresetName);
 
     public DateTimeOffset UpdatedAt { get; private set; } = DateTimeOffset.Now;
 
@@ -598,10 +610,14 @@ public sealed class SessionRuntime : IAsyncDisposable
                         break;
 
                     case EventProjection.Projection.Added added:
+                        // 工具调用 / 计划 / 系统提示等新条目进入时，先封口当前步的流式正文与思考，
+                        // 避免下一步模型回复无换行续接到上一步旧条目里、或把正文留在工具块上方造成顺序错乱。
+                        await SealCurrentStreamingItemsAsync(turnId, emit).ConfigureAwait(false);
                         await AppendItemAsync(turnId, added.Item, emit).ConfigureAwait(false);
                         break;
 
                     case EventProjection.Projection.ToolCompleted completed:
+                        await SealCurrentStreamingItemsAsync(turnId, emit).ConfigureAwait(false);
                         if (completed.Result.ExecutionElapsed is { } execDur)
                             _totalToolMs += Math.Max(0, (long)execDur.TotalMilliseconds);
                         await UpdateToolCallAsync(turnId, completed.Result, emit).ConfigureAwait(false);
@@ -905,9 +921,65 @@ public sealed class SessionRuntime : IAsyncDisposable
 
     // ── 内部：条目维护 ───────────────────────────────────────
 
+    private async Task SealCurrentStreamingItemsAsync(
+        string turnId, Func<ServerEvent, Task> emit)
+    {
+        if (_currentReasoningItemId is { } reasoningId)
+        {
+            _currentReasoningItemId = null;
+            var finalizedReasoning = UpdateItem<ReasoningItem>(
+                turnId, reasoningId,
+                existing => existing.IsStreaming ? existing with { IsStreaming = false } : existing);
+            if (finalizedReasoning is not null)
+            {
+                await emit(new ItemUpdatedEvent
+                {
+                    Sequence = NextSequence(),
+                    SessionId = SessionId,
+                    Item = finalizedReasoning,
+                }).ConfigureAwait(false);
+            }
+        }
+
+        if (_currentAssistantItemId is { } assistantId)
+        {
+            _currentAssistantItemId = null;
+            var finalizedAssistant = UpdateItem<AssistantMessageItem>(
+                turnId, assistantId,
+                existing => existing.IsStreaming ? existing with { IsStreaming = false } : existing);
+            if (finalizedAssistant is not null)
+            {
+                await emit(new ItemUpdatedEvent
+                {
+                    Sequence = NextSequence(),
+                    SessionId = SessionId,
+                    Item = finalizedAssistant,
+                }).ConfigureAwait(false);
+            }
+        }
+    }
+
     private async Task AppendTextDeltaAsync(
         string turnId, string text, Func<ServerEvent, Task> emit)
     {
+        // 本步正文开始流出时先封口本步的流式推理块
+        if (_currentReasoningItemId is { } reasoningId)
+        {
+            _currentReasoningItemId = null;
+            var finalizedReasoning = UpdateItem<ReasoningItem>(
+                turnId, reasoningId,
+                existing => existing.IsStreaming ? existing with { IsStreaming = false } : existing);
+            if (finalizedReasoning is not null)
+            {
+                await emit(new ItemUpdatedEvent
+                {
+                    Sequence = NextSequence(),
+                    SessionId = SessionId,
+                    Item = finalizedReasoning,
+                }).ConfigureAwait(false);
+            }
+        }
+
         if (_currentAssistantItemId is null)
         {
             var item = new AssistantMessageItem
@@ -951,6 +1023,24 @@ public sealed class SessionRuntime : IAsyncDisposable
     private async Task AppendReasoningDeltaAsync(
         string turnId, string text, Func<ServerEvent, Task> emit)
     {
+        // 若上一条正文仍在流式态却收到了新一轮思考，说明已进入新一步，先封口旧正文
+        if (_currentAssistantItemId is { } assistantId)
+        {
+            _currentAssistantItemId = null;
+            var finalizedAssistant = UpdateItem<AssistantMessageItem>(
+                turnId, assistantId,
+                existing => existing.IsStreaming ? existing with { IsStreaming = false } : existing);
+            if (finalizedAssistant is not null)
+            {
+                await emit(new ItemUpdatedEvent
+                {
+                    Sequence = NextSequence(),
+                    SessionId = SessionId,
+                    Item = finalizedAssistant,
+                }).ConfigureAwait(false);
+            }
+        }
+
         if (_currentReasoningItemId is null)
         {
             var item = new ReasoningItem

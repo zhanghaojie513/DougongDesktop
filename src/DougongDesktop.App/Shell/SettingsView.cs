@@ -1682,7 +1682,7 @@ public sealed class SettingsView : UserControl
         _builtInPluginDetailHost.Children.Add(new StackPanel { Spacing = 4, Children = { h, d } });
     }
 
-    private static (Border Card, ArcInput Input, TextBlock ErrorText, Border OverriddenBadge, ArcButton ResetBtn)
+    private static (Border Card, LazyValueField Input, TextBlock ErrorText, Border OverriddenBadge, ArcButton ResetBtn)
         BuildDshNumericFieldCard(
             string label,
             string hint,
@@ -1690,7 +1690,8 @@ public sealed class SettingsView : UserControl
             int defaultValue,
             bool isOverridden,
             string automationId,
-            Control? expandableHelpContent = null)
+            Control? expandableHelpContent = null,
+            string? unit = null)
     {
         var labelText = new TextBlock
         {
@@ -1783,13 +1784,17 @@ public sealed class SettingsView : UserControl
         };
         DshTheme.Bind(hintText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
-        var input = new ArcInput
+        var input = new LazyValueField
         {
             Label = label,
-            IsLabelVisible = false,
-            Text = effectiveValue.ToString(),
+            Value = effectiveValue.ToString(),
+            OriginalValue = effectiveValue.ToString(),
+            Unit = unit,
             PlaceholderText = defaultValue.ToString(),
             Size = ControlSize.Small,
+            CommitMode = LazyValueCommitMode.Immediate,
+            CommitOnLostFocus = true,
+            SelectAllOnEdit = true,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         AutomationProperties.SetAutomationId(input, automationId);
@@ -1909,7 +1914,7 @@ public sealed class SettingsView : UserControl
         depthReset.Click += (_, _) =>
         {
             resetDepthDraft = true;
-            depthInput.Text = sub.DefaultMaxDepth.ToString();
+            depthInput.Value = sub.DefaultMaxDepth.ToString();
             depthBadge.IsVisible = false;
             depthReset.IsVisible = false;
             depthErr.IsVisible = false;
@@ -1917,13 +1922,13 @@ public sealed class SettingsView : UserControl
         activeReset.Click += (_, _) =>
         {
             resetActiveDraft = true;
-            activeInput.Text = sub.DefaultMaxActive.ToString();
+            activeInput.Value = sub.DefaultMaxActive.ToString();
             activeBadge.IsVisible = false;
             activeReset.IsVisible = false;
             activeErr.IsVisible = false;
         };
-        depthInput.TextChanged += (_, _) => { resetDepthDraft = false; depthErr.IsVisible = false; };
-        activeInput.TextChanged += (_, _) => { resetActiveDraft = false; activeErr.IsVisible = false; };
+        depthInput.ValueCommitted += (_, _) => { resetDepthDraft = false; depthErr.IsVisible = false; };
+        activeInput.ValueCommitted += (_, _) => { resetActiveDraft = false; activeErr.IsVisible = false; };
 
         var limitsGrid = new Grid
         {
@@ -2094,7 +2099,7 @@ public sealed class SettingsView : UserControl
         {
             var valid = true;
             int? parsedDepth = null;
-            var depthRaw = depthInput.Text?.Trim();
+            var depthRaw = depthInput.Value?.Trim();
             if (resetDepthDraft || string.IsNullOrEmpty(depthRaw))
             {
                 resetDepthDraft = true;
@@ -2111,7 +2116,7 @@ public sealed class SettingsView : UserControl
             }
 
             int? parsedActive = null;
-            var activeRaw = activeInput.Text?.Trim();
+            var activeRaw = activeInput.Value?.Trim();
             if (resetActiveDraft || string.IsNullOrEmpty(activeRaw))
             {
                 resetActiveDraft = true;
@@ -2200,12 +2205,12 @@ public sealed class SettingsView : UserControl
         countReset.Click += (_, _) =>
         {
             resetCountDraft = true;
-            countInput.Text = web.DefaultSearchCount.ToString();
+            countInput.Value = web.DefaultSearchCount.ToString();
             countBadge.IsVisible = false;
             countReset.IsVisible = false;
             countErr.IsVisible = false;
         };
-        countInput.TextChanged += (_, _) => { resetCountDraft = false; countErr.IsVisible = false; };
+        countInput.ValueCommitted += (_, _) => { resetCountDraft = false; countErr.IsVisible = false; };
 
         var searchBaseUrlInput = new ArcInput
         {
@@ -2403,7 +2408,7 @@ public sealed class SettingsView : UserControl
             var fProv = (fetchSelect.SelectedItem as SelectOption)?.Value as string ?? "http";
 
             int? parsedCount = null;
-            var rawCount = countInput.Text?.Trim();
+            var rawCount = countInput.Value?.Trim();
             if (resetCountDraft || string.IsNullOrEmpty(rawCount))
             {
                 resetCountDraft = true;
@@ -2464,12 +2469,12 @@ public sealed class SettingsView : UserControl
         resetBtn.Click += (_, _) =>
         {
             resetDraft = true;
-            input.Text = loop.DefaultMaxParallelToolCalls.ToString();
+            input.Value = loop.DefaultMaxParallelToolCalls.ToString();
             badge.IsVisible = false;
             resetBtn.IsVisible = false;
             err.IsVisible = false;
         };
-        input.TextChanged += (_, _) => { resetDraft = false; err.IsVisible = false; };
+        input.ValueCommitted += (_, _) => { resetDraft = false; err.IsVisible = false; };
 
         var saveBtn = new ArcButton
         {
@@ -2481,7 +2486,7 @@ public sealed class SettingsView : UserControl
         saveBtn.Click += (_, _) =>
         {
             int? parsed = null;
-            var raw = input.Text?.Trim();
+            var raw = input.Value?.Trim();
             if (resetDraft || string.IsNullOrEmpty(raw))
             {
                 resetDraft = true;
@@ -2521,7 +2526,8 @@ public sealed class SettingsView : UserControl
             effectiveValue: shell.TimeoutMs,
             defaultValue: shell.DefaultTimeoutMs,
             isOverridden: shell.TimeoutMsOverridden,
-            automationId: "BuiltInShellTimeoutInput");
+            automationId: "BuiltInShellTimeoutInput",
+            unit: "ms");
 
         var (outputCard, outputInput, outputErr, outputBadge, outputReset) = BuildDshNumericFieldCard(
             label: "单流输出上限（字节）",
@@ -2529,14 +2535,15 @@ public sealed class SettingsView : UserControl
             effectiveValue: shell.MaxOutputBytes,
             defaultValue: shell.DefaultMaxOutputBytes,
             isOverridden: shell.MaxOutputBytesOverridden,
-            automationId: "BuiltInShellMaxOutputInput");
+            automationId: "BuiltInShellMaxOutputInput",
+            unit: "B");
 
         var resetTimeout = false;
         var resetOutput = false;
         timeoutReset.Click += (_, _) =>
         {
             resetTimeout = true;
-            timeoutInput.Text = shell.DefaultTimeoutMs.ToString();
+            timeoutInput.Value = shell.DefaultTimeoutMs.ToString();
             timeoutBadge.IsVisible = false;
             timeoutReset.IsVisible = false;
             timeoutErr.IsVisible = false;
@@ -2544,13 +2551,13 @@ public sealed class SettingsView : UserControl
         outputReset.Click += (_, _) =>
         {
             resetOutput = true;
-            outputInput.Text = shell.DefaultMaxOutputBytes.ToString();
+            outputInput.Value = shell.DefaultMaxOutputBytes.ToString();
             outputBadge.IsVisible = false;
             outputReset.IsVisible = false;
             outputErr.IsVisible = false;
         };
-        timeoutInput.TextChanged += (_, _) => { resetTimeout = false; timeoutErr.IsVisible = false; };
-        outputInput.TextChanged += (_, _) => { resetOutput = false; outputErr.IsVisible = false; };
+        timeoutInput.ValueCommitted += (_, _) => { resetTimeout = false; timeoutErr.IsVisible = false; };
+        outputInput.ValueCommitted += (_, _) => { resetOutput = false; outputErr.IsVisible = false; };
 
         var saveBtn = new ArcButton
         {
@@ -2563,7 +2570,7 @@ public sealed class SettingsView : UserControl
         {
             var valid = true;
             int? parsedTimeout = null;
-            var rawT = timeoutInput.Text?.Trim();
+            var rawT = timeoutInput.Value?.Trim();
             if (resetTimeout || string.IsNullOrEmpty(rawT))
             {
                 resetTimeout = true;
@@ -2580,7 +2587,7 @@ public sealed class SettingsView : UserControl
             }
 
             int? parsedOut = null;
-            var rawO = outputInput.Text?.Trim();
+            var rawO = outputInput.Value?.Trim();
             if (resetOutput || string.IsNullOrEmpty(rawO))
             {
                 resetOutput = true;
@@ -5454,39 +5461,52 @@ public sealed class SettingsView : UserControl
         topRow.Children.Add(expandBtn);
         topRow.Children.Add(deleteBtn);
 
-        // 展开能力参数：上下文窗口 + 最大输出 token 数（对齐 DSH 支持 1M / 256K / 131072）
-        var ctxInput = new ArcInput
+        // 展开能力参数：上下文窗口 + 最大输出 token 数（对齐 DSH 支持 1M / 256K / 131072；
+        // 使用 Arc 1.3.4 LazyValueField 静息零编辑器开销，点击才懒挂载输入框）
+        var ctxFormatted = FormatCapacity(row.ContextWindow);
+        var ctxInput = new LazyValueField
         {
             Label = "上下文窗口",
-            IsLabelVisible = false,
             PlaceholderText = "1M",
-            Text = FormatCapacity(row.ContextWindow),
+            Value = ctxFormatted,
+            OriginalValue = ctxFormatted,
+            Unit = "tokens",
             Size = ControlSize.Small,
+            CommitMode = LazyValueCommitMode.Immediate,
+            CommitOnLostFocus = true,
+            SelectAllOnEdit = true,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
-        ctxInput.PropertyChanged += (_, e) =>
+        AutomationProperties.SetAutomationId(ctxInput, "ModelContextWindowField");
+        AutomationProperties.SetName(ctxInput, $"{row.Id} 上下文窗口");
+        ctxInput.ValueCommitted += (_, _) =>
         {
-            if (e.Property != ArcInput.TextProperty) return;
-            if (ParseCapacity(ctxInput.Text) is { } v && v != row.ContextWindow)
+            if (ParseCapacity(ctxInput.Value) is { } v && v != row.ContextWindow)
             {
                 row.ContextWindow = v;
                 MarkCustomized();
             }
         };
 
-        var outInput = new ArcInput
+        var outFormatted = FormatCapacity(row.MaxOutputTokens);
+        var outInput = new LazyValueField
         {
             Label = "最大输出 token 数",
-            IsLabelVisible = false,
             PlaceholderText = "128K",
-            Text = FormatCapacity(row.MaxOutputTokens),
+            Value = outFormatted,
+            OriginalValue = outFormatted,
+            Unit = "tokens",
             Size = ControlSize.Small,
+            CommitMode = LazyValueCommitMode.Immediate,
+            CommitOnLostFocus = true,
+            SelectAllOnEdit = true,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
-        outInput.PropertyChanged += (_, e) =>
+        AutomationProperties.SetAutomationId(outInput, "ModelMaxOutputTokensField");
+        AutomationProperties.SetName(outInput, $"{row.Id} 最大输出 token 数");
+        outInput.ValueCommitted += (_, _) =>
         {
-            if (e.Property != ArcInput.TextProperty) return;
-            if (ParseCapacity(outInput.Text) is { } v && v != row.MaxOutputTokens)
+            if (ParseCapacity(outInput.Value) is { } v && v != row.MaxOutputTokens)
             {
                 row.MaxOutputTokens = v;
                 MarkCustomized();

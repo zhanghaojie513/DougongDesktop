@@ -212,6 +212,17 @@
       sessionsListeners.add(fn)
       return () => sessionsListeners.delete(fn)
     },
+    binding: () => ({
+      getSnapshot: () => ({ current: hostState.sessionId || undefined, sessions: sessionsData }),
+      subscribe: (fn) => {
+        sessionsListeners.add(fn)
+        sessionListListeners.add(fn)
+        return () => {
+          sessionsListeners.delete(fn)
+          sessionListListeners.delete(fn)
+        }
+      },
+    }),
     list: {
       getSnapshot: () => sessionsData,
       subscribe: (fn) => {
@@ -231,6 +242,148 @@
     },
   }
 
+  // Real remote event bus + credentials bridge (-> Sidecar ~/.dougong-desktop/credentials.json)
+  const remoteListeners = new Map()
+  const emitRemoteEvent = (name, payload) => {
+    const set = remoteListeners.get(name)
+    if (!set) return
+    for (const fn of [...set]) {
+      try { fn(payload) } catch (e) { console.warn('[dsh-client-host] remote listener error', name, e) }
+    }
+  }
+  const remoteService = {
+    $on(name, fn) {
+      if (!remoteListeners.has(name)) remoteListeners.set(name, new Set())
+      remoteListeners.get(name).add(fn)
+      return () => remoteListeners.get(name)?.delete(fn)
+    },
+  }
+  const remoteCredentialsService = {
+    async describe(refs) {
+      try {
+        const res = await fetch('/__dsh_host__/credentials', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ op: 'describe', refs: Array.isArray(refs) ? refs : [] }),
+        })
+        return await res.json()
+      } catch (err) {
+        return { ok: false, error: { message: err?.message || String(err) } }
+      }
+    },
+    async set(ref, value) {
+      try {
+        const res = await fetch('/__dsh_host__/credentials', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ op: 'set', ref, value }),
+        })
+        const json = await res.json()
+        if (json?.ok) emitRemoteEvent('credentials/reference-updated', { ref })
+        return json
+      } catch (err) {
+        return { ok: false, error: { message: err?.message || String(err) } }
+      }
+    },
+    async unset(ref) {
+      try {
+        const res = await fetch('/__dsh_host__/credentials', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ op: 'unset', ref }),
+        })
+        const json = await res.json()
+        if (json?.ok) emitRemoteEvent('credentials/reference-updated', { ref })
+        return json
+      } catch (err) {
+        return { ok: false, error: { message: err?.message || String(err) } }
+      }
+    },
+  }
+
+  // Real persisted settings store (-> Sidecar ~/.dougong-desktop/dsh-settings.json)
+  let prefetchedSettings = {}
+  async function prefetchHostSettings() {
+    try {
+      const res = await fetch('/__dsh_host__/settings', { cache: 'no-store' })
+      if (!res.ok) return
+      const payload = await res.json()
+      if (payload?.ok && payload.value && typeof payload.value === 'object') {
+        prefetchedSettings = payload.value
+      }
+    } catch (e) {
+      console.warn('[dsh-client-host] failed to prefetch settings', e)
+    }
+  }
+  const formNamespaceAlias = { 'image-gen': 'image-generation', 'dsh-image-gen': 'image-generation' }
+  const settingsScopes = new Map()
+  function getOrCreateSettingsScope(rawKey) {
+    const key = String(rawKey || initialState.bundle)
+    const ns = formNamespaceAlias[key] || key
+    if (settingsScopes.has(ns)) return settingsScopes.get(ns)
+
+    let value = (prefetchedSettings[ns] && typeof prefetchedSettings[ns] === 'object')
+      ? { ...prefetchedSettings[ns] }
+      : {}
+    const listeners = new Set()
+    let snap = { status: 'ready', writable: true, value: { ...value } }
+    const emit = () => {
+      snap = { status: 'ready', writable: true, value: { ...value } }
+      for (const fn of [...listeners]) {
+        try { fn() } catch {}
+      }
+    }
+    const scopeObj = {
+      getSnapshot: () => snap,
+      subscribe(fn) {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      async set(field, nextVal) {
+        value = { ...value, [field]: nextVal }
+        emit()
+        try {
+          const res = await fetch('/__dsh_host__/settings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ns, op: 'set', field, value: nextVal }),
+          })
+          const json = await res.json()
+          if (json?.ok && json.value && typeof json.value === 'object') {
+            value = { ...json.value }
+            emit()
+          }
+          return { ok: true }
+        } catch (err) {
+          return { ok: false, error: { message: err?.message || String(err) } }
+        }
+      },
+      async patch(partial) {
+        if (partial && typeof partial === 'object') {
+          value = { ...value, ...partial }
+          emit()
+        }
+        try {
+          const res = await fetch('/__dsh_host__/settings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ns, op: 'patch', partial: partial || {} }),
+          })
+          const json = await res.json()
+          if (json?.ok && json.value && typeof json.value === 'object') {
+            value = { ...json.value }
+            emit()
+          }
+          return { ok: true }
+        } catch (err) {
+          return { ok: false, error: { message: err?.message || String(err) } }
+        }
+      },
+    }
+    settingsScopes.set(ns, scopeObj)
+    return scopeObj
+  }
+
   const connectionService = {
     rpc: {
       async call(method, rpcParams) {
@@ -242,16 +395,39 @@
         return res.json()
       },
     },
+    api: {
+      credentials: {
+        describe: async ({ refs }) => ({ result: await remoteCredentialsService.describe(refs) }),
+        set: async ({ ref, value }) => ({ result: await remoteCredentialsService.set(ref, value) }),
+        unset: async ({ ref }) => ({ result: await remoteCredentialsService.unset(ref) }),
+      },
+    },
   }
 
   const clientServices = new Map([
     ['slots', slotsService],
     ['locale', localeService],
     ['sessions', sessionsService],
+    ['uiSession', {
+      adapter: {
+        current: {
+          getSnapshot: () => hostState.sessionId || undefined,
+          subscribe: (fn) => {
+            sessionsListeners.add(fn)
+            return () => sessionsListeners.delete(fn)
+          },
+        },
+      },
+    }],
     ['connection', connectionService],
+    ['remote', remoteService],
+    ['remote.credentials', remoteCredentialsService],
     ['uiConversation', {
       imageUrl: () => '',
       selectTab: (tabId) => void postHostAction({ type: 'select-tab', tabId }),
+      events: {
+        register: () => () => {},
+      },
     }],
     ['uiWorkspace', {
       openResource: (uri) => void postHostAction({ type: 'open-resource', uri }),
@@ -268,56 +444,15 @@
     ['inputTriggers', {
       register: () => () => {},
     }],
-    ['configForms', (() => {
-      const forms = new Map()
-      function getForm(name) {
-        const key = String(name || initialState.bundle)
-        if (forms.has(key)) return forms.get(key)
-        const storageKey = `dsh.configForm.${key}`
-        let value = {}
-        try {
-          const raw = window.localStorage?.getItem(storageKey)
-          if (raw) value = JSON.parse(raw) || {}
-        } catch {}
-        const listeners = new Set()
-        let snap = { status: 'ready', writable: true, value }
-        const emit = () => {
-          snap = { status: 'ready', writable: true, value: { ...value } }
-          for (const fn of [...listeners]) {
-            try { fn() } catch {}
-          }
-        }
-        const form = {
-          getSnapshot: () => snap,
-          subscribe(fn) {
-            listeners.add(fn)
-            return () => listeners.delete(fn)
-          },
-          async set(field, nextVal) {
-            value = { ...value, [field]: nextVal }
-            try { window.localStorage?.setItem(storageKey, JSON.stringify(value)) } catch {}
-            emit()
-            return { ok: true }
-          },
-          async patch(partial) {
-            if (partial && typeof partial === 'object') {
-              value = { ...value, ...partial }
-              try { window.localStorage?.setItem(storageKey, JSON.stringify(value)) } catch {}
-              emit()
-            }
-            return { ok: true }
-          },
-        }
-        forms.set(key, form)
-        return form
-      }
-      return {
-        get: getForm,
-        whileServed(_names, cb) {
-          try { return typeof cb === 'function' ? track(cb()) : () => {} } catch { return () => {} }
-        },
-      }
-    })()],
+    ['settingsScope', {
+      bind: (opts) => getOrCreateSettingsScope(opts?.namespace || initialState.bundle),
+    }],
+    ['configForms', {
+      get: (name) => getOrCreateSettingsScope(name),
+      whileServed(_names, cb) {
+        try { return typeof cb === 'function' ? track(cb()) : () => {} } catch { return () => {} }
+      },
+    }],
   ])
 
   const clientCtx = new Proxy(
@@ -533,7 +668,7 @@
     const reactRoot = ReactDOMClient.createRoot(rootEl)
     reactRoot.render(h('div', { className: 'dsh-host-status' }, `正在加载 DSH 插件界面（${hostState.bundle}）…`))
 
-    await fetchHostSessions()
+    await Promise.all([fetchHostSessions(), prefetchHostSettings()])
 
     try {
       await new Promise((resolve, reject) => {
@@ -559,6 +694,39 @@
 
       reactRoot.render(h(HostApp))
       setInterval(() => void fetchHostSessions(), 10000)
+
+      // Auto-height reporter for inline plugin config surfaces (plugins.bundle.config)
+      if (hostState.slot === 'plugins.bundle.config') {
+        let lastReportedHeight = 0
+        const reportHeight = () => {
+          try {
+            const inner = rootEl.querySelector('[data-dsh-plugin-root]')
+            const contentEl = inner?.firstElementChild || inner || rootEl
+            const hPx = Math.ceil(Math.max(contentEl?.scrollHeight || 0, contentEl?.getBoundingClientRect?.().height || 0))
+            if (hPx > 40 && Math.abs(hPx - lastReportedHeight) >= 4) {
+              lastReportedHeight = hPx
+              void postHostAction({
+                type: 'content-height',
+                bundle: hostState.bundle,
+                slot: hostState.slot,
+                slotId: hostState.slotId,
+                height: hPx + 24,
+              })
+            }
+          } catch {}
+        }
+        if (typeof ResizeObserver === 'function') {
+          const ro = new ResizeObserver(reportHeight)
+          ro.observe(rootEl)
+        }
+        if (typeof MutationObserver === 'function') {
+          const mo = new MutationObserver(reportHeight)
+          mo.observe(rootEl, { childList: true, subtree: true, attributes: true })
+        }
+        setTimeout(reportHeight, 150)
+        setTimeout(reportHeight, 600)
+        setInterval(reportHeight, 1200)
+      }
     } catch (err) {
       reactRoot.render(
         h(

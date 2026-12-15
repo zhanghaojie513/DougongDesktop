@@ -72,25 +72,35 @@ internal static class PackageVersionChecks
                     && !t.StartsWith("*", StringComparison.Ordinal);
             }));
 
-        // 包引用 → 必须存在的注册调用
-        var requires = new (string Package, string Call)[]
+        // 包引用 → 必须存在的注册调用（启用 UseArcAuto() 时，仅带 [ArcComponentRegistry] 的包由源生成器自动注册；
+        // Dock / Markdown / Highlighting / Editor.Controls 未纳入 UseArcAuto 扫描，仍须显式注册）。
+        var usesAuto = prog.Contains("UseArcAuto", StringComparison.Ordinal);
+        var requires = new (string Package, string Call, bool CoveredByAuto)[]
         {
-            ("TKCode.Arc.Special", "UseArcSpecial"),
-            ("TKCode.Arc.Blocks", "UseArcBlocks"),
-            ("TKCode.Arc.Dock", "UseArcDock"),
-            ("TKCode.Arc.Markdown", "UseArcMarkdown"),
-            ("TKCode.Arc.Highlighting", "UseArcHighlighting"),
-            ("TKCode.Arc.Workflow", "UseArcWorkflow"),
+            ("TKCode.Arc.Special", "UseArcSpecial", true),
+            ("TKCode.Arc.Special.Ai", "UseArcSpecialAi", true),
+            ("TKCode.Arc.Blocks", "UseArcBlocks", true),
+            ("TKCode.Arc.Blocks.App", "UseArcBlocksApp", true),
+            ("TKCode.Arc.Blocks.Ai", "UseArcBlocksAi", true),
+            ("TKCode.Arc.Dock", "UseArcDock", false),
+            ("TKCode.Arc.Markdown", "UseArcMarkdown", false),
+            ("TKCode.Arc.Highlighting", "UseArcHighlighting", false),
+            ("TKCode.Arc.Editor.Controls", "UseArcCodeEditor", false),
+            ("TKCode.Arc.Workflow", "UseArcWorkflow", true),
         };
 
         var missing = new List<string>();
-        foreach (var (pkg, call) in requires)
+        foreach (var (pkg, call, coveredByAuto) in requires)
         {
             if (!proj.Contains($"PackageReference Include=\"{pkg}\"", StringComparison.Ordinal))
                 continue;   // 没引用这个包，就不用注册
+            if (coveredByAuto && usesAuto)
+                continue;   // 已通过 UseArcAuto() 源生成按需注册
             if (!prog.Contains(call, StringComparison.Ordinal))
                 missing.Add($"{pkg} 已引用但 Program.cs 没有 {call}()");
         }
+        if (usesAuto && !proj.Contains("<ArcAutoRegister>true</ArcAutoRegister>", StringComparison.Ordinal))
+            missing.Add("Program.cs 调用了 UseArcAuto()，但 DougongDesktop.App.csproj 未启用 <ArcAutoRegister>true</ArcAutoRegister>");
 
         if (breakMode)
         {
@@ -141,13 +151,17 @@ internal static class PackageVersionChecks
         if (!Version.TryParse(avalonia.Split('-')[0], out var avaloniaVersion))
             return $"Avalonia 版本无法解析：{avalonia}";
 
-        // 每个 Arc 大版本对 Avalonia 的下限（逐版核过 nuspec）：
+        // 每个 Arc 版本对 Avalonia 的下限（逐版核过 nuspec）：
         //   1.0.x → [12.1.4]（精确锁定）
         //   1.1.x → [12.1.5, 13.0.0)
-        //   1.3.x → [12.1.6, 13.0.0)
+        //   1.3.0 → [12.1.6, 13.0.0)
+        //   1.3.2 → [12.2.0, 13.0.0)
+        //   1.3.4 → [12.2.1, 13.0.0)
         // 这张表随每次升级追加一行；写死"最新下限"会漏掉回落的情况。
         var floors = new (Version Arc, Version Avalonia, string Why)[]
         {
+            (new Version(1, 3, 4), new Version(12, 2, 1), "1.3.4 的依赖是 [12.2.1, 13.0.0)"),
+            (new Version(1, 3, 2), new Version(12, 2, 0), "1.3.2 的依赖是 [12.2.0, 13.0.0)"),
             (new Version(1, 3, 0), new Version(12, 1, 6), "1.3.0 的依赖是 [12.1.6, 13.0.0)"),
             (new Version(1, 1, 0), new Version(12, 1, 5), "1.1.0 的依赖是 [12.1.5, 13.0.0)"),
         };
@@ -161,12 +175,13 @@ internal static class PackageVersionChecks
         if (arcVersion < new Version(1, 1, 0) && avaloniaVersion != new Version(12, 1, 4))
             return $"Arc {arc} 精确锁定 Avalonia 12.1.4，当前是 {avalonia}（会 NU1605）";
 
-        // 九个 Arc 包必须同版本：混版会在运行时出现类型不匹配
+        // 十一个 Arc 包必须同版本：混版会在运行时出现类型不匹配
         string[] packages =
         [
-            "TKCode.Arc", "TKCode.Arc.Fonts", "TKCode.Arc.Special", "TKCode.Arc.Blocks",
+            "TKCode.Arc", "TKCode.Arc.Fonts", "TKCode.Arc.Special.Ai",
+            "TKCode.Arc.Blocks.App", "TKCode.Arc.Blocks.Ai",
             "TKCode.Arc.Terminal", "TKCode.Arc.Icons.Lucide", "TKCode.Arc.Dock",
-            "TKCode.Arc.Markdown", "TKCode.Arc.Highlighting",
+            "TKCode.Arc.Markdown", "TKCode.Arc.Highlighting", "TKCode.Arc.Editor.Controls",
         ];
 
         foreach (var p in packages)

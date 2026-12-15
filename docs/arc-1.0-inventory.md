@@ -256,6 +256,16 @@ Blocks 新增的 626 个里绝大多数是整页营销/SaaS 模板
 
 ---
 
+### 1.3.2-preview.6 → 1.3.4（2026-12-14）
+
+- **成对升级**：10 个 Arc 包统一升至正式版 **`1.3.4`**（含新增接入的 `TKCode.Arc.Editor.Controls`），`Avalonia` 五件套升至 **`12.2.1`**（`1.3.4` nuspec 依赖 `[12.2.1, 13.0.0)`）。
+- **包拆分适配（`TKCode.Arc.Special` → `TKCode.Arc.Special.Ai`）**：自 `1.3.3-preview.11` 起，AI 专用组件（`ToolCall` / `AgentStatus` / `AgentPlan` / `ContextWindow` / `FeedbackActions` / `AgentTimeline`）从 `TKCode.Arc.Special` 拆至独立包 `TKCode.Arc.Special.Ai`，注册方法为 `UseArcSpecialAi()`。经扫描全库无非 AI `Special` 控件引用，直接替换包引用与全部 5 处 `UseArc(...)` 入口（主程序 + 4 套测试工程），并同步更新 `PackageVersionChecks`。
+- **右栏文件预览升级 `CodeEditor`**：接入 `TKCode.Arc.Editor.Controls` + `UseArcCodeEditor()`，[DocumentPreviewPanel.cs](file:///Users/zhanghaojie/项目/my/Dougong Desktop/src/DougongDesktop.App/Shell/DocumentPreviewPanel.cs) 的代码 / 纯文本 / Markdown 源码态全面由只读 `CodeBlock` 升级为 `CodeEditor`（独立有限视口托管、Monarch 语法高亮、行号、折叠、粘性作用域、页内查找 `ShowFind()`、自动换行切换及宽/窄视口自适应 `ShowMinimap`）。
+- **底层升级红利**：`TKCode.Arc.Highlighting` 切至 Monarch 高亮引擎、`TKCode.Arc.Markdown` 切至 `TKCode.Arc.StreamMark` 1.3.4、`ModalBackdrop` / `Dialog` / 主题切换与全库内存分配优化均自动生效。
+- **验证**：Release & Debug 均 0 警告 0 错误，全量 5 套校验套件与包守卫反证全部通过。
+
+---
+
 ## 一、0.4.0 → 1.0.0 那次的结论（历史，保留作方法参考）
 
 按 `public` 顶层类型逐名比对 `0.4.0-preview.1` → `1.0.0`：

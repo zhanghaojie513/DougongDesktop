@@ -123,6 +123,14 @@ public sealed class AppSettings
     [JsonPropertyName("manualSessionOrder")]
     public string[]? ManualSessionOrder { get; init; }
 
+    /// <summary>用户重命名后的工作区自定义显示名（规范化路径 → 标题）。</summary>
+    [JsonPropertyName("workspaceTitles")]
+    public Dictionary<string, string>? WorkspaceTitles { get; init; }
+
+    /// <summary>用户从侧栏移除的工作区规范化路径集合（其历史会话归入「未分组」，不删文件与日志）。</summary>
+    [JsonPropertyName("deletedWorkspaces")]
+    public string[]? DeletedWorkspaces { get; init; }
+
     /// <summary>「在应用中打开」上次选中的应用 ID。</summary>
     [JsonPropertyName("preferredOpenInApp")]
     public string? PreferredOpenInApp { get; init; }
@@ -257,6 +265,18 @@ public sealed class AppSettings
                 ? wh : (double?)null;
             var winX = loaded.WindowX is { } wx && wx >= -4000 && wx <= 16000 ? wx : (int?)null;
             var winY = loaded.WindowY is { } wy && wy >= -4000 && wy <= 16000 ? wy : (int?)null;
+            var workspaceTitles = loaded.WorkspaceTitles is { Count: > 0 }
+                ? loaded.WorkspaceTitles
+                    .Select(kv => (Key: WorkspaceCatalog.NormalizePath(kv.Key), Val: kv.Value?.Trim() ?? string.Empty))
+                    .Where(x => x.Key.Length > 0 && x.Val.Length > 0)
+                    .GroupBy(x => x.Key, WorkspaceCatalog.PathComparer)
+                    .ToDictionary(g => g.Key, g => g.First().Val, WorkspaceCatalog.PathComparer)
+                : null;
+            var deletedWorkspaces = loaded.DeletedWorkspaces?
+                .Select(WorkspaceCatalog.NormalizePath)
+                .Where(p => p.Length > 0)
+                .Distinct(WorkspaceCatalog.PathComparer)
+                .ToArray();
 
             return new AppSettings
             {
@@ -275,6 +295,8 @@ public sealed class AppSettings
                 PinnedSessionIds = loaded.PinnedSessionIds?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray(),
                 ArchivedSessionIds = loaded.ArchivedSessionIds?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray(),
                 ManualSessionOrder = loaded.ManualSessionOrder?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray(),
+                WorkspaceTitles = workspaceTitles is { Count: > 0 } ? workspaceTitles : null,
+                DeletedWorkspaces = deletedWorkspaces is { Length: > 0 } ? deletedWorkspaces : null,
                 PreferredOpenInApp = string.IsNullOrWhiteSpace(loaded.PreferredOpenInApp) ? null : loaded.PreferredOpenInApp.Trim(),
                 PluginDirectory = pluginDir.Length > 0 ? pluginDir : null,
                 PluginFeedUrl = feedUrl,

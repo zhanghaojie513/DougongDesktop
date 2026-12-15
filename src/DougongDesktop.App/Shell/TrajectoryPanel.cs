@@ -35,8 +35,7 @@ public sealed class TrajectoryPanel : UserControl
     private readonly TextBlock _collapseCallsIcon;
     private readonly Border _collapseSubCallsBtn;
     private readonly TextBlock _collapseSubCallsIcon;
-    private readonly TextBox _searchBox;
-    private readonly Border _clearSearchBtn;
+    private readonly SearchField _searchBox;
 
     private readonly TrajectoryTimelineStrip _timelineStrip;
     private readonly Border _rangeChipBar;
@@ -116,75 +115,21 @@ public sealed class TrajectoryPanel : UserControl
             Children = { _durationToggleBtn, _collapseTurnsBtn, _collapseCallsBtn, _collapseSubCallsBtn },
         };
 
-        var searchIcon = new LucideIcon { Kind = LucideIconKind.Search, Size = 12, VerticalAlignment = VerticalAlignment.Center };
-        DshTheme.Bind(searchIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
-
-        _clearSearchBtn = new Border
-        {
-            Width = 18,
-            Height = 18,
-            CornerRadius = new CornerRadius(4),
-            Background = Brushes.Transparent,
-            Cursor = new Cursor(StandardCursorType.Hand),
-            IsVisible = false,
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new LucideIcon
-            {
-                Kind = LucideIconKind.X,
-                Size = 11,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
-        };
-
-        _searchBox = new TextBox
+        _searchBox = new SearchField
         {
             PlaceholderText = "搜索轨迹",
-            FontSize = 12,
-            BorderThickness = default,
-            Background = Brushes.Transparent,
-            Padding = new Thickness(0, 2, 0, 2),
-            MinHeight = 20,
-            Height = 22,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Width = 152,
+            ClearText = "清空搜索",
+            Size = ControlSize.Small,
+            Width = 196,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        DshTheme.Bind(_searchBox, TextBox.ForegroundProperty, () => DshTheme.LabelPrimary);
         AutomationProperties.SetAutomationId(_searchBox, "TrajectorySearchInput");
         AutomationProperties.SetName(_searchBox, "搜索轨迹");
         _searchBox.TextChanged += (_, _) =>
         {
             _searchQuery = (_searchBox.Text ?? string.Empty).Trim();
-            _clearSearchBtn.IsVisible = _searchQuery.Length > 0;
             RebuildView();
         };
-        _clearSearchBtn.PointerPressed += (_, e) =>
-        {
-            if (!e.GetCurrentPoint(_clearSearchBtn).Properties.IsLeftButtonPressed) return;
-            e.Handled = true;
-            _searchBox.Text = string.Empty;
-            _searchQuery = string.Empty;
-            _clearSearchBtn.IsVisible = false;
-            RebuildView();
-        };
-
-        var searchShell = new Border
-        {
-            Height = 26,
-            CornerRadius = new CornerRadius(6),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(8, 0, 5, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children = { searchIcon, _searchBox, _clearSearchBtn },
-            },
-        };
-        DshTheme.Bind(searchShell, Border.BackgroundProperty, () => DshTheme.Layer2);
-        DshTheme.Bind(searchShell, Border.BorderBrushProperty, () => DshTheme.BorderL3);
 
         var toolbarGrid = new Grid
         {
@@ -193,9 +138,9 @@ public sealed class TrajectoryPanel : UserControl
             VerticalAlignment = VerticalAlignment.Center,
         };
         Grid.SetColumn(actionsRow, 0);
-        Grid.SetColumn(searchShell, 1);
+        Grid.SetColumn(_searchBox, 1);
         toolbarGrid.Children.Add(actionsRow);
-        toolbarGrid.Children.Add(searchShell);
+        toolbarGrid.Children.Add(_searchBox);
 
         var toolbarBorder = new Border
         {

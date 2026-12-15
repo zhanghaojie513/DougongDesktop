@@ -17,6 +17,7 @@
  * and class Service plugins while honestly classifying pure Web-DOM UI / missing-service rows.
  */
 
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -41,7 +42,7 @@ const SUPPORTED_SERVICES = new Set([
   'tools', 'skills', 'systemPrompt', 'commands', 'workingDirectory', 'fs', 'shell', 'logger',
   'sessionProjections', 'sessions', 'sessionPersistence', 'sessionQuery', 'sessionProjectionCache',
   'connection', 'webServer', 'storageDomain', 'dshHomePath', 'profileContext', 'workspaceRegistry',
-  'subprocess', 'settings', 'appReady', 'appExit',
+  'subprocess', 'settings', 'appReady', 'appExit', 'attachments', 'credentials',
 ])
 
 const SYSTEM_PROMPT_SECTION_ORDERS = {
@@ -268,8 +269,29 @@ function loadDougongSession(sessionsDir, sessionId, cache) {
     let title = safeId
     let cwd = ''
 
+    // 同步读取伴随的 .meta.json（补全会话标题、工作区路径与创建时间）
+    const metaPath = path.join(sessionsDir, `${safeId}.meta.json`)
+    if (fs.existsSync(metaPath)) {
+      const meta = readJsonClean(metaPath)
+      if (meta && typeof meta === 'object') {
+        if (typeof meta.Title === 'string' && meta.Title) title = meta.Title
+        else if (typeof meta.title === 'string' && meta.title) title = meta.title
+        if (typeof meta.Workspace === 'string' && meta.Workspace) cwd = meta.Workspace
+        else if (typeof meta.workspace === 'string' && meta.workspace) cwd = meta.workspace
+        const metaCreated = meta.CreatedAt ?? meta.createdAt
+        if (typeof metaCreated === 'string') {
+          const parsed = Date.parse(metaCreated)
+          if (Number.isFinite(parsed)) createdAt = parsed
+        } else if (typeof metaCreated === 'number' && Number.isFinite(metaCreated)) {
+          createdAt = metaCreated
+        }
+      }
+    }
+
     let seq = 0
-    const baseTime = Math.floor(stat.birthtimeMs || stat.mtimeMs)
+    let turn = 0
+    let step = 0
+    const baseTime = createdAt
     for (const line of lines) {
       if (line.startsWith('#')) continue
       let rec
@@ -284,56 +306,104 @@ function loadDougongSession(sessionsDir, sessionId, cache) {
       if (typeof rec.workspace === 'string' && rec.workspace) cwd = rec.workspace
 
       // Dougong Desktop native JSONL format: { Sequence, Kind, Payload }
+      // 转换为 @deepseek-ai/dsh-session 规范 SessionEvent（event.data 含完整 message/turn/step/callId）
       const kind = rec.Kind || rec.kind
       const payload = rec.Payload ?? rec.payload
       if (kind === 'UserInput') {
+        turn++
+        step = 0
         const text = typeof payload === 'string' ? payload : (payload?.text ?? JSON.stringify(payload ?? ''))
         if (title === safeId && text) title = text.replace(/\s+/g, ' ').slice(0, 48)
         events.push({
           seq,
           time: ts,
           type: 'user/message',
-          payload: { content: [{ type: 'text', text }] },
+          data: {
+            role: 'user',
+            content: [{ type: 'text', text: String(text) }],
+          },
         })
         seq++
       } else if (kind === 'ModelResponse') {
+        if (turn === 0) turn = 1
+        step++
         const text = typeof payload === 'string' ? payload : (payload?.text ?? '')
         const reasoning = typeof payload?.reasoning === 'string' ? payload.reasoning : ''
         const calls = Array.isArray(payload?.calls) ? payload.calls : []
-        events.push({ seq, time: ts, type: 'step/start', payload: {} })
+        events.push({ seq, time: ts, type: 'step/start', data: { turn, step } })
         seq++
         const contentBlocks = []
-        if (reasoning) contentBlocks.push({ type: 'thinking', thinking: reasoning })
+        if (reasoning) contentBlocks.push({ type: 'reasoning', text: reasoning })
         if (text) contentBlocks.push({ type: 'text', text })
         for (const c of calls) {
           contentBlocks.push({
             type: 'tool-call',
             id: c.id || `call-${seq}`,
-            name: c.name || 'tool',
+            name: c.name || c.tool || 'tool',
             input: c.arguments ?? c.input ?? {},
           })
         }
+        if (contentBlocks.length > 0) {
+          events.push({
+            seq,
+            time: ts + 200,
+            type: 'assistant/message',
+            data: {
+              turn,
+              step,
+              message: {
+                role: 'assistant',
+                content: contentBlocks,
+              },
+            },
+          })
+          seq++
+        }
+        events.push({ seq, time: ts + 400, type: 'step/end', data: { turn, step } })
+        seq++
+      } else if (kind === 'ToolCallStarted') {
+        if (turn === 0) turn = 1
+        if (step === 0) step = 1
+        const callId = payload?.id || payload?.callId || `call-${seq}`
+        const toolName = payload?.tool || payload?.name || 'tool'
+        const rawArgs = payload?.arguments ?? payload?.input ?? ''
+        const argsStr = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs)
         events.push({
           seq,
-          time: ts + 200,
-          type: 'assistant/message',
-          payload: { content: contentBlocks, reasoning },
+          time: ts,
+          type: 'tool/call',
+          data: {
+            callId: String(callId),
+            name: String(toolName),
+            arguments: argsStr,
+            turn,
+            step,
+          },
         })
         seq++
-        events.push({ seq, time: ts + 400, type: 'step/end', payload: {} })
-        seq++
-      } else if (kind === 'ToolResult' || kind === 'ToolCompleted') {
-        const text = typeof payload === 'string'
+      } else if (kind === 'ToolCallCompleted' || kind === 'ToolResult' || kind === 'ToolCompleted') {
+        const callId = payload?.id || payload?.callId || payload?.invocationId || `call-${seq}`
+        const toolName = payload?.tool || payload?.toolName || payload?.name || 'tool'
+        const outcome = typeof payload?.outcome === 'string' ? payload.outcome : ''
+        const isError = Boolean(payload?.isError) || (outcome !== '' && outcome !== 'Succeeded' && outcome !== 'Completed' && outcome !== 'ok')
+        const rawText = typeof payload === 'string'
           ? payload
-          : (payload?.output ?? payload?.result ?? JSON.stringify(payload ?? ''))
+          : (payload?.content ?? payload?.output ?? payload?.result ?? payload?.diagnostic ?? '')
+        const text = typeof rawText === 'string' ? rawText : JSON.stringify(rawText)
         events.push({
           seq,
           time: ts,
           type: 'tool/result',
-          payload: {
-            callId: payload?.callId || payload?.invocationId || `call-${seq}`,
-            name: payload?.toolName || payload?.name || 'tool',
-            content: [{ type: 'text', text: String(text) }],
+          data: {
+            message: {
+              role: 'tool',
+              content: [{ type: 'text', text }],
+              source: {
+                callId: String(callId),
+                toolName: String(toolName),
+              },
+              isError,
+            },
           },
         })
         seq++
@@ -341,12 +411,25 @@ function loadDougongSession(sessionsDir, sessionId, cache) {
         const role = rec.role || rec.message?.role || 'user'
         const content = rec.content ?? rec.text ?? rec.message?.content ?? ''
         const text = typeof content === 'string' ? content : JSON.stringify(content)
-        events.push({
-          seq,
-          time: ts,
-          type: role === 'assistant' ? 'assistant/message' : 'user/message',
-          payload: { content: [{ type: 'text', text }] },
-        })
+        if (role === 'assistant') {
+          if (turn === 0) turn = 1
+          step++
+          events.push({
+            seq,
+            time: ts,
+            type: 'assistant/message',
+            data: { turn, step, message: { role: 'assistant', content: [{ type: 'text', text }] } },
+          })
+        } else {
+          turn++
+          step = 0
+          events.push({
+            seq,
+            time: ts,
+            type: 'user/message',
+            data: { role: 'user', content: [{ type: 'text', text }] },
+          })
+        }
         seq++
       } else if (rec.type) {
         events.push({ seq, time: ts, ...rec })
@@ -366,6 +449,7 @@ function loadDougongSession(sessionsDir, sessionId, cache) {
       id: safeId,
       header,
       events,
+      mtimeMs: stat.mtimeMs,
       cursor: events.length - 1,
       length: events.length,
       snapshot: () => ({ header, events }),
@@ -420,8 +504,8 @@ function createKernelServices(runtimeState) {
     const inherited = typeof header.inheritedEventCount === 'number' ? header.inheritedEventCount : 0
 
     let cell = entry.cells.get(sessionId)
-    if (!cell) {
-      cell = { state: def.init(header, inherited), observedSeq: -1 }
+    if (!cell || (session?.mtimeMs && cell.mtimeMs && cell.mtimeMs !== session.mtimeMs && events.length <= cell.observedSeq)) {
+      cell = { state: def.init(header, inherited), observedSeq: -1, mtimeMs: session?.mtimeMs ?? 0 }
       entry.cells.set(sessionId, cell)
     }
 
@@ -433,6 +517,7 @@ function createKernelServices(runtimeState) {
       }
       cell.observedSeq = i
     }
+    cell.mtimeMs = session?.mtimeMs ?? cell.mtimeMs
     return cell
   }
 
@@ -622,11 +707,45 @@ function createKernelServices(runtimeState) {
     list: async () => listDougongSessions(runtimeState.sessionsDir, runtimeState.sessionsCache),
     getSession: async (id) => sessions.get(id) ?? null,
     get: async (id) => sessions.get(id) ?? null,
-    observeSession(sessionId, listener) {
-      if (!sessionObservers.has(sessionId)) sessionObservers.set(sessionId, new Set())
-      sessionObservers.get(sessionId).add(listener)
-      return () => {
-        sessionObservers.get(sessionId)?.delete(listener)
+    // 1:1 对齐 DSH dsh-session-query/src/observation.ts：返回 Promise<SessionObservation> 供 dsh-context detail/facts/fleet/attachment 读取完整事件流
+    async observeSession(sessionId, options = {}) {
+      if (typeof options === 'function') {
+        if (!sessionObservers.has(sessionId)) sessionObservers.set(sessionId, new Set())
+        sessionObservers.get(sessionId).add(options)
+        return () => {
+          sessionObservers.get(sessionId)?.delete(options)
+        }
+      }
+      const s = sessions.get(sessionId)
+      if (!s) return undefined
+      const projectionMode = options?.projectionMode
+      const makeObservation = () => ({
+        source: 'live',
+        header: s.header,
+        inheritedEventCount: typeof s.header?.inheritedEventCount === 'number' ? s.header.inheritedEventCount : 0,
+        events: s.events,
+        cursor: typeof s.cursor === 'number' ? s.cursor : (s.events.length - 1),
+        revision: String(s.header?.updatedAt ?? s.events.length),
+        ...(projectionMode === 'none' ? {} : { projections: sessionProjections.snapshot(s) }),
+        retain() {
+          return makeObservation()
+        },
+        [Symbol.dispose]() {},
+      })
+      return makeObservation()
+    },
+    async inspectSession(sessionId, read) {
+      const s = sessions.get(sessionId)
+      if (!s || typeof read !== 'function') return undefined
+      return read(s)
+    },
+    async readSession(sessionId) {
+      const s = sessions.get(sessionId)
+      if (!s) return undefined
+      return {
+        session: s.header,
+        inheritedEventCount: typeof s.header?.inheritedEventCount === 'number' ? s.header.inheritedEventCount : 0,
+        events: s.events,
       }
     },
   }
@@ -722,9 +841,83 @@ function createKernelServices(runtimeState) {
       })
     }),
   }
+  // 4b. settings — 持久化插件设置存储（~/.dougong-desktop/dsh-settings.json），支持 installSection 与前端 configForms 实时联动
+  const settingsFile = path.join(homeRoot, 'dsh-settings.json')
+  const readSettingsStore = () => {
+    try {
+      if (fs.existsSync(settingsFile)) {
+        const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8'))
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+      }
+    } catch {}
+    return {}
+  }
+  const writeSettingsStore = (store) => {
+    fs.mkdirSync(path.dirname(settingsFile), { recursive: true })
+    fs.writeFileSync(settingsFile, JSON.stringify(store, null, 2), 'utf8')
+  }
+  const installedSections = new Map() // namespace -> { value, hooks }
+  const sectionAliases = new Map([
+    ['image-gen', 'image-generation'],
+    ['dsh-image-gen', 'image-generation'],
+  ])
+  const resolveSettingsNamespace = (raw) => {
+    const key = String(raw || '').trim()
+    if (!key) return ''
+    if (installedSections.has(key)) return key
+    if (sectionAliases.has(key)) return sectionAliases.get(key)
+    return key
+  }
+  const getNamespaceValue = (rawNs) => {
+    const ns = resolveSettingsNamespace(rawNs)
+    if (!ns) return {}
+    if (installedSections.has(ns)) return { ...installedSections.get(ns).value }
+    const store = readSettingsStore()
+    return store[ns] && typeof store[ns] === 'object' ? { ...store[ns] } : {}
+  }
+  const updateNamespaceValue = (rawNs, mutator) => {
+    const ns = resolveSettingsNamespace(rawNs)
+    if (!ns) return {}
+    const store = readSettingsStore()
+    const base = installedSections.has(ns)
+      ? { ...installedSections.get(ns).value }
+      : (store[ns] && typeof store[ns] === 'object' ? { ...store[ns] } : {})
+    const next = mutator(base) || base
+    store[ns] = next
+    writeSettingsStore(store)
+    const sec = installedSections.get(ns)
+    if (sec) {
+      sec.value = { ...next }
+      try { sec.hooks?.onChange?.() } catch {}
+    }
+    emitRuntimeEvent('settings/updated', { namespace: ns, value: next })
+    return next
+  }
   const settings = {
-    get: () => undefined,
-    all: () => ({}),
+    get: (ns) => getNamespaceValue(ns),
+    all: () => {
+      const store = readSettingsStore()
+      for (const [ns, sec] of installedSections.entries()) {
+        store[ns] = { ...sec.value }
+      }
+      return store
+    },
+    set: (ns, field, value) => updateNamespaceValue(ns, (cur) => ({ ...cur, [field]: value })),
+    patch: (ns, partial) => updateNamespaceValue(ns, (cur) => (
+      partial && typeof partial === 'object' ? { ...cur, ...partial } : cur
+    )),
+    installSection: (_pluginCtx, namespace, _schema, initialConfig, hooks) => {
+      const ns = String(namespace || '').trim()
+      if (!ns) return
+      const store = readSettingsStore()
+      const persisted = store[ns] && typeof store[ns] === 'object' ? store[ns] : {}
+      const merged = { ...(initialConfig && typeof initialConfig === 'object' ? initialConfig : {}), ...persisted }
+      const entry = { value: merged, hooks }
+      installedSections.set(ns, entry)
+      try { hooks?.setSource?.(() => entry.value) } catch {}
+      try { hooks?.onChange?.() } catch {}
+    },
+    describe: (ns) => ({ ok: true, value: getNamespaceValue(ns) }),
   }
   const appReady = Promise.resolve()
   const appExit = {
@@ -738,6 +931,7 @@ function createKernelServices(runtimeState) {
     readFile: (relPath) => callHostReverse('host/fs-request', { op: 'read', path: relPath, workspace: runtimeState.workspace }),
     writeFile: (relPath, content) => callHostReverse('host/fs-request', { op: 'write', path: relPath, content, workspace: runtimeState.workspace }),
     listDir: (relPath = '') => callHostReverse('host/fs-request', { op: 'list', path: relPath, workspace: runtimeState.workspace }),
+    processPathFromHostPath: (hostPath) => hostPath,
   }
   const shellService = {
     exec: (command, options = {}) => callHostReverse('host/shell-request', {
@@ -745,6 +939,301 @@ function createKernelServices(runtimeState) {
       cwd: options.cwd || runtimeState.workspace,
       timeoutMs: options.timeoutMs || 30000,
     }),
+  }
+
+  // 5. attachments — 1:1 对齐 DSH @deepseek-ai/dsh-attachment（SHA-256 内容寻址本地图片与文件存储）
+  const attachmentsRoot = path.join(homeRoot, 'attachments')
+  const imageLimits = {
+    maxImagesPerMessage: 20,
+    maxMessageImageBytes: 50 * 1024 * 1024,
+    maxImageBytes: 20 * 1024 * 1024,
+    maxImagePixels: 33_177_600,
+    maxImageDimension: 8192,
+    mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+  }
+  const makeAttachmentError = (message, code) => {
+    const err = new Error(message)
+    err.name = 'AttachmentError'
+    err.code = code
+    return err
+  }
+  const extForMediaType = (mt) => ({
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/webp': '.webp',
+    'image/gif': '.gif',
+  }[mt] || '.bin')
+  const sniffImageMeta = (buf, fallbackMediaType) => {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf)
+    if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) {
+      return { mediaType: 'image/png', width: b.readUInt32BE(16), height: b.readUInt32BE(20), hasAlpha: true }
+    }
+    if (b.length >= 10 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
+      return { mediaType: 'image/gif', width: b.readUInt16LE(6), height: b.readUInt16LE(8), hasAlpha: true }
+    }
+    if (b.length >= 30 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') {
+      const chunk = b.toString('ascii', 12, 16)
+      if (chunk === 'VP8X' && b.length >= 30) {
+        const w = 1 + (b[24] | (b[25] << 8) | (b[26] << 16))
+        const h = 1 + (b[27] | (b[28] << 8) | (b[29] << 16))
+        return { mediaType: 'image/webp', width: w, height: h, hasAlpha: Boolean(b[20] & 0x10) }
+      }
+      if (chunk === 'VP8 ' && b.length >= 30) {
+        return { mediaType: 'image/webp', width: b.readUInt16LE(26) & 0x3FFF, height: b.readUInt16LE(28) & 0x3FFF, hasAlpha: false }
+      }
+      if (chunk === 'VP8L' && b.length >= 25) {
+        const bits = b.readUInt32LE(21)
+        return { mediaType: 'image/webp', width: (bits & 0x3FFF) + 1, height: ((bits >> 14) & 0x3FFF) + 1, hasAlpha: true }
+      }
+      return { mediaType: 'image/webp', width: 1, height: 1, hasAlpha: false }
+    }
+    if (b.length >= 4 && b[0] === 0xFF && b[1] === 0xD8) {
+      let off = 2
+      while (off + 9 < b.length) {
+        if (b[off] !== 0xFF) break
+        const marker = b[off + 1]
+        const len = b.readUInt16BE(off + 2)
+        if ((marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) || (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
+          return { mediaType: 'image/jpeg', width: b.readUInt16BE(off + 7), height: b.readUInt16BE(off + 5), hasAlpha: false }
+        }
+        if (len < 2) break
+        off += 2 + len
+      }
+      return { mediaType: 'image/jpeg', width: 1, height: 1, hasAlpha: false }
+    }
+    const mt = imageLimits.mediaTypes.includes(fallbackMediaType) ? fallbackMediaType : 'image/png'
+    return { mediaType: mt, width: 1, height: 1, hasAlpha: mt === 'image/png' }
+  }
+  const sanitizeAttachmentId = (id) => {
+    const s = String(id || '').trim()
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(s)) throw makeAttachmentError('Invalid attachment id.', 'INVALID_ATTACHMENT_REF')
+    return s
+  }
+  const imagePathFor = (ref) => {
+    const id = sanitizeAttachmentId(ref?.attachmentId)
+    const dir = path.join(attachmentsRoot, 'images')
+    const primary = path.join(dir, `${id}${extForMediaType(ref?.mediaType)}`)
+    if (fs.existsSync(primary)) return primary
+    for (const ext of ['.png', '.jpg', '.webp', '.gif', '.bin']) {
+      const p = path.join(dir, `${id}${ext}`)
+      if (fs.existsSync(p)) return p
+    }
+    return primary
+  }
+  const filePathFor = (ref) => {
+    const id = sanitizeAttachmentId(ref?.attachmentId)
+    return path.join(attachmentsRoot, 'files', id)
+  }
+
+  const attachments = {
+    imageLimits,
+    isAttachmentError: (err) => Boolean(err instanceof Error && typeof err.code === 'string' && err.name === 'AttachmentError'),
+    async validateImage(input) {
+      if (!input || !(input.data instanceof Uint8Array || Buffer.isBuffer(input.data))) {
+        throw makeAttachmentError('Image bytes missing.', 'INVALID_IMAGE')
+      }
+      if (!imageLimits.mediaTypes.includes(input.mediaType)) {
+        throw makeAttachmentError(`Unsupported image type: ${input.mediaType}`, 'UNSUPPORTED_IMAGE_TYPE')
+      }
+      if (input.data.byteLength === 0 || input.data.byteLength > imageLimits.maxImageBytes) {
+        throw makeAttachmentError('Image byte size out of bounds.', 'IMAGE_TOO_LARGE')
+      }
+    },
+    async saveImage(input) {
+      await attachments.validateImage(input)
+      const buf = Buffer.isBuffer(input.data) ? input.data : Buffer.from(input.data)
+      const meta = sniffImageMeta(buf, input.mediaType)
+      const id = crypto.createHash('sha256').update(buf).digest('hex')
+      const dir = path.join(attachmentsRoot, 'images')
+      fs.mkdirSync(dir, { recursive: true })
+      const dest = path.join(dir, `${id}${extForMediaType(meta.mediaType)}`)
+      if (!fs.existsSync(dest)) fs.writeFileSync(dest, buf)
+      const ref = {
+        attachmentId: id,
+        mediaType: meta.mediaType,
+        bytes: buf.byteLength,
+        width: meta.width,
+        height: meta.height,
+        ...(typeof input.name === 'string' && input.name ? { name: path.basename(input.name) } : {}),
+      }
+      return ref
+    },
+    async saveImages(inputs) {
+      const refs = []
+      for (const item of inputs || []) refs.push(await attachments.saveImage(item))
+      return refs
+    },
+    async readImage(ref, signal) {
+      signal?.throwIfAborted?.()
+      const fp = imagePathFor(ref)
+      if (!fs.existsSync(fp)) throw makeAttachmentError('Attachment not found.', 'ATTACHMENT_NOT_FOUND')
+      const buf = fs.readFileSync(fp)
+      return { ref, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) }
+    },
+    async readImageRequest(ref, _target, signal) {
+      const stored = await attachments.readImage(ref, signal)
+      const meta = sniffImageMeta(stored.data, ref?.mediaType)
+      return {
+        variantId: `${ref.attachmentId}:orig`,
+        attachment: ref,
+        data: stored.data,
+        mediaType: ref?.mediaType || meta.mediaType,
+        bytes: stored.data.byteLength,
+        width: ref?.width || meta.width,
+        height: ref?.height || meta.height,
+        depth: 'uchar',
+        space: 'srgb',
+        hasAlpha: meta.hasAlpha,
+      }
+    },
+    imageHostPath(ref) {
+      const fp = imagePathFor(ref)
+      return fs.existsSync(fp) ? fp : undefined
+    },
+    async saveFile(input) {
+      const buf = Buffer.isBuffer(input?.data) ? input.data : Buffer.from(input?.data || [])
+      const id = crypto.createHash('sha256').update(buf).digest('hex')
+      const dir = path.join(attachmentsRoot, 'files')
+      fs.mkdirSync(dir, { recursive: true })
+      const dest = path.join(dir, id)
+      if (!fs.existsSync(dest)) fs.writeFileSync(dest, buf)
+      return {
+        attachmentId: id,
+        name: typeof input?.name === 'string' && input.name ? path.basename(input.name) : id,
+        bytes: buf.byteLength,
+      }
+    },
+    async saveFileStream(input) {
+      const chunks = []
+      for await (const chunk of input.data) {
+        input.signal?.throwIfAborted?.()
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      }
+      return attachments.saveFile({ data: Buffer.concat(chunks), name: input.name })
+    },
+    async *readFileStream(ref, signal) {
+      signal?.throwIfAborted?.()
+      const fp = filePathFor(ref)
+      if (!fs.existsSync(fp)) throw makeAttachmentError('Attachment file not found.', 'ATTACHMENT_NOT_FOUND')
+      const buf = fs.readFileSync(fp)
+      yield new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+    },
+    fileHostPath(ref) {
+      const fp = filePathFor(ref)
+      return fs.existsSync(fp) ? fp : undefined
+    },
+  }
+
+  // 6. credentials — 1:1 对齐 DSH @deepseek-ai/dsh-credentials（本地 credentials.json + 环境变量回退）
+  const credentialsFile = path.join(homeRoot, 'credentials.json')
+  const readCredentialsStore = () => {
+    try {
+      if (!fs.existsSync(credentialsFile)) return { refs: {}, records: {} }
+      const raw = readJsonClean(credentialsFile)
+      return {
+        refs: raw && typeof raw.refs === 'object' && raw.refs ? raw.refs : {},
+        records: raw && typeof raw.records === 'object' && raw.records ? raw.records : {},
+      }
+    } catch {
+      return { refs: {}, records: {} }
+    }
+  }
+  const writeCredentialsStore = (store) => {
+    fs.mkdirSync(path.dirname(credentialsFile), { recursive: true })
+    fs.writeFileSync(credentialsFile, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 })
+  }
+  const maskSecret = (val) => {
+    if (!val) return undefined
+    if (val.length <= 6) return '••••'
+    return `${val.slice(0, 3)}••••${val.slice(-3)}`
+  }
+  const emitRuntimeEvent = (event, ...args) => {
+    const set = runtimeState.eventListeners.get(event)
+    if (!set) return
+    for (const fn of [...set]) {
+      try { fn(...args) } catch {}
+    }
+  }
+  const credentials = {
+    async resolve(ref) {
+      const key = String(ref || '').trim()
+      if (!key) return undefined
+      const store = readCredentialsStore()
+      const stored = store.refs[key]
+      if (typeof stored === 'string' && stored.trim() !== '') {
+        return { value: stored, source: 'file' }
+      }
+      const envVal = process.env[key]
+      if (typeof envVal === 'string' && envVal.trim() !== '') {
+        return { value: envVal, source: 'env' }
+      }
+      return undefined
+    },
+    async describe(ref) {
+      const resolved = await credentials.resolve(ref)
+      if (!resolved) return { configured: false, writable: true }
+      return {
+        configured: true,
+        source: resolved.source,
+        writable: true,
+        masked: maskSecret(resolved.value),
+      }
+    },
+    async set(ref, value) {
+      const key = String(ref || '').trim()
+      if (!key || typeof value !== 'string' || value.trim() === '') {
+        throw new Error('Credential ref and non-empty value are required.')
+      }
+      const store = readCredentialsStore()
+      store.refs[key] = value
+      writeCredentialsStore(store)
+      emitRuntimeEvent('credentials/reference-updated', key)
+    },
+    async unset(ref) {
+      const key = String(ref || '').trim()
+      if (!key) return
+      const store = readCredentialsStore()
+      if (Object.prototype.hasOwnProperty.call(store.refs, key)) {
+        delete store.refs[key]
+        writeCredentialsStore(store)
+        emitRuntimeEvent('credentials/reference-updated', key)
+      }
+    },
+    async readRecord(key) {
+      const store = readCredentialsStore()
+      return store.records[String(key || '')]
+    },
+    async describeRecord(key) {
+      const rec = await credentials.readRecord(key)
+      return rec
+        ? { configured: true, kind: rec.kind, writable: true }
+        : { configured: false, writable: true }
+    },
+    async listRecords() {
+      const store = readCredentialsStore()
+      return Object.entries(store.records).map(([key, rec]) => ({ key, kind: rec?.kind || 'grant' }))
+    },
+    async modifyRecord(key, mutate) {
+      const k = String(key || '')
+      const store = readCredentialsStore()
+      const next = await mutate(store.records[k])
+      if (next !== undefined) {
+        store.records[k] = next
+        writeCredentialsStore(store)
+        emitRuntimeEvent('credentials/record-updated', k)
+        return next
+      }
+      return store.records[k]
+    },
+    async deleteRecord(key) {
+      const k = String(key || '')
+      const store = readCredentialsStore()
+      if (Object.prototype.hasOwnProperty.call(store.records, k)) {
+        delete store.records[k]
+        writeCredentialsStore(store)
+        emitRuntimeEvent('credentials/record-updated', k)
+      }
+    },
   }
 
   runtimeState.services.set('sessionProjections', sessionProjections)
@@ -755,6 +1244,8 @@ function createKernelServices(runtimeState) {
   runtimeState.services.set('storageDomain', storageDomain)
   runtimeState.services.set('dshHomePath', dshHomePath)
   runtimeState.services.set('profileContext', profileContext)
+  runtimeState.services.set('attachments', attachments)
+  runtimeState.services.set('credentials', credentials)
   runtimeState.services.set('workingDirectory', workingDirectory)
   runtimeState.services.set('workspaceRegistry', workspaceRegistry)
   runtimeState.services.set('subprocess', subprocess)
@@ -1079,13 +1570,20 @@ function createPluginContext(bundleName, rowId, rowStats, runtimeState) {
   return { ctx: ctxProxy, dispose: () => { for (const d of rowDisposers) { try { d() } catch {} } } }
 }
 
+function realPathSafe(p) {
+  if (!p) return p
+  try { return fs.realpathSync(p) } catch { return p }
+}
+
 async function resolveModuleEntry(moduleName, bundleDir, profileDir) {
+  const realBundleDir = bundleDir ? realPathSafe(bundleDir) : bundleDir
+  const realProfileDir = profileDir ? realPathSafe(profileDir) : profileDir
   if (moduleName.startsWith('./') || moduleName.startsWith('../')) {
-    return path.resolve(bundleDir, moduleName)
+    return realPathSafe(path.resolve(realBundleDir, moduleName))
   }
   // Self-referencing bundle row (e.g. dsh-context cordis.patch.yml -> name: dsh-context)
-  if (bundleDir) {
-    const selfPkg = path.join(bundleDir, 'package.json')
+  if (realBundleDir) {
+    const selfPkg = path.join(realBundleDir, 'package.json')
     if (fs.existsSync(selfPkg)) {
       try {
         const m = readJsonClean(selfPkg)
@@ -1093,32 +1591,34 @@ async function resolveModuleEntry(moduleName, bundleDir, profileDir) {
           const exp = typeof m.exports === 'string'
             ? m.exports
             : m.exports?.['.']?.default || m.exports?.['.']?.import || m.module || m.main || 'index.js'
-          const candidate = path.resolve(bundleDir, typeof exp === 'string' ? exp : 'index.js')
-          if (fs.existsSync(candidate)) return candidate
+          const candidate = path.resolve(realBundleDir, typeof exp === 'string' ? exp : 'index.js')
+          if (fs.existsSync(candidate)) return realPathSafe(candidate)
         }
       } catch {}
     }
   }
-  for (const base of [bundleDir, profileDir]) {
+  for (const base of [realBundleDir, realProfileDir]) {
     if (!base) continue
-    const pkgJson = path.join(base, 'package.json')
-    try {
-      const req = createRequire(fs.existsSync(pkgJson) ? pkgJson : path.join(base, '__resolver__.cjs'))
-      return req.resolve(moduleName)
-    } catch {
-      const nmDir = path.join(base, 'node_modules', ...moduleName.split('/'))
-      const nmPkg = path.join(nmDir, 'package.json')
-      if (fs.existsSync(nmPkg)) {
+    const nmDir = realPathSafe(path.join(base, 'node_modules', ...moduleName.split('/')))
+    const nmPkg = path.join(nmDir, 'package.json')
+    if (fs.existsSync(nmPkg)) {
+      try {
         const m = readJsonClean(nmPkg)
         const exp = typeof m.exports === 'string'
           ? m.exports
           : m.exports?.['.']?.default || m.exports?.['.']?.import || m.module || m.main || 'index.js'
         const candidate = path.resolve(nmDir, typeof exp === 'string' ? exp : 'index.js')
-        if (fs.existsSync(candidate)) return candidate
-      }
+        if (fs.existsSync(candidate)) return realPathSafe(candidate)
+      } catch {}
     }
+    const pkgJson = path.join(base, 'package.json')
+    try {
+      const req = createRequire(fs.existsSync(pkgJson) ? pkgJson : path.join(base, '__resolver__.cjs'))
+      const resolved = req.resolve(moduleName)
+      if (fs.existsSync(resolved)) return realPathSafe(resolved)
+    } catch {}
   }
-  throw new Error(`Cannot resolve plugin module '${moduleName}' from '${bundleDir}'`)
+  throw new Error(`Cannot resolve plugin module '${moduleName}' from '${realBundleDir}'`)
 }
 
 async function loadBundles(params) {
@@ -1126,6 +1626,7 @@ async function loadBundles(params) {
   for (const dispose of state.disposers) {
     try { dispose() } catch {}
   }
+  cachedVendorBundle = null
 
   const next = createEmptyState()
   next.profileDir = params.profileDir || ''
@@ -1135,7 +1636,12 @@ async function loadBundles(params) {
 
   const targets = Array.isArray(params.bundles) ? params.bundles : []
 
-  for (const target of targets) {
+  for (const rawTarget of targets) {
+    const target = {
+      ...rawTarget,
+      packageDir: rawTarget.packageDir ? realPathSafe(rawTarget.packageDir) : rawTarget.packageDir,
+      patchPath: rawTarget.patchPath ? realPathSafe(rawTarget.patchPath) : rawTarget.patchPath,
+    }
     if (target.name && target.packageDir) {
       next.bundleDirs.set(target.name, target.packageDir)
     }
@@ -1650,15 +2156,102 @@ async function handleHttpRequest(req, res) {
       return
     }
 
-    // 5. Client action callback -> notify C# host
+    // 5. Client action callback -> notify C# host & track reported slot heights
     if (pathname === '/__dsh_host__/action' && req.method === 'POST') {
       const raw = await readReqBody(req)
       try {
         const action = JSON.parse(raw.toString('utf8'))
+        if (action?.type === 'content-height' && typeof action.height === 'number' && action.height > 0) {
+          state.slotHeights ??= new Map()
+          const hKey = `${action.bundle || ''}:${action.slot || ''}:${action.slotId || ''}`
+          state.slotHeights.set(hKey, Math.ceil(action.height))
+        }
         sendFrame({ event: 'client/action', action })
       } catch {}
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
       res.end('{"ok":true}')
+      return
+    }
+
+    // 5b. Auto-height query for embedded plugin config WebView (e.g. plugins.bundle.config)
+    if (pathname === '/__dsh_host__/slot-height' && req.method === 'GET') {
+      const b = url.searchParams.get('bundle') || ''
+      const s = url.searchParams.get('slot') || ''
+      const id = url.searchParams.get('id') || ''
+      const hKey = `${b}:${s}:${id}`
+      const height = state.slotHeights?.get(hKey) ?? state.slotHeights?.get(`${b}:${s}:`) ?? null
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ ok: true, height }))
+      return
+    }
+
+    // 5c. Live settings bridge (configForms / settingsScope <-> ~/.dougong-desktop/dsh-settings.json & ctx.settings)
+    if (pathname === '/__dsh_host__/settings') {
+      const settingsSvc = state.services.get('settings')
+      if (req.method === 'GET') {
+        const ns = url.searchParams.get('ns') || ''
+        const value = ns
+          ? (settingsSvc?.get?.(ns) || {})
+          : (settingsSvc?.all?.() || {})
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(JSON.stringify({ ok: true, value }))
+        return
+      }
+      if (req.method === 'POST') {
+        const raw = await readReqBody(req)
+        const body = raw.length > 0 ? JSON.parse(raw.toString('utf8')) : {}
+        const ns = String(body.ns || '')
+        let nextVal = {}
+        if (body.op === 'set' && typeof body.field === 'string') {
+          nextVal = settingsSvc?.set?.(ns, body.field, body.value) || {}
+        } else {
+          nextVal = settingsSvc?.patch?.(ns, body.partial || {}) || {}
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(JSON.stringify({ ok: true, value: nextVal }))
+        return
+      }
+    }
+
+    // 5d. Live credentials bridge (remote.credentials <-> ~/.dougong-desktop/credentials.json & ctx.credentials)
+    if (pathname === '/__dsh_host__/credentials' && req.method === 'POST') {
+      const credSvc = state.services.get('credentials')
+      const raw = await readReqBody(req)
+      const body = raw.length > 0 ? JSON.parse(raw.toString('utf8')) : {}
+      try {
+        if (!credSvc) {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ ok: false, error: { message: 'credentials service unavailable' } }))
+          return
+        }
+        if (body.op === 'describe') {
+          const refs = Array.isArray(body.refs) ? body.refs : []
+          const result = {}
+          for (const ref of refs) {
+            result[ref] = await credSvc.describe(ref)
+          }
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ ok: true, value: result }))
+          return
+        }
+        if (body.op === 'set') {
+          await credSvc.set(String(body.ref || ''), String(body.value ?? ''))
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ ok: true }))
+          return
+        }
+        if (body.op === 'unset') {
+          await credSvc.unset(String(body.ref || ''))
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ ok: true }))
+          return
+        }
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ ok: false, error: { message: `Unsupported credentials op: ${body.op}` } }))
+      } catch (err) {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ ok: false, error: { message: err?.message || String(err) } }))
+      }
       return
     }
 

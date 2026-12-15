@@ -77,6 +77,49 @@ public static class DocumentPreviewClassifier
         };
     }
 
+    /// <summary>映射到 Arc <c>CodeEditor</c> / <c>DiffEditor</c> 使用的 Monaco 语言标识符。</summary>
+    public static string EditorLanguageForPath(string? path) => LanguageForPath(path) switch
+    {
+        null or "" or "text" => "plaintext",
+        "bash" => "shell",
+        "tsx" => "typescript",
+        "jsx" => "javascript",
+        var lang => lang,
+    };
+
+    /// <summary>
+    /// 解析可能带行号/列号的文件引用（例如 <c>src/Program.cs:42</c>、<c>src/Program.cs:42:10</c>、<c>src/Program.cs#L42</c>）。
+    /// </summary>
+    public static (string Path, int? Line, int? Column) ParseFileTarget(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return (string.Empty, null, null);
+        var trimmed = raw.Trim();
+
+        // #L42 或 #L42-L50
+        var hashIdx = trimmed.LastIndexOf("#L", StringComparison.OrdinalIgnoreCase);
+        if (hashIdx > 0)
+        {
+            var tail = trimmed[(hashIdx + 2)..];
+            var dash = tail.IndexOf('-');
+            if (dash > 0) tail = tail[..dash];
+            if (int.TryParse(tail, out var hashLine) && hashLine > 0)
+                return (trimmed[..hashIdx], hashLine, null);
+        }
+
+        // path:line 或 path:line:col（保护 Windows 盘符 C:\...）
+        var lastColon = trimmed.LastIndexOf(':');
+        if (lastColon > 1 && int.TryParse(trimmed[(lastColon + 1)..], out var num1) && num1 > 0)
+        {
+            var beforeLast = trimmed[..lastColon];
+            var prevColon = beforeLast.LastIndexOf(':');
+            if (prevColon > 1 && int.TryParse(beforeLast[(prevColon + 1)..], out var num2) && num2 > 0)
+                return (beforeLast[..prevColon], num2, num1);
+            return (beforeLast, num1, null);
+        }
+
+        return (trimmed, null, null);
+    }
+
     /// <summary>将字节数格式化为紧凑可读大小。</summary>
     public static string FormatFileSize(long bytes)
     {

@@ -29,9 +29,27 @@ namespace DougongDesktop.App.Shell;
 /// </remarks>
 public sealed class RightDock : UserControl, IDisposable
 {
+    /// <summary>动态注册的 DSH 右栏插件标签描述（对齐 DSH <c>sidebar.right.pane.tab</c>）。</summary>
+    public sealed record DshRightPaneEntry(
+        string TabKey,
+        string BundleName,
+        string SlotId,
+        string Label,
+        int Order,
+        LucideIconKind Icon,
+        bool IsContextPlugin);
+
+    public const string DshTabKeyPrefix = "dsh:";
+
     private readonly RightDockTabRegistry _tabRegistry = new();
     private readonly RightDockSurfaceStore _surfaces = new();
     private readonly Dictionary<string, IDisposable> _pluginTabHandles = new(StringComparer.Ordinal);
+    private readonly List<DshRightPaneEntry> _dshRightPaneEntries = [];
+    private readonly Dictionary<string, IDisposable> _dshTabHandles = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DshPluginWebView> _dshPluginWebViews = new(StringComparer.Ordinal);
+    private string? _dshClientHostUrl;
+    private string? _activeSessionId;
+    private bool _dshBundlesInitialized;
     private System.Collections.ObjectModel.ObservableCollection<SlotOccupant>? _boundPluginSlot;
     private string? _currentSessionKey;
 
@@ -58,9 +76,8 @@ public sealed class RightDock : UserControl, IDisposable
     private LucideIcon? _maximizeToggleIcon;
 
     private string _fileFilterQuery = string.Empty;
-    private TextBox? _fileFilterBox;
+    private SearchField? _fileFilterBox;
     private TextBlock? _fileCountLabel;
-    private ArcButton? _fileFilterClearBtn;
     private ContentControl? _fileListHost;
     private string? _preferredShellPath;
 
@@ -205,12 +222,151 @@ public sealed class RightDock : UserControl, IDisposable
         SyncHeaderMode();
     }
 
+    /// <summary>用户点击右栏「更多工具 → 浏览更多插件」时触发（对齐 DSH <c>EntryMenuContent</c>）。</summary>
+    public event Action? BrowsePluginsRequested;
+
+    /// <summary>用户点击右栏「更多工具 → 创建你的插件」时触发（对齐 DSH <c>EntryMenuContent</c>）。</summary>
+    public event Action? CreatePluginRequested;
+
+    /// <summary>当前生效的 DSH <c>sidebar.right.pane.tab</c> 右栏插件入口清单（供无头测试与界面核验）。</summary>
+    public IReadOnlyList<DshRightPaneEntry> ActiveDshRightPaneEntries => _dshRightPaneEntries;
+
+    /// <summary>同步当前活跃会话 ID，供右栏插件 WebView 实时切换上下文。</summary>
+    public void SetActiveSessionId(string? sessionId)
+    {
+        var normalized = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim();
+        if (string.Equals(_activeSessionId, normalized, StringComparison.Ordinal)) return;
+        _activeSessionId = normalized;
+        foreach (var entry in _dshRightPaneEntries)
+        {
+            if (_dshPluginWebViews.TryGetValue(entry.TabKey, out var web))
+                web.LoadSlot(_dshClientHostUrl, entry.BundleName, "sidebar.right.pane.tab", entry.SlotId, _activeSessionId);
+        }
+    }
+
+    /// <summary>
+    /// 根据已启用 DSH 插件的 <c>sidebar.right.pane.tab</c> 槽位动态挂载右栏「开始」入口与真实插件 WebView 标签页
+    /// （如 <c>dsh-context</c>「上下文」、<c>dsh-image-gen</c>「图像工作台」等）。
+    /// </summary>
+    public void SetActiveDshBundles(IReadOnlyList<DshBundleInfo>? bundles, string? clientHostUrl)
+    {
+        _dshBundlesInitialized = true;
+        _dshClientHostUrl = string.IsNullOrWhiteSpace(clientHostUrl) ? null : clientHostUrl.TrimEnd('/');
+
+        var nextEntries = new List<DshRightPaneEntry>();
+        if (bundles is { Count: > 0 })
+        {
+            foreach (var b in bundles)
+            {
+                if (!b.Enabled || !b.HasClientBundle || b.ClientSlots is not { Count: > 0 }) continue;
+                var isContextBundle = string.Equals(b.Name, "dsh-context", StringComparison.OrdinalIgnoreCase);
+                foreach (var slot in b.ClientSlots)
+                {
+                    if (!string.Equals(slot.SlotName, "sidebar.right.pane.tab", StringComparison.Ordinal)) continue;
+                    var slotId = string.IsNullOrWhiteSpace(slot.Id) ? b.Name : slot.Id.Trim();
+                    var tabKey = isContextBundle ? Keys.Context : $"{DshTabKeyPrefix}{b.Name}:{slotId}";
+                    var label = !string.IsNullOrWhiteSpace(slot.Label)
+                        ? slot.Label!.Trim()
+                        : isContextBundle
+                            ? "上下文"
+                            : (!string.IsNullOrWhiteSpace(b.Title) ? b.Title!.Trim() : b.Name);
+                    var icon = ResolveDshRightPaneIcon(b.Name, slotId);
+                    nextEntries.Add(new DshRightPaneEntry(tabKey, b.Name, slotId, label, slot.Order, icon, isContextBundle));
+                }
+            }
+        }
+
+        nextEntries.Sort((a, b) =>
+        {
+            var cmp = a.Order.CompareTo(b.Order);
+            return cmp != 0 ? cmp : string.Compare(a.BundleName, b.BundleName, StringComparison.OrdinalIgnoreCase);
+        });
+
+        var nextKeys = new HashSet<string>(nextEntries.Select(e => e.TabKey), StringComparer.Ordinal);
+        foreach (var staleKey in _dshTabHandles.Keys.Where(k => !nextKeys.Contains(k)).ToArray())
+        {
+            if (_dshTabHandles.Remove(staleKey, out var handle))
+                handle.Dispose();
+            if (_dshPluginWebViews.Remove(staleKey, out var staleWeb))
+                staleWeb.Dispose();
+            _tabContentCache.Remove(staleKey);
+        }
+
+        _dshRightPaneEntries.Clear();
+        _dshRightPaneEntries.AddRange(nextEntries);
+
+        foreach (var entry in _dshRightPaneEntries)
+        {
+            if (entry.IsContextPlugin)
+            {
+                _tabContentCache.Remove(Keys.Context);
+                if (_dshPluginWebViews.TryGetValue(Keys.Context, out var existingCtxWeb))
+                    existingCtxWeb.LoadSlot(_dshClientHostUrl, entry.BundleName, "sidebar.right.pane.tab", entry.SlotId, _activeSessionId);
+                continue;
+            }
+
+            var captured = entry;
+            if (!_dshTabHandles.ContainsKey(captured.TabKey))
+            {
+                _dshTabHandles[captured.TabKey] = _tabRegistry.Register(new RightDockTabDescriptor(
+                    Key: captured.TabKey,
+                    Title: captured.Label,
+                    BuildContent: () => BuildDshRightPaneTab(captured),
+                    Order: 100 + captured.Order,
+                    Priority: 90,
+                    IsEnabled: true,
+                    Placement: RightDockTabPlacement.Tool,
+                    Origin: SlotOccupantOrigin.Installed));
+            }
+            else if (_dshPluginWebViews.TryGetValue(captured.TabKey, out var existingWeb))
+            {
+                existingWeb.LoadSlot(_dshClientHostUrl, captured.BundleName, "sidebar.right.pane.tab", captured.SlotId, _activeSessionId);
+            }
+        }
+
+        PopulateTabStripFromRegistry();
+        if (_showingStartLauncher && !_envDockMode)
+        {
+            _bodyHost.Content = BuildStartLauncher();
+            SyncHeaderMode();
+        }
+        else if (!_showingStartLauncher && ActiveTab == Keys.Context && _dshRightPaneEntries.Any(e => e.IsContextPlugin))
+        {
+            ShowTab(Keys.Context);
+        }
+    }
+
+    private static LucideIconKind ResolveDshRightPaneIcon(string bundleName, string slotId)
+    {
+        var lower = $"{bundleName}/{slotId}".ToLowerInvariant();
+        if (lower.Contains("context")) return LucideIconKind.Layers;
+        if (lower.Contains("image") || lower.Contains("studio") || lower.Contains("gallery")) return LucideIconKind.Box;
+        if (lower.Contains("media")) return LucideIconKind.LayoutGrid;
+        if (lower.Contains("design") || lower.Contains("guizang")) return LucideIconKind.BookOpen;
+        return LucideIconKind.Box;
+    }
+
+    private Control BuildDshRightPaneTab(DshRightPaneEntry entry)
+    {
+        if (!_dshPluginWebViews.TryGetValue(entry.TabKey, out var web))
+        {
+            web = new DshPluginWebView();
+            AutomationProperties.SetAutomationId(web, $"RightDockDshWebView_{entry.BundleName}_{entry.SlotId}");
+            _dshPluginWebViews[entry.TabKey] = web;
+        }
+        web.LoadSlot(_dshClientHostUrl, entry.BundleName, "sidebar.right.pane.tab", entry.SlotId, _activeSessionId);
+        return web;
+    }
+
     /// <summary>关闭已打开的工具标签页；关闭最后一个标签后自动回到「🧭 开始」启动器。</summary>
     public void CloseTab(string key)
     {
         if (_envDockMode) return;
         var idx = _openTabs.IndexOf(key);
         if (idx >= 0) _openTabs.RemoveAt(idx);
+        _tabContentCache.Remove(key);
+        if (_dshPluginWebViews.Remove(key, out var closedWeb))
+            closedWeb.Dispose();
 
         if (_openTabs.Count == 0)
         {
@@ -312,8 +468,6 @@ public sealed class RightDock : UserControl, IDisposable
             _fileListHost.Content = content;
             if (_fileCountLabel is not null)
                 _fileCountLabel.Text = FormatEntryCount(total, visible);
-            if (_fileFilterClearBtn is not null)
-                _fileFilterClearBtn.IsVisible = !string.IsNullOrEmpty(_fileFilterQuery);
         }
         else
         {
@@ -457,7 +611,7 @@ public sealed class RightDock : UserControl, IDisposable
                 : new Thickness(0, 0, 0, 0.5);
     }
 
-    /// <summary>构建与 DSH 桌面端 1:1 对齐的「🧭 开始」右栏启动器页面（尺寸与交互对齐 ui-sidebar-right/GuideBody.module.css 与 ui-sidebar-terminal/TerminalGuide.tsx）。</summary>
+    /// <summary>构建与 DSH 桌面端 1:1 对齐的「🧭 开始」右栏启动器页面（按注册 order 混排内置与 DSH 插件入口，超过 4 项自动收起描述行）。</summary>
     private Control BuildStartLauncher()
     {
         var isMac = OperatingSystem.IsMacOS();
@@ -468,46 +622,68 @@ public sealed class RightDock : UserControl, IDisposable
         emblem.HorizontalAlignment = HorizontalAlignment.Center;
         emblem.Margin = new Thickness(0, 0, 0, 16);
 
-        var filesCard = BuildLauncherCard(
-            iconKind: LucideIconKind.Folder,
-            iconColor: () => DshTheme.WarningText,
-            title: "工作区文件",
-            subtitle: "浏览会话工作区的文件",
-            shortcut: isMac ? "⌘ P" : "Ctrl+P",
-            onChevronClick: null,
-            onClick: _ =>
+        var items = new List<(int Order, int TieBreak, LucideIconKind Icon, Func<Color> Color, string Title, string? Subtitle, string? Shortcut, Action<Control>? OnChevron, Action<Control> OnClick)>
+        {
+            (10, 0, LucideIconKind.Folder, () => DshTheme.WarningText, "工作区文件", "浏览会话工作区的文件", isMac ? "⌘ P" : "Ctrl+P", null, _ =>
             {
                 SelectTab(Keys.Files);
                 RefreshDirectoryRequested?.Invoke(CurrentDirectory);
-            });
+            }),
+            (20, 0, LucideIconKind.Terminal, () => DshTheme.Accent, "新建终端", "在会话工作区运行命令", isMac ? "^ `" : "Ctrl+`", ShowTerminalShellMenu, _ =>
+                OpenTerminalAtCurrentDirectory(_preferredShellPath)),
+            (30, 0, LucideIconKind.Globe, () => DshTheme.Accent, "浏览器", "浏览网页", isMac ? "⌘ T" : "Ctrl+T", null, _ =>
+                SelectTab(Keys.Browser)),
+        };
 
-        var contextCard = BuildLauncherCard(
-            iconKind: LucideIconKind.Layers,
-            iconColor: () => DshTheme.Danger,
-            title: "上下文",
-            subtitle: "查看上下文的构成、统计、演变。",
-            shortcut: null,
-            onChevronClick: null,
-            onClick: _ => SelectTab(Keys.Context));
+        if (!_dshBundlesInitialized)
+        {
+            // 未载入 DSH 插件清单（例如独立无头自检或连接前）保留内置上下文引导卡
+            items.Add((25, 0, LucideIconKind.Layers, () => DshTheme.Danger, "上下文", "查看上下文的构成、统计、演变。", null, null, _ =>
+                SelectTab(Keys.Context)));
+        }
+        else
+        {
+            var pluginTie = 1;
+            foreach (var entry in _dshRightPaneEntries)
+            {
+                var captured = entry;
+                Func<Color> iconColor = captured.IsContextPlugin
+                    ? () => DshTheme.Danger
+                    : () => DshTheme.LabelSecondary;
+                var desc = captured.IsContextPlugin ? "查看上下文的构成、统计、演变。" : null;
+                items.Add((captured.Order, pluginTie++, captured.Icon, iconColor, captured.Label, desc, null, null, _ =>
+                    SelectTab(captured.TabKey)));
+            }
+        }
 
-        // 对齐 DSH TerminalGuide.tsx:55-82：点卡片正文按当前记住的 Shell 启动终端，点标题旁「⌄」弹出真实可用 Shell 下拉菜单
-        var terminalCard = BuildLauncherCard(
-            iconKind: LucideIconKind.Terminal,
-            iconColor: () => DshTheme.Accent,
-            title: "新建终端",
-            subtitle: "在会话工作区运行命令",
-            shortcut: isMac ? "^ `" : "Ctrl+`",
-            onChevronClick: ShowTerminalShellMenu,
-            onClick: _ => OpenTerminalAtCurrentDirectory(_preferredShellPath));
+        items.Sort((a, b) =>
+        {
+            var cmp = a.Order.CompareTo(b.Order);
+            return cmp != 0 ? cmp : a.TieBreak.CompareTo(b.TieBreak);
+        });
 
-        var browserCard = BuildLauncherCard(
-            iconKind: LucideIconKind.Globe,
-            iconColor: () => DshTheme.Accent,
-            title: "浏览器",
-            subtitle: "浏览网页",
-            shortcut: isMac ? "⌘ T" : "Ctrl+T",
-            onChevronClick: null,
-            onClick: _ => SelectTab(Keys.Browser));
+        // 对齐 DSH GuideBody 规则：引导条目不超过 4 项时展示描述，超过 4 项自动省略描述保持紧凑单行胶囊
+        var showDescriptions = items.Count <= 4;
+
+        var cards = new StackPanel
+        {
+            Spacing = 14,
+            MaxWidth = 380,
+            MinWidth = 240,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        cards.Children.Add(emblem);
+        foreach (var item in items)
+        {
+            cards.Children.Add(BuildLauncherCard(
+                iconKind: item.Icon,
+                iconColor: item.Color,
+                title: item.Title,
+                subtitle: showDescriptions ? item.Subtitle : null,
+                shortcut: item.Shortcut,
+                onChevronClick: item.OnChevron,
+                onClick: item.OnClick));
+        }
 
         var moreCard = BuildLauncherCard(
             iconKind: LucideIconKind.LayoutGrid,
@@ -517,24 +693,7 @@ public sealed class RightDock : UserControl, IDisposable
             shortcut: null,
             onChevronClick: null,
             onClick: ShowMoreToolsMenu);
-
-        // 对齐 GuideBody.module.css:14, 51：14px 卡片间距，380px 统一宽列
-        var cards = new StackPanel
-        {
-            Spacing = 14,
-            MaxWidth = 380,
-            MinWidth = 240,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Children =
-            {
-                emblem,
-                filesCard,
-                contextCard,
-                terminalCard,
-                browserCard,
-                moreCard,
-            },
-        };
+        cards.Children.Add(moreCard);
 
         var centered = new Grid
         {
@@ -796,36 +955,49 @@ public sealed class RightDock : UserControl, IDisposable
         flyout.ShowAt(anchor);
     }
 
-    private void ShowMoreToolsMenu(Control anchor)
+    /// <summary>构建与 DSH <c>EntryMenuContent</c>（<c>region="rightbar"</c>）1:1 对齐的「更多工具」菜单条目。</summary>
+    public IReadOnlyList<DshPopupSurface.ActionMenuEntry> BuildMoreToolsMenuEntries()
     {
-        var entries = new List<DshPopupSurface.ActionMenuEntry>
-        {
-            new("改动", () => SelectTab(Keys.Changes), SecondaryText: "查看本回合文件差异"),
-            new("计划", () => SelectTab(Keys.Plan), SecondaryText: "查看多步骤执行计划"),
-        };
+        var entries = new List<DshPopupSurface.ActionMenuEntry>();
 
-        // 动态补充第三方插件通过 rightdock.tabs 注册的工具面板
-        var builtInKeys = new HashSet<string>(StringComparer.Ordinal)
+        // 若有未直接展示在「开始」引导页的自定义托管插件右栏标签，先列于菜单顶部
+        var builtInAndShownKeys = new HashSet<string>(StringComparer.Ordinal)
         {
             Keys.Files, Keys.Changes, Keys.Plan, Keys.Context, Keys.Terminal, Keys.Browser,
         };
-        var pluginTabs = _tabRegistry.ResolveAll().Where(t => !builtInKeys.Contains(t.Key) && t.IsEnabled).ToArray();
-        if (pluginTabs.Length > 0)
+        foreach (var shown in _dshRightPaneEntries)
+            builtInAndShownKeys.Add(shown.TabKey);
+
+        var extraPluginTabs = _tabRegistry.ResolveAll()
+            .Where(t => !builtInAndShownKeys.Contains(t.Key) && t.IsEnabled)
+            .ToArray();
+        foreach (var p in extraPluginTabs)
         {
-            entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
-            foreach (var p in pluginTabs)
-            {
-                var capturedKey = p.Key;
-                entries.Add(new DshPopupSurface.ActionMenuEntry(p.Title, () => SelectTab(capturedKey)));
-            }
+            var capturedKey = p.Key;
+            entries.Add(new DshPopupSurface.ActionMenuEntry(p.Title, () => SelectTab(capturedKey), Icon: IconForTab(p.Key)));
         }
 
-        entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
-        entries.Add(new DshPopupSurface.ActionMenuEntry(
-            OperatingSystem.IsMacOS() ? "在访达中显示工作区" : "在文件管理器中显示工作区",
-            () => RevealDirectoryInOsRequested?.Invoke(CurrentDirectory)));
+        if (entries.Count > 0)
+            entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
 
-        var flyout = DshPopupSurface.CreateActionMenuFlyout(entries, PlacementMode.BottomEdgeAlignedLeft, minWidth: 240);
+        // 1:1 对齐 DSH EntryMenuContent（sidebar / conversation / rightbar 三区统一）：浏览更多插件 + 创建你的插件
+        entries.Add(new DshPopupSurface.ActionMenuEntry(
+            "浏览更多插件",
+            () => BrowsePluginsRequested?.Invoke(),
+            Icon: LucideIconKind.Puzzle));
+        entries.Add(new DshPopupSurface.ActionMenuEntry(
+            "创建你的插件",
+            () => CreatePluginRequested?.Invoke(),
+            Icon: LucideIconKind.Plus));
+
+        return entries;
+    }
+
+    private void ShowMoreToolsMenu(Control anchor)
+    {
+        var entries = BuildMoreToolsMenuEntries();
+        var minWidth = Math.Clamp(anchor.Bounds.Width > 0 ? anchor.Bounds.Width : 240, 220, 480);
+        var flyout = DshPopupSurface.CreateActionMenuFlyout(entries, PlacementMode.BottomEdgeAlignedRight, minWidth: minWidth, maxWidth: 480);
         flyout.ShowAt(anchor);
     }
 
@@ -890,6 +1062,7 @@ public sealed class RightDock : UserControl, IDisposable
             CornerRadius = new CornerRadius(6),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshMotion.AttachHoverSurfaceTransition(btn);
         ToolTip.SetTip(btn, tooltip);
         AutomationProperties.SetName(btn, tooltip);
         if (onClick is not null)
@@ -914,6 +1087,7 @@ public sealed class RightDock : UserControl, IDisposable
             CornerRadius = new CornerRadius(5),
             IsEnabled = isEnabled,
         };
+        DshMotion.AttachHoverSurfaceTransition(btn);
         ToolTip.SetTip(btn, tooltip);
         AutomationProperties.SetName(btn, tooltip);
         btn.Click += (_, _) => onClick();
@@ -1007,6 +1181,8 @@ public sealed class RightDock : UserControl, IDisposable
         Keys.Context => LucideIconKind.Layers,
         Keys.Terminal => LucideIconKind.Terminal,
         Keys.Browser => LucideIconKind.Globe,
+        var k when k.StartsWith(DshTabKeyPrefix, StringComparison.Ordinal) =>
+            k.Contains("image", StringComparison.OrdinalIgnoreCase) ? LucideIconKind.Box : LucideIconKind.Puzzle,
         _ => LucideIconKind.Blocks,
     };
 
@@ -1245,7 +1421,9 @@ public sealed class RightDock : UserControl, IDisposable
             if (_pluginTabHandles.ContainsKey(occ.Id)) continue;
 
             var key = string.IsNullOrWhiteSpace(occ.Key) ? occ.Id : occ.Key;
-            var title = string.IsNullOrWhiteSpace(occ.Key) ? occ.Id : occ.Key;
+            var title = !string.IsNullOrWhiteSpace(occ.DisplayName)
+                ? occ.DisplayName!
+                : (!string.IsNullOrWhiteSpace(occ.Key) ? occ.Key! : occ.Id);
             var handle = _tabRegistry.Register(new RightDockTabDescriptor(
                 Key: key,
                 Title: title,
@@ -1332,6 +1510,10 @@ public sealed class RightDock : UserControl, IDisposable
     {
         _tabRegistry.Changed -= SyncTabsFromRegistry;
         UnbindPluginSlot();
+        foreach (var handle in _dshTabHandles.Values) handle.Dispose();
+        _dshTabHandles.Clear();
+        foreach (var web in _dshPluginWebViews.Values) web.Dispose();
+        _dshPluginWebViews.Clear();
         foreach (var terminal in _terminals.Values) terminal.Dispose();
         _terminals.Clear();
         _terminal = null;
@@ -1440,6 +1622,10 @@ public sealed class RightDock : UserControl, IDisposable
 
     private Control BuildContextTab()
     {
+        var dshContextEntry = _dshRightPaneEntries.FirstOrDefault(e => e.IsContextPlugin);
+        if (dshContextEntry is not null && !string.IsNullOrWhiteSpace(_dshClientHostUrl))
+            return BuildDshRightPaneTab(dshContextEntry);
+
         _contextHost ??= new ContentControl();
         _contextHost.Content = RenderContextWithMaterials(_latestUsage);
         _contextScroll ??= new ScrollArea
@@ -1655,13 +1841,22 @@ public sealed class RightDock : UserControl, IDisposable
         SetTabContent(Keys.Files, GetOrUpdateFilePreviewHost());
     }
 
-    /// <summary>用引擎返回的 <see cref="FileReadEvent"/> 渲染文档预览（P8e E7）。</summary>
-    public void ApplyFilePreview(FileReadEvent file)
+    /// <summary>用引擎返回的 <see cref="FileReadEvent"/> 渲染文档预览（P8e E7，可选行号定位）。</summary>
+    public void ApplyFilePreview(FileReadEvent file, int? revealLine = null, int? revealColumn = null)
     {
-        EnsurePreviewPanel().Apply(file);
+        EnsurePreviewPanel().Apply(file, revealLine, revealColumn);
         _showingPreview = true;
         SetTabContent(Keys.Files, GetOrUpdateFilePreviewHost());
     }
+
+    /// <summary>通知文档预览面板文件保存结果。</summary>
+    public void ApplyFileSaved(FileSavedEvent saved)
+    {
+        _preview?.NotifySaved(saved);
+    }
+
+    /// <summary>用户在文档预览的 CodeEditor 中点击保存（参数：相对路径、文本内容）。</summary>
+    public event Action<string, string>? FileSaveRequested;
 
     /// <summary>关闭文档预览，回到当前目录的文件树。</summary>
     public event Action? FilePreviewClosed;
@@ -1680,6 +1875,7 @@ public sealed class RightDock : UserControl, IDisposable
         _preview = new DocumentPreviewPanel();
         _preview.CloseRequested += CloseFilePreview;
         _preview.OpenExternallyRequested += path => FileOpenExternallyRequested?.Invoke(path);
+        _preview.SaveRequested += (path, content) => FileSaveRequested?.Invoke(path, content);
         return _preview;
     }
 
@@ -1709,6 +1905,12 @@ public sealed class RightDock : UserControl, IDisposable
         return c;
     }
 
+    private static Control PlaceCol(Control c, int col)
+    {
+        Grid.SetColumn(c, col);
+        return c;
+    }
+
     /// <summary>把最新的计划填进计划 tab。</summary>
     public void ApplyPlan(PlanItem? plan)
     {
@@ -1724,7 +1926,6 @@ public sealed class RightDock : UserControl, IDisposable
         listed ??= _latestDirectory;
         _fileFilterBox = null;
         _fileCountLabel = null;
-        _fileFilterClearBtn = null;
         _fileListHost = null;
 
         if (listed is null)
@@ -1962,21 +2163,15 @@ public sealed class RightDock : UserControl, IDisposable
 
         if (showFilter)
         {
-            var filterBox = new TextBox
+            var filterBox = new SearchField
             {
                 Text = _fileFilterQuery,
                 PlaceholderText = "筛选当前目录文件…",
-                FontSize = 12,
-                MinHeight = 28,
-                Height = 28,
-                Padding = new Thickness(8, 4),
-                CornerRadius = new CornerRadius(6),
-                VerticalContentAlignment = VerticalAlignment.Center,
+                ClearText = "清除筛选",
+                Size = ControlSize.Small,
             };
             AutomationProperties.SetAutomationId(filterBox, "RightDockFileFilterBox");
-            DshTheme.Bind(filterBox, TextBox.BackgroundProperty, () => DshTheme.Layer2);
-            DshTheme.Bind(filterBox, TextBox.BorderBrushProperty, () => DshTheme.BorderL3);
-            DshTheme.Bind(filterBox, TextBox.ForegroundProperty, () => DshTheme.LabelPrimary);
+            AutomationProperties.SetName(filterBox, "筛选当前目录文件");
 
             filterBox.TextChanged += (_, _) =>
             {
@@ -2001,20 +2196,14 @@ public sealed class RightDock : UserControl, IDisposable
             DshTheme.Bind(countLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
             _fileCountLabel = countLabel;
 
-            var clearBtn = MakeCompactToolButton(LucideIconKind.X, "清除筛选", () => SetFileFilter(string.Empty));
-            clearBtn.IsVisible = !string.IsNullOrEmpty(_fileFilterQuery);
-            _fileFilterClearBtn = clearBtn;
-
             var filterRow = new Grid
             {
-                ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
-                ColumnSpacing = 4,
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                ColumnSpacing = 6,
             };
             Grid.SetColumn(filterBox, 0);
-            Grid.SetColumn(clearBtn, 1);
-            Grid.SetColumn(countLabel, 2);
+            Grid.SetColumn(countLabel, 1);
             filterRow.Children.Add(filterBox);
-            filterRow.Children.Add(clearBtn);
             filterRow.Children.Add(countLabel);
             outerStack.Children.Add(filterRow);
         }
@@ -2096,6 +2285,9 @@ public sealed class RightDock : UserControl, IDisposable
     /// <summary>改动 tab：显示回合前后由 SDK 版本比对得出的真实差异。</summary>
     private Control BuildChangesTab()
     {
+        if (_activeDiffFile is not null)
+            return BuildDiffEditorView(_activeDiffFile);
+
         if (_latestDiff is null)
         {
             return Hint("还没有运行过回合。\n\n" +
@@ -2178,6 +2370,7 @@ public sealed class RightDock : UserControl, IDisposable
             var card = new DeliverableCard(allowDismiss: false);
             card.Apply(files);
             card.OpenFileRequested += path => FileSelected?.Invoke(path);
+            card.InspectDiffRequested += file => OpenFileDiff(file);
 
             var scroll = new ScrollArea
             {
@@ -2235,11 +2428,184 @@ public sealed class RightDock : UserControl, IDisposable
     }
 
     private WorkspaceChangedEvent? _latestDiff;
+    private DeliverableFileView? _activeDiffFile;
+    private DiffEditor? _activeDiffEditor;
+    private bool _diffSideBySide = true;
+    private bool _diffHideUnchanged = true;
+
+    /// <summary>当前在「改动」tab 打开对比的文件模型（未进入对比态时为 null）。</summary>
+    public DeliverableFileView? ActiveDiffFile => _activeDiffFile;
+
+    /// <summary>当前在「改动」tab 打开的 Arc <see cref="DiffEditor"/>（未进入对比态时为 null）。</summary>
+    public DiffEditor? ActiveDiffEditor => _activeDiffEditor;
+
+    /// <summary>打开指定改动文件的全幅 <see cref="DiffEditor"/> 对比视图。</summary>
+    public void OpenFileDiff(DeliverableFileView file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        _activeDiffFile = file;
+        if (ActiveTab != Keys.Changes || _showingStartLauncher)
+            SelectTab(Keys.Changes);
+        else
+            SetTabContent(Keys.Changes, BuildDiffEditorView(file));
+    }
+
+    /// <summary>从 <see cref="DiffEditor"/> 对比视图返回改动文件清单。</summary>
+    public void CloseFileDiff()
+    {
+        _activeDiffFile = null;
+        _activeDiffEditor = null;
+        SetTabContent(Keys.Changes, BuildChangesTab());
+    }
+
+    private Control BuildDiffEditorView(DeliverableFileView file)
+    {
+        var backBtn = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Padding = new Thickness(6, 3),
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new LucideIcon { Kind = LucideIconKind.ArrowLeft, Size = 13 },
+                    new TextBlock { Text = "返回", FontSize = 11, VerticalAlignment = VerticalAlignment.Center },
+                },
+            },
+        };
+        AutomationProperties.SetName(backBtn, "返回改动清单");
+        backBtn.Click += (_, _) => CloseFileDiff();
+
+        var pathLabel = new TextBlock
+        {
+            Text = file.Path,
+            FontSize = 11,
+            FontFamily = DshTheme.MonoFont,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(pathLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+        var statLabel = new TextBlock
+        {
+            Text = file.StatSummary,
+            FontSize = 11,
+            FontFamily = DshTheme.MonoFont,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(statLabel, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var sideBySideBtn = new ArcButton
+        {
+            Content = _diffSideBySide ? "行内" : "并排",
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Padding = new Thickness(6, 2),
+        };
+        ToolTip.SetTip(sideBySideBtn, "切换并排 / 行内差异模式");
+        AutomationProperties.SetName(sideBySideBtn, "切换并排或行内差异模式");
+
+        var collapseBtn = new ArcButton
+        {
+            Content = _diffHideUnchanged ? "展开未改" : "折叠未改",
+            Variant = _diffHideUnchanged ? ButtonVariant.Secondary : ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Padding = new Thickness(6, 2),
+        };
+        ToolTip.SetTip(collapseBtn, "折叠或展开未改动的代码区域");
+        AutomationProperties.SetName(collapseBtn, "切换折叠未改动区域");
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { sideBySideBtn, collapseBtn },
+        };
+
+        if (file.CanOpenPreview)
+        {
+            var openBtn = new ArcButton
+            {
+                Content = "打开文件",
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                Padding = new Thickness(6, 2),
+            };
+            openBtn.Click += (_, _) => FileSelected?.Invoke(file.Path);
+            actions.Children.Add(openBtn);
+        }
+
+        var titleGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { pathLabel, PlaceCol(statLabel, 1) },
+        };
+
+        var header = new Border
+        {
+            Padding = new Thickness(8, 5),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                ColumnSpacing = 6,
+                Children = { backBtn, PlaceCol(titleGrid, 1), PlaceCol(actions, 2) },
+            },
+        };
+        DshTheme.Bind(header, Border.BorderBrushProperty, () => DshTheme.BorderL1);
+
+        var diffEditor = new DiffEditor
+        {
+            OriginalText = file.OriginalText ?? string.Empty,
+            ModifiedText = file.ModifiedText ?? string.Empty,
+            LanguageId = DocumentPreviewClassifier.EditorLanguageForPath(file.Path),
+            RenderSideBySide = _diffSideBySide,
+            HideUnchangedRegions = _diffHideUnchanged,
+            IgnoreTrimWhitespace = true,
+            IsReadOnly = true,
+            FontFamily = DshTheme.MonoFont,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+        };
+        AutomationProperties.SetName(diffEditor, $"{file.Path} 差异对比");
+        _activeDiffEditor = diffEditor;
+
+        sideBySideBtn.Click += (_, _) =>
+        {
+            _diffSideBySide = !_diffSideBySide;
+            diffEditor.RenderSideBySide = _diffSideBySide;
+            sideBySideBtn.Content = _diffSideBySide ? "行内" : "并排";
+        };
+        collapseBtn.Click += (_, _) =>
+        {
+            _diffHideUnchanged = !_diffHideUnchanged;
+            diffEditor.HideUnchangedRegions = _diffHideUnchanged;
+            collapseBtn.Content = _diffHideUnchanged ? "展开未改" : "折叠未改";
+            collapseBtn.Variant = _diffHideUnchanged ? ButtonVariant.Secondary : ButtonVariant.Ghost;
+        };
+
+        return new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*"),
+            Children = { header, PlaceRow(diffEditor, 1) },
+        };
+    }
 
     /// <summary>把回合结束时的改动填进改动 tab。</summary>
     public void ApplyWorkspaceChanges(WorkspaceChangedEvent? changed)
     {
         _latestDiff = changed;
+        _activeDiffFile = null;
+        _activeDiffEditor = null;
         SetTabContent(Keys.Changes, BuildChangesTab());
         RefreshAllBadges();
     }

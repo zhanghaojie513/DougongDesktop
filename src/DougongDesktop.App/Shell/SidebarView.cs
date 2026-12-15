@@ -296,6 +296,15 @@ public static class SidebarView
                 onSelect(SettingsKey);
             });
         sidebar.Footer = settingsButton;
+        sidebar.PropertyChanged += (_, ev) =>
+        {
+            if (ev.Property == Sidebar.SelectedKeyProperty
+                && sidebar.SelectedKey is { Length: > 0 } nextKey
+                && !string.Equals(nextKey, SettingsKey, StringComparison.Ordinal))
+            {
+                settingsButton.Variant = ButtonVariant.Ghost;
+            }
+        };
 
         // 导航项：dsh 有「插件 / 自动化任务 / 更多」三项，在会话列表之前。
         // 它们不是会话，是全局入口，所以单列一个分区。
@@ -310,7 +319,10 @@ public static class SidebarView
         nav.Items.Add(MakeItem(TasksKey, "自动化任务",
             TKCode.Arc.Icons.Lucide.LucideIconKind.Clock));
 
-        // 对齐 DSH：已启用且激活的 DSH 扩展插件动态注册左侧全局导航入口（如 dsh-context → 「上下文洞察」）
+        // 对齐 DSH：按插件真实声明的槽位分流入口：
+        // - dsh-context 保留左侧「上下文洞察」跨会话入口（同时在会话顶栏挂「上下文」Tab）；
+        // - 声明了 conversation.view 槽位的插件（如 dsh-image-gen →「画廊」）直接挂到会话左上角 Tabs，不再误塞进左侧边栏；
+        // - 仅声明独立全局页/路由的插件（如 dsh-media-desk）保留在左侧导航，优先使用其 sidebar.panellist 本地化标签。
         if (activeDshBundles is { Count: > 0 })
         {
             foreach (var bundle in activeDshBundles)
@@ -322,10 +334,21 @@ public static class SidebarView
                 {
                     nav.Items.Add(MakeItem(ContextInsightsKey, "上下文洞察",
                         TKCode.Arc.Icons.Lucide.LucideIconKind.Layers));
+                    continue;
                 }
-                else if (bundle.HasClientBundle || bundle.RouteCount > 0 || bundle.ProjectionCount > 0)
+
+                var hasConversationView = bundle.ClientSlots?.Any(s =>
+                    string.Equals(s.SlotName, "conversation.view", StringComparison.Ordinal)) == true;
+                if (hasConversationView)
+                    continue;
+
+                if (bundle.HasClientBundle || bundle.RouteCount > 0 || bundle.ProjectionCount > 0)
                 {
-                    var label = string.IsNullOrWhiteSpace(bundle.Title) ? bundle.Name : bundle.Title;
+                    var sidebarSlot = bundle.ClientSlots?.FirstOrDefault(s =>
+                        string.Equals(s.SlotName, "sidebar.panellist", StringComparison.Ordinal));
+                    var label = !string.IsNullOrWhiteSpace(sidebarSlot?.Label)
+                        ? sidebarSlot!.Label!
+                        : (string.IsNullOrWhiteSpace(bundle.Title) ? bundle.Name : bundle.Title);
                     if (string.Equals(label, "dsh-media-desk", StringComparison.OrdinalIgnoreCase))
                         label = "自媒体工作台";
                     var paren = label.IndexOf(" (", StringComparison.Ordinal);
@@ -968,7 +991,13 @@ public static class SidebarView
                     Label = label,
                     Badge = hit.IsArchived ? "已归档" : hit.WorkspaceLabel,
                     IsUnread = hit.Session.HasPendingApproval,
-                    TrailingIcon = SessionMenuAnchor(hit.Session, _contextMenus),
+                    TrailingIcon = BuildSessionTrailingControl(
+                        hit.Session,
+                        isPinned: false,
+                        isArchived: hit.IsArchived,
+                        showRestingTime: false,
+                        workspaceOwner: _workspaceOwner,
+                        menus: _contextMenus),
                     Icon = hit.IsArchived
                         ? MakeSubtleIcon(LucideIconKind.Archive)
                         : null,
@@ -1018,6 +1047,8 @@ public static class SidebarView
             var archivedIds = _workspaceOwner?.ArchivedSet;
             var manualOrder = _workspaceOwner?.ManualSessionOrder;
             var knownWorkspaces = _workspaceOwner?.RecentWorkspaces;
+            var workspaceTitles = _workspaceOwner?.WorkspaceTitles;
+            var deletedWorkspaces = _workspaceOwner?.DeletedWorkspaces;
 
             if (mode == SessionListMode.Flat)
             {
@@ -1038,7 +1069,7 @@ public static class SidebarView
                     .Any();
 
                 foreach (var s in flatSessions)
-                    _section.Items.Add(MakeSessionItem(s, multiWorkspace, pinnedIds, archivedIds, _contextMenus));
+                    _section.Items.Add(MakeSessionItem(s, multiWorkspace, pinnedIds, archivedIds, _workspaceOwner, _contextMenus));
                 return;
             }
 
@@ -1052,7 +1083,9 @@ public static class SidebarView
                     archivedFilter,
                     pinnedIds,
                     archivedIds,
-                    manualOrder);
+                    manualOrder,
+                    workspaceTitles,
+                    deletedWorkspaces);
 
                 if (treeNodes.Count == 0)
                 {
@@ -1074,7 +1107,9 @@ public static class SidebarView
                 archivedFilter,
                 pinnedIds,
                 archivedIds,
-                manualOrder);
+                manualOrder,
+                workspaceTitles,
+                deletedWorkspaces);
 
             if (groups.Count == 0)
             {
@@ -1087,8 +1122,8 @@ public static class SidebarView
                 var activePath = _workspaceOwner?.ActiveWorkspace;
                 var activeLabel = string.IsNullOrWhiteSpace(activePath)
                     ? WorkspaceCatalog.DefaultWorkspaceDisplayName
-                    : WorkspaceCatalog.DisplayNameOf(activePath);
-                var wsFolder = MakeWorkspaceFolderItem(activePath ?? "default", activeLabel, _workspaceOwner, _onSelect);
+                    : _workspaceOwner!.DisplayNameOf(activePath);
+                var wsFolder = MakeWorkspaceFolderItem(activePath ?? string.Empty, activeLabel, _workspaceOwner, _onSelect, _contextMenus);
                 wsFolder.Items.Add(new SidebarItem
                 {
                     Key = "__empty",
@@ -1101,7 +1136,7 @@ public static class SidebarView
 
             foreach (var group in groups)
             {
-                var folderItem = MakeWorkspaceFolderItem(group.WorkspacePath, group.DisplayName, _workspaceOwner, _onSelect);
+                var folderItem = MakeWorkspaceFolderItem(group.WorkspacePath, group.DisplayName, _workspaceOwner, _onSelect, _contextMenus);
                 if (group.Sessions.Count == 0)
                 {
                     folderItem.Items.Add(new SidebarItem
@@ -1133,7 +1168,7 @@ public static class SidebarView
             if (!overLimit || expanded)
             {
                 foreach (var s in sessions)
-                    folderItem.Items.Add(MakeSessionItem(s, includeWorkspacePrefix: false, pinnedIds, archivedIds, _contextMenus));
+                    folderItem.Items.Add(MakeSessionItem(s, includeWorkspacePrefix: false, pinnedIds, archivedIds, _workspaceOwner, _contextMenus));
                 if (overLimit)
                 {
                     folderItem.Items.Add(new SidebarItem
@@ -1160,7 +1195,7 @@ public static class SidebarView
             }
 
             foreach (var s in visible)
-                folderItem.Items.Add(MakeSessionItem(s, includeWorkspacePrefix: false, pinnedIds, archivedIds, _contextMenus));
+                folderItem.Items.Add(MakeSessionItem(s, includeWorkspacePrefix: false, pinnedIds, archivedIds, _workspaceOwner, _contextMenus));
 
             var hiddenCount = sessions.Count - visible.Count;
             if (hiddenCount > 0)
@@ -1181,7 +1216,7 @@ public static class SidebarView
             IReadOnlySet<string>? archivedIds,
             ContextMenuRegistry? contextMenus)
         {
-            var folderItem = MakeWorkspaceFolderItem(node.WorkspacePath, node.DisplayName, _workspaceOwner, _onSelect);
+            var folderItem = MakeWorkspaceFolderItem(node.WorkspacePath, node.DisplayName, _workspaceOwner, _onSelect, contextMenus);
 
             foreach (var child in node.Children)
                 folderItem.Items.Add(BuildWorkspaceTreeItem(child, pinnedIds, archivedIds, contextMenus));
@@ -1236,27 +1271,32 @@ public static class SidebarView
             bool includeWorkspacePrefix,
             IReadOnlySet<string>? pinnedIds,
             IReadOnlySet<string>? archivedIds,
+            WorkspacePickerOwner? workspaceOwner,
             ContextMenuRegistry? contextMenus)
         {
             var title = string.IsNullOrWhiteSpace(s.Title) ? "未命名" : s.Title;
             var wsTag = includeWorkspacePrefix && !string.IsNullOrWhiteSpace(s.Workspace)
-                ? $"[{WorkspaceCatalog.DisplayNameOf(s.Workspace)}] "
+                ? $"[{WorkspaceCatalog.DisplayNameOf(s.Workspace, workspaceOwner?.WorkspaceTitles)}] "
                 : string.Empty;
             var isArchived = archivedIds is not null && archivedIds.Contains(s.Id);
             var isPinned = !isArchived && pinnedIds is not null && pinnedIds.Contains(s.Id);
 
             return new SidebarItem
             {
-                TrailingIcon = SessionMenuAnchor(s, contextMenus),
+                TrailingIcon = BuildSessionTrailingControl(
+                    s,
+                    isPinned: isPinned,
+                    isArchived: isArchived,
+                    showRestingTime: !isArchived,
+                    workspaceOwner: workspaceOwner,
+                    menus: contextMenus),
                 Key = s.Id,
                 Label = $"{wsTag}{title}",
-                Badge = isArchived ? "已归档" : FormatRelative(s.UpdatedAt),
+                // 1:1 对齐 DSH Rows.module.css：非归档行的时间戳与置顶标放进 TrailingIcon 以便悬停时平滑替换为 […][归档][置顶]；
+                // 已归档行保留「已归档」徽标并在悬停时临时隐去
+                Badge = isArchived ? "已归档" : null,
                 IsUnread = !isArchived && s.HasPendingApproval,
-                Icon = isArchived
-                    ? MakeSubtleIcon(LucideIconKind.Archive)
-                    : isPinned
-                        ? MakeSubtleIcon(LucideIconKind.Pin)
-                        : null,
+                Icon = isArchived ? MakeSubtleIcon(LucideIconKind.Archive) : null,
             };
         }
 
@@ -1277,78 +1317,682 @@ public static class SidebarView
         string workspacePath,
         string displayName,
         WorkspacePickerOwner? workspaceOwner = null,
-        Action<string>? onSelect = null)
+        Action<string>? onSelect = null,
+        ContextMenuRegistry? contextMenus = null)
     {
-        Control? quickAddBtn = null;
-        if (workspaceOwner is not null && onSelect is not null && !string.IsNullOrWhiteSpace(workspacePath) && workspacePath != "default")
+        var isRealWorkspace = !string.IsNullOrWhiteSpace(workspacePath) && workspacePath != "default";
+        var folderIcon = new LucideIcon
         {
-            var plusIcon = new LucideIcon
-            {
-                Kind = LucideIconKind.Plus,
-                Size = 13,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center,
-            };
-            DshTheme.Bind(plusIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+            Kind = isRealWorkspace ? LucideIconKind.FolderOpen : LucideIconKind.Folder,
+            Size = 15,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DshTheme.Bind(folderIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
 
-            var btn = new Avalonia.Controls.Button
-            {
-                Theme = DshPopupSurface.MenuItemTheme,
-                Width = 20,
-                Height = 20,
-                MinWidth = 0,
-                MinHeight = 0,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(5),
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                Cursor = new Cursor(StandardCursorType.Hand),
-                Opacity = 0,
-                Content = plusIcon,
-            };
-            DshMotion.AttachOpacityTransition(btn, DshMotion.Fast);
-            DshMotion.AttachHoverSurfaceTransition(btn);
-            ToolTip.SetTip(btn, $"在“{displayName}”中新建会话");
-            AutomationProperties.SetName(btn, $"在“{displayName}”中新建会话");
-
-            var capturedPath = workspacePath;
-            btn.Click += (_, e) =>
-            {
-                e.Handled = true;
-                workspaceOwner.SelectWorkspace(capturedPath);
-                onSelect(NewSessionKey);
-            };
-            btn.PointerEntered += (_, _) => btn.Background = DshTheme.Brush(DshTheme.InteractiveHover);
-            btn.PointerExited += (_, _) => btn.Background = Brushes.Transparent;
-
-            TemplatedControl? attachedRow = null;
-            btn.AttachedToVisualTree += (_, _) =>
-            {
-                var row = btn.FindAncestorOfType<TemplatedControl>();
-                if (row is null || ReferenceEquals(row, attachedRow)) return;
-                attachedRow = row;
-                row.PointerEntered += (_, _) => btn.Opacity = 1;
-                row.PointerExited += (_, _) => btn.Opacity = 0;
-            };
-            quickAddBtn = btn;
-        }
-
-        return new SidebarItem
+        var folderItem = new SidebarItem
         {
             Key = $"__ws:{workspacePath}",
             Label = displayName,
             IsAction = true,
             IsExpanded = true,
-            TrailingIcon = quickAddBtn,
-            Icon = new LucideIcon
-            {
-                Kind = LucideIconKind.Folder,
-                Size = 15,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
+            Icon = folderIcon,
         };
+
+        var rowHovered = false;
+        var menuOpen = false;
+        void RefreshFolderGlyph()
+        {
+            if (rowHovered)
+                folderIcon.Kind = folderItem.IsExpanded ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight;
+            else
+                folderIcon.Kind = folderItem.IsExpanded ? LucideIconKind.FolderOpen : LucideIconKind.Folder;
+        }
+        folderItem.PropertyChanged += (_, ev) =>
+        {
+            if (ev.Property == SidebarItem.IsExpandedProperty)
+                RefreshFolderGlyph();
+        };
+
+        // 1:1 对齐 DSH ProjectRow (Rows.tsx:314-344)：
+        // 所有工作区行均隐藏 Arc 右侧折叠箭头（改由左侧文件夹图标在悬停时切换为展开箭头）；
+        // 仅真实工作区行在悬停/菜单展开时于行最右缘显示 [… 更多操作] + [📝 新会话] 并挂载完整右键菜单；
+        // 「未分组」无真实后端工作区，不展示右侧按钮与工作区菜单。
+        if (!isRealWorkspace)
+        {
+            folderItem.TrailingIcon = CreateSidebarRowRightSlotAnchor(
+                rightSlot: null,
+                hideChevron: true,
+                onRowAttached: (row, _) =>
+                {
+                    row.PointerEntered += (_, _) =>
+                    {
+                        rowHovered = true;
+                        RefreshFolderGlyph();
+                    };
+                    row.PointerExited += (_, _) =>
+                    {
+                        rowHovered = false;
+                        RefreshFolderGlyph();
+                    };
+                });
+            return folderItem;
+        }
+
+        var rowActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Opacity = 0,
+            IsVisible = false,
+            IsHitTestVisible = false,
+        };
+        DshMotion.AttachOpacityTransition(rowActions, DshMotion.Fast);
+
+        TemplatedControl? attachedRow = null;
+        var workspaceTooltip = $"{displayName}\n{AbbreviateHomePath(workspacePath)}";
+
+        void SyncWorkspaceRowChrome()
+        {
+            var showActions = rowHovered || menuOpen;
+            rowActions.IsVisible = showActions;
+            rowActions.IsHitTestVisible = showActions;
+            rowActions.Opacity = showActions ? 1 : 0;
+            rowActions.Margin = showActions ? new Thickness(6, 0, 0, 0) : new Thickness(0);
+            RefreshFolderGlyph();
+            if (attachedRow is not null)
+                ToolTip.SetTip(attachedRow, menuOpen ? null : workspaceTooltip);
+        }
+
+        if (contextMenus is not null)
+        {
+            var moreBtn = MakeRowHoverIconButton(
+                LucideIconKind.Ellipsis,
+                tooltip: $"工作区“{displayName}”的操作",
+                automationName: $"工作区“{displayName}”的操作",
+                automationId: "WorkspaceMoreButton");
+            var capturedPath = workspacePath;
+            var capturedName = displayName;
+            moreBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                var target = new ContextMenuTarget(
+                    ContextMenuSurfaces.SidebarWorkspace,
+                    capturedPath,
+                    capturedName,
+                    IsDirectory: true);
+                var flyout = BuildActionFlyoutFromRegistry(contextMenus, target, minWidth: 184);
+                if (flyout is null) return;
+                menuOpen = true;
+                SyncWorkspaceRowChrome();
+                flyout.Closed += (_, _) =>
+                {
+                    menuOpen = false;
+                    rowHovered = attachedRow?.IsPointerOver == true;
+                    SyncWorkspaceRowChrome();
+                };
+                flyout.ShowAt(moreBtn);
+            };
+            rowActions.Children.Add(moreBtn);
+        }
+
+        if (workspaceOwner is not null && onSelect is not null)
+        {
+            var shortcutHint = OperatingSystem.IsMacOS() ? "⌘N" : "Ctrl+N";
+            var newBtn = MakeRowHoverIconButton(
+                LucideIconKind.SquarePen,
+                tooltip: $"新会话（{shortcutHint}）",
+                automationName: $"在“{displayName}”中新建会话",
+                automationId: "WorkspaceNewSessionButton");
+            var capturedPath = workspacePath;
+            newBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                folderItem.IsExpanded = true;
+                workspaceOwner.SelectWorkspace(capturedPath);
+                onSelect(NewSessionKey);
+            };
+            rowActions.Children.Add(newBtn);
+        }
+
+        folderItem.TrailingIcon = CreateSidebarRowRightSlotAnchor(
+            rightSlot: rowActions.Children.Count > 0 ? rowActions : null,
+            hideChevron: true,
+            onRowAttached: (row, _) =>
+            {
+                attachedRow = row;
+                ToolTip.SetTip(row, workspaceTooltip);
+                row.PointerEntered += (_, _) =>
+                {
+                    rowHovered = true;
+                    SyncWorkspaceRowChrome();
+                };
+                row.PointerExited += (_, _) =>
+                {
+                    rowHovered = false;
+                    SyncWorkspaceRowChrome();
+                };
+                if (contextMenus is not null)
+                {
+                    var capturedPath = workspacePath;
+                    var capturedName = displayName;
+                    var menu = ContextMenuBuilder.Attach(
+                        row,
+                        contextMenus,
+                        () => new ContextMenuTarget(
+                            ContextMenuSurfaces.SidebarWorkspace,
+                            capturedPath,
+                            capturedName,
+                            IsDirectory: true));
+                    menu.Opened += (_, _) =>
+                    {
+                        menuOpen = true;
+                        SyncWorkspaceRowChrome();
+                    };
+                    menu.Closed += (_, _) =>
+                    {
+                        menuOpen = false;
+                        rowHovered = row.IsPointerOver;
+                        SyncWorkspaceRowChrome();
+                    };
+                }
+            });
+
+        return folderItem;
+    }
+
+    private static readonly object SidebarRightSlotTag = new();
+
+    /// <summary>
+    /// 在 <see cref="SidebarItem.TrailingIcon"/> 放置零宽锚点，挂载到 <c>SidebarRow</c> 后
+    /// 将 <paramref name="rightSlot"/> 放入模板 <c>PART_TextGroup</c> 的最右 <c>Auto</c> 列，
+    /// 使静息时间与悬停按钮严格贴齐行右缘（1:1 对齐 DSH <c>.title { flex: 1 }</c> 布局），
+    /// 彻底避免 <c>SidebarInlinePanel</c> 把按钮紧贴在短标题后面。
+    /// </summary>
+    private static Control CreateSidebarRowRightSlotAnchor(
+        Control? rightSlot,
+        bool hideChevron,
+        Action<TemplatedControl, Control?>? onRowAttached = null)
+    {
+        var anchor = new Border
+        {
+            Width = 0,
+            Height = 0,
+            IsHitTestVisible = false,
+            Tag = rightSlot,
+        };
+
+        TemplatedControl? wiredRow = null;
+        anchor.AttachedToVisualTree += (_, _) =>
+        {
+            var row = anchor.FindAncestorOfType<TemplatedControl>();
+            if (row is null) return;
+
+            var inlineTrailing = anchor.GetVisualAncestors()
+                .OfType<Control>()
+                .FirstOrDefault(c => string.Equals(c.Name, "PART_Trailing", StringComparison.Ordinal));
+            if (inlineTrailing is not null)
+                inlineTrailing.IsVisible = false;
+
+            var textGroup = row.GetVisualDescendants()
+                .OfType<Grid>()
+                .FirstOrDefault(g => string.Equals(g.Name, "PART_TextGroup", StringComparison.Ordinal));
+
+            Control? badgeVisual = null;
+            if (textGroup is not null)
+            {
+                badgeVisual = textGroup.Children
+                    .OfType<Control>()
+                    .FirstOrDefault(c => string.Equals(c.Name, "PART_Badge", StringComparison.Ordinal));
+
+                var chevron = textGroup.Children
+                    .OfType<Control>()
+                    .FirstOrDefault(c => string.Equals(c.Name, "PART_Chevron", StringComparison.Ordinal));
+
+                if (hideChevron && chevron is not null)
+                {
+                    chevron.IsVisible = false;
+                    chevron.Width = 0;
+                    chevron.MaxWidth = 0;
+                    chevron.Margin = new Thickness(0);
+                    chevron.Opacity = 0;
+                    chevron.IsHitTestVisible = false;
+                }
+
+                if (rightSlot is not null)
+                {
+                    for (var i = textGroup.Children.Count - 1; i >= 0; i--)
+                    {
+                        if (ReferenceEquals(textGroup.Children[i].Tag, SidebarRightSlotTag)
+                            && !ReferenceEquals(textGroup.Children[i], rightSlot))
+                        {
+                            textGroup.Children.RemoveAt(i);
+                        }
+                    }
+
+                    int targetCol;
+                    if (chevron is not null)
+                    {
+                        targetCol = Grid.GetColumn(chevron);
+                    }
+                    else
+                    {
+                        textGroup.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+                        targetCol = textGroup.ColumnDefinitions.Count - 1;
+                    }
+
+                    if (rightSlot.Parent is Panel oldParent && !ReferenceEquals(oldParent, textGroup))
+                        oldParent.Children.Remove(rightSlot);
+
+                    rightSlot.Tag = SidebarRightSlotTag;
+                    rightSlot.HorizontalAlignment = HorizontalAlignment.Right;
+                    rightSlot.VerticalAlignment = VerticalAlignment.Center;
+                    Grid.SetColumn(rightSlot, targetCol);
+                    if (!textGroup.Children.Contains(rightSlot))
+                        textGroup.Children.Add(rightSlot);
+                }
+            }
+
+            if (!ReferenceEquals(row, wiredRow))
+            {
+                wiredRow = row;
+                onRowAttached?.Invoke(row, badgeVisual);
+            }
+        };
+
+        anchor.DetachedFromVisualTree += (_, _) =>
+        {
+            if (rightSlot?.Parent is Panel parent)
+                parent.Children.Remove(rightSlot);
+        };
+
+        return anchor;
+    }
+
+    private static Avalonia.Controls.Button MakeRowHoverIconButton(
+        LucideIconKind iconKind,
+        string tooltip,
+        string automationName,
+        string automationId,
+        bool isActiveTint = false)
+    {
+        var icon = new LucideIcon
+        {
+            Kind = iconKind,
+            Size = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        var hovered = false;
+        void RefreshIcon() =>
+            icon.Foreground = DshTheme.Brush(
+                hovered
+                    ? DshTheme.LabelPrimary
+                    : isActiveTint ? DshTheme.LabelSecondary : DshTheme.LabelTertiary);
+        DshTheme.Bind(icon, RefreshIcon);
+
+        var btn = new Avalonia.Controls.Button
+        {
+            Theme = DshPopupSurface.MenuItemTheme,
+            Width = 22,
+            Height = 22,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(5),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Content = icon,
+        };
+        DshMotion.AttachHoverSurfaceTransition(btn);
+        ToolTip.SetTip(btn, tooltip);
+        AutomationProperties.SetName(btn, automationName);
+        AutomationProperties.SetAutomationId(btn, automationId);
+        btn.PointerEntered += (_, _) =>
+        {
+            hovered = true;
+            RefreshIcon();
+            btn.Background = DshTheme.Brush(DshTheme.InteractiveHover);
+        };
+        btn.PointerExited += (_, _) =>
+        {
+            hovered = false;
+            RefreshIcon();
+            btn.Background = Brushes.Transparent;
+        };
+        return btn;
+    }
+
+    private static Flyout? BuildActionFlyoutFromRegistry(
+        ContextMenuRegistry registry,
+        ContextMenuTarget target,
+        double minWidth = 176)
+    {
+        var groups = registry.ResolveGroups(target);
+        if (groups.Count == 0) return null;
+
+        var entries = new List<DshPopupSurface.ActionMenuEntry>();
+        for (var g = 0; g < groups.Count; g++)
+        {
+            if (g > 0)
+                entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
+            foreach (var resolved in groups[g])
+            {
+                entries.Add(ToActionMenuEntry(resolved.Contribution, resolved.Enabled, target));
+            }
+        }
+
+        return DshPopupSurface.CreateActionMenuFlyout(entries, PlacementMode.BottomEdgeAlignedRight, minWidth: minWidth);
+    }
+
+    private static DshPopupSurface.ActionMenuEntry ToActionMenuEntry(
+        ContextMenuContribution contribution,
+        bool isEnabled,
+        ContextMenuTarget target)
+    {
+        var isDanger = contribution.IsDanger || string.Equals(contribution.Group, "danger", StringComparison.OrdinalIgnoreCase);
+        var appImage = ContextMenuBuilder.ResolveAppIcon(contribution.IconKey);
+        var iconKind = appImage is not null
+            ? null
+            : ContextMenuBuilder.ResolveIconKind(contribution.IconKey)
+                ?? (contribution.IconKey?.StartsWith("app:", StringComparison.OrdinalIgnoreCase) == true
+                    ? LucideIconKind.ArrowUpRight
+                    : (LucideIconKind?)null);
+
+        IReadOnlyList<DshPopupSurface.ActionMenuEntry>? subEntries = null;
+        if (contribution.SubItemsProvider is not null)
+        {
+            try
+            {
+                var subs = contribution.SubItemsProvider(target);
+                if (subs.Count > 0)
+                {
+                    subEntries = subs
+                        .Select(s => ToActionMenuEntry(s, isEnabled && (s.IsEnabled?.Invoke(target) ?? true), target))
+                        .ToArray();
+                }
+            }
+            catch
+            {
+                // 隔离插件/本地探测异常
+            }
+        }
+
+        return new DshPopupSurface.ActionMenuEntry(
+            contribution.Label,
+            subEntries is { Count: > 0 } ? null : () => ContextMenuRegistry.ExecuteSafely(contribution, target),
+            IsDanger: isDanger,
+            IsEnabled: isEnabled,
+            Icon: iconKind,
+            ImageIcon: appImage,
+            SecondaryText: contribution.ShortcutText,
+            SubItems: subEntries);
+    }
+
+    private static bool InvokeRegisteredContribution(
+        ContextMenuRegistry? registry,
+        ContextMenuTarget target,
+        string contributionId)
+    {
+        if (registry is null) return false;
+        var groups = registry.ResolveGroups(target);
+        foreach (var group in groups)
+        {
+            foreach (var resolved in group)
+            {
+                if (resolved.Enabled
+                    && string.Equals(resolved.Contribution.Id, contributionId, StringComparison.Ordinal))
+                {
+                    ContextMenuRegistry.ExecuteSafely(resolved.Contribution, target);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static string AbbreviateHomePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(home) && path.StartsWith(home, StringComparison.Ordinal))
+        {
+            var rest = path[home.Length..];
+            if (rest.Length == 0 || rest[0] == Path.DirectorySeparatorChar || rest[0] == Path.AltDirectorySeparatorChar)
+                return "~" + rest;
+        }
+        return path;
+    }
+
+    private static Control BuildSessionTrailingControl(
+        SessionSummary session,
+        bool isPinned,
+        bool isArchived,
+        bool showRestingTime,
+        WorkspacePickerOwner? workspaceOwner,
+        ContextMenuRegistry? menus)
+    {
+        var title = string.IsNullOrWhiteSpace(session.Title) ? "未命名" : session.Title;
+        var metadata = string.IsNullOrWhiteSpace(session.Workspace)
+            ? null
+            : new Dictionary<string, string>(StringComparer.Ordinal) { ["cwd"] = session.Workspace };
+        var target = new ContextMenuTarget(ContextMenuSurfaces.SidebarSession, session.Id, title, Metadata: metadata);
+
+        // 1) 静息层（对齐 DSH Rows.tsx:736-745 rowResting：相对时间 + 已置顶图钉标记）
+        var rowResting = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        if (showRestingTime)
+        {
+            var timeText = new TextBlock
+            {
+                Text = FormatRelative(session.UpdatedAt),
+                FontSize = 11,
+                FontFeatures = new FontFeatureCollection { new FontFeature { Tag = "tnum", Value = 1 } },
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DshTheme.Bind(timeText, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+            rowResting.Children.Add(timeText);
+        }
+        if (isPinned && !isArchived)
+        {
+            var pinMarker = new LucideIcon
+            {
+                Kind = LucideIconKind.Pin,
+                Size = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DshTheme.Bind(pinMarker, LucideIcon.ForegroundProperty, () => DshTheme.LabelCaption);
+            ToolTip.SetTip(pinMarker, "已置顶");
+            AutomationProperties.SetName(pinMarker, "已置顶");
+            rowResting.Children.Add(pinMarker);
+        }
+        rowResting.IsVisible = rowResting.Children.Count > 0;
+
+        // 2) 悬停操作层（1:1 对齐 DSH Rows.tsx:750-761 + ArchiveSession.tsx + PinSession.tsx：
+        //    [… 更多操作] [归档/取消归档] [置顶/取消置顶(归档行不显示)]）
+        var rowActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Opacity = 0,
+            IsVisible = false,
+            IsHitTestVisible = false,
+        };
+        DshMotion.AttachOpacityTransition(rowActions, DshMotion.Fast);
+
+        var rowHovered = false;
+        var menuOpen = false;
+        TemplatedControl? attachedRow = null;
+        Control? badgeVisual = null;
+        var badgeHasText = false;
+
+        var hoverLines = new List<string> { title };
+        if (!string.IsNullOrWhiteSpace(session.Workspace))
+            hoverLines.Add(AbbreviateHomePath(session.Workspace));
+        var statusSuffix = isArchived
+            ? "已归档"
+            : session.HasPendingApproval
+                ? "等待审批"
+                : isPinned
+                    ? "已置顶"
+                    : null;
+        var timeLine = $"更新于 {FormatRelative(session.UpdatedAt)}" + (statusSuffix is null ? string.Empty : $" · {statusSuffix}");
+        hoverLines.Add(timeLine);
+        var sessionTooltip = string.Join("\n", hoverLines);
+
+        Panel? container = null;
+
+        void SyncSessionRowChrome()
+        {
+            var showActions = rowHovered || menuOpen;
+            rowActions.IsVisible = showActions && rowActions.Children.Count > 0;
+            rowActions.IsHitTestVisible = rowActions.IsVisible;
+            rowActions.Opacity = rowActions.IsVisible ? 1 : 0;
+
+            rowResting.IsVisible = !showActions && rowResting.Children.Count > 0;
+            if (container is not null)
+            {
+                var slotVisible = rowActions.IsVisible || rowResting.IsVisible;
+                container.IsVisible = slotVisible;
+                container.Margin = slotVisible ? new Thickness(6, 0, 0, 0) : new Thickness(0);
+            }
+            if (badgeVisual is not null && badgeHasText)
+                badgeVisual.IsVisible = !showActions;
+            if (attachedRow is not null)
+                ToolTip.SetTip(attachedRow, menuOpen ? null : sessionTooltip);
+        }
+
+        if (menus is not null)
+        {
+            var moreBtn = MakeRowHoverIconButton(
+                LucideIconKind.Ellipsis,
+                tooltip: $"会话“{title}”的操作",
+                automationName: $"会话“{title}”的操作",
+                automationId: "SessionMoreButton");
+            moreBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                var flyout = BuildActionFlyoutFromRegistry(menus, target, minWidth: 204);
+                if (flyout is null) return;
+                menuOpen = true;
+                SyncSessionRowChrome();
+                flyout.Closed += (_, _) =>
+                {
+                    menuOpen = false;
+                    rowHovered = attachedRow?.IsPointerOver == true;
+                    SyncSessionRowChrome();
+                };
+                flyout.ShowAt(moreBtn);
+            };
+            rowActions.Children.Add(moreBtn);
+        }
+
+        // 悬停快捷按钮 1（DSH order 100）：归档会话 / 取消归档
+        if (menus is not null || workspaceOwner is not null)
+        {
+            var archiveLabel = isArchived ? "取消归档" : "归档会话";
+            var archiveBtn = MakeRowHoverIconButton(
+                isArchived ? LucideIconKind.ArchiveRestore : LucideIconKind.Archive,
+                tooltip: archiveLabel,
+                automationName: archiveLabel,
+                automationId: "SessionArchiveButton");
+            archiveBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                var contributionId = isArchived ? "builtin.session.unarchive" : "builtin.session.archive";
+                if (!InvokeRegisteredContribution(menus, target, contributionId))
+                    workspaceOwner?.SetArchived(session.Id, !isArchived);
+            };
+            rowActions.Children.Add(archiveBtn);
+        }
+
+        // 悬停快捷按钮 2（DSH order 200）：置顶会话 / 取消置顶（已归档行不展示，对齐 DSH PinSession.tsx:32）
+        if (!isArchived && (menus is not null || workspaceOwner is not null))
+        {
+            var pinLabel = isPinned ? "取消置顶" : "置顶会话";
+            var pinBtn = MakeRowHoverIconButton(
+                isPinned ? LucideIconKind.PinOff : LucideIconKind.Pin,
+                tooltip: pinLabel,
+                automationName: pinLabel,
+                automationId: "SessionPinButton",
+                isActiveTint: isPinned);
+            pinBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                var contributionId = isPinned ? "builtin.session.unpin" : "builtin.session.pin";
+                if (!InvokeRegisteredContribution(menus, target, contributionId))
+                    workspaceOwner?.TogglePinSession(session.Id);
+            };
+            rowActions.Children.Add(pinBtn);
+        }
+
+        container = new Panel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            IsVisible = rowResting.IsVisible,
+            Margin = rowResting.IsVisible ? new Thickness(6, 0, 0, 0) : new Thickness(0),
+            Children = { rowResting, rowActions },
+        };
+
+        return CreateSidebarRowRightSlotAnchor(
+            rightSlot: container,
+            hideChevron: false,
+            onRowAttached: (row, foundBadge) =>
+            {
+                attachedRow = row;
+                badgeVisual = foundBadge;
+                badgeHasText = foundBadge is TextBlock tb && !string.IsNullOrWhiteSpace(tb.Text);
+                ToolTip.SetTip(row, sessionTooltip);
+                row.PointerEntered += (_, _) =>
+                {
+                    rowHovered = true;
+                    SyncSessionRowChrome();
+                };
+                row.PointerExited += (_, _) =>
+                {
+                    rowHovered = false;
+                    SyncSessionRowChrome();
+                };
+                // 对齐 DSH Rows.tsx:722-729：双击会话行直接触发重命名
+                if (!isArchived && menus is not null)
+                {
+                    row.DoubleTapped += (_, e) =>
+                    {
+                        if (e.Source is Control src && src.FindAncestorOfType<Avalonia.Controls.Button>() is not null)
+                            return;
+                        e.Handled = true;
+                        InvokeRegisteredContribution(menus, target, "builtin.session.rename");
+                    };
+                }
+                if (menus is not null)
+                {
+                    var menu = ContextMenuBuilder.Attach(row, menus, () => target);
+                    menu.Opened += (_, _) =>
+                    {
+                        menuOpen = true;
+                        SyncSessionRowChrome();
+                    };
+                    menu.Closed += (_, _) =>
+                    {
+                        menuOpen = false;
+                        rowHovered = row.IsPointerOver;
+                        SyncSessionRowChrome();
+                    };
+                }
+                SyncSessionRowChrome();
+            });
     }
 
     private static TKCode.Arc.Button MakeSidebarHeaderActionButton(
@@ -1383,86 +2027,6 @@ public static class SidebarView
         AutomationProperties.SetName(btn, tooltip);
         btn.Click += (_, _) => onClick(btn);
         return btn;
-    }
-
-    private static Control? SessionMenuAnchor(SessionSummary session, ContextMenuRegistry? menus)
-    {
-        if (menus is null) return null;
-
-        // 对齐 DSH WorkspaceBrowser：悬停会话行渐显轻量「…」快捷菜单按钮，同时整行保留右键菜单
-        var dotsIcon = new LucideIcon
-        {
-            Kind = LucideIconKind.Ellipsis,
-            Size = 13,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-        };
-        DshTheme.Bind(dotsIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
-
-        var moreBtn = new Avalonia.Controls.Button
-        {
-            Theme = DshPopupSurface.MenuItemTheme,
-            Width = 20,
-            Height = 20,
-            MinWidth = 0,
-            MinHeight = 0,
-            Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(5),
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Cursor = new Cursor(StandardCursorType.Hand),
-            Opacity = 0,
-            Content = dotsIcon,
-        };
-        DshMotion.AttachOpacityTransition(moreBtn, DshMotion.Fast);
-        DshMotion.AttachHoverSurfaceTransition(moreBtn);
-        ToolTip.SetTip(moreBtn, "会话操作");
-        AutomationProperties.SetName(moreBtn, $"会话“{session.Title}”的操作");
-        moreBtn.PointerEntered += (_, _) => moreBtn.Background = DshTheme.Brush(DshTheme.InteractiveHover);
-        moreBtn.PointerExited += (_, _) => moreBtn.Background = Brushes.Transparent;
-
-        moreBtn.Click += (_, e) =>
-        {
-            e.Handled = true;
-            var target = new ContextMenuTarget(ContextMenuSurfaces.SidebarSession, session.Id, session.Title);
-            var groups = menus.ResolveGroups(target);
-            if (groups.Count == 0) return;
-
-            var entries = new List<DshPopupSurface.ActionMenuEntry>();
-            for (var g = 0; g < groups.Count; g++)
-            {
-                if (g > 0)
-                    entries.Add(new DshPopupSurface.ActionMenuEntry(string.Empty, IsSeparator: true));
-                foreach (var resolved in groups[g])
-                {
-                    var contribution = resolved.Contribution;
-                    var isDanger = contribution.IsDanger || string.Equals(contribution.Group, "danger", StringComparison.OrdinalIgnoreCase);
-                    entries.Add(new DshPopupSurface.ActionMenuEntry(
-                        contribution.Label,
-                        () => ContextMenuRegistry.ExecuteSafely(contribution, target),
-                        IsDanger: isDanger,
-                        IsEnabled: resolved.Enabled));
-                }
-            }
-
-            var flyout = DshPopupSurface.CreateActionMenuFlyout(entries, PlacementMode.BottomEdgeAlignedRight, minWidth: 168);
-            flyout.ShowAt(moreBtn);
-        };
-
-        TemplatedControl? attachedRow = null;
-        moreBtn.AttachedToVisualTree += (_, _) =>
-        {
-            var row = moreBtn.FindAncestorOfType<TemplatedControl>();
-            if (row is null || ReferenceEquals(row, attachedRow)) return;
-            attachedRow = row;
-            row.PointerEntered += (_, _) => moreBtn.Opacity = 1;
-            row.PointerExited += (_, _) => moreBtn.Opacity = 0;
-            ContextMenuBuilder.Attach(row, menus, () => new ContextMenuTarget(
-                ContextMenuSurfaces.SidebarSession, session.Id, session.Title));
-        };
-        return moreBtn;
     }
 
     private static (TKCode.Arc.Button Button, Grid Content) BuildNewSessionCard(

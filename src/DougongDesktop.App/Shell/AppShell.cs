@@ -525,6 +525,7 @@ public sealed class AppShell : UserControl
 
         var rightbarActuallyVisible = solution.Rightbar > 0;
         var shouldAnimate = animate
+            && !DshMotion.ReducedMotion
             && _hasVisualLayout
             && (Math.Abs(_visualSidebarWidth - solution.Sidebar) > 0.5
                 || Math.Abs(_visualRightbarWidth - solution.Rightbar) > 0.5);
@@ -988,6 +989,10 @@ public sealed class AppShell : UserControl
         bool setArchivedSessionIds = false,
         string[]? manualSessionOrder = null,
         bool setManualSessionOrder = false,
+        Dictionary<string, string>? workspaceTitles = null,
+        bool setWorkspaceTitles = false,
+        string[]? deletedWorkspaces = null,
+        bool setDeletedWorkspaces = false,
         string? preferredOpenInApp = null,
         bool setPreferredOpenInApp = false,
         string? pluginDirectory = null,
@@ -1025,6 +1030,8 @@ public sealed class AppShell : UserControl
             PinnedSessionIds = setPinnedSessionIds ? pinnedSessionIds : s.PinnedSessionIds,
             ArchivedSessionIds = setArchivedSessionIds ? archivedSessionIds : s.ArchivedSessionIds,
             ManualSessionOrder = setManualSessionOrder ? manualSessionOrder : s.ManualSessionOrder,
+            WorkspaceTitles = setWorkspaceTitles ? workspaceTitles : s.WorkspaceTitles,
+            DeletedWorkspaces = setDeletedWorkspaces ? deletedWorkspaces : s.DeletedWorkspaces,
             PreferredOpenInApp = setPreferredOpenInApp ? preferredOpenInApp : s.PreferredOpenInApp,
             PluginDirectory = setPluginDirectory ? pluginDirectory : s.PluginDirectory,
             PluginFeedUrl = setPluginFeedUrl ? pluginFeedUrl : s.PluginFeedUrl,
@@ -1181,7 +1188,9 @@ public sealed class AppShell : UserControl
         ArchivedFilter? archivedFilter = null,
         IReadOnlyList<string>? pinnedSessionIds = null,
         IReadOnlyList<string>? archivedSessionIds = null,
-        IReadOnlyList<string>? manualSessionOrder = null)
+        IReadOnlyList<string>? manualSessionOrder = null,
+        IReadOnlyDictionary<string, string>? workspaceTitles = null,
+        IReadOnlySet<string>? deletedWorkspaces = null)
     {
         try
         {
@@ -1198,7 +1207,13 @@ public sealed class AppShell : UserControl
                 archivedSessionIds: archivedSessionIds is not null ? [.. archivedSessionIds] : null,
                 setArchivedSessionIds: archivedSessionIds is not null,
                 manualSessionOrder: manualSessionOrder is not null ? [.. manualSessionOrder] : null,
-                setManualSessionOrder: manualSessionOrder is not null);
+                setManualSessionOrder: manualSessionOrder is not null,
+                workspaceTitles: workspaceTitles is { Count: > 0 }
+                    ? new Dictionary<string, string>(workspaceTitles, WorkspaceCatalog.PathComparer)
+                    : null,
+                setWorkspaceTitles: workspaceTitles is not null,
+                deletedWorkspaces: deletedWorkspaces is { Count: > 0 } ? [.. deletedWorkspaces] : null,
+                setDeletedWorkspaces: deletedWorkspaces is not null);
             _settings.Save(_store);
         }
         catch (Exception ex)

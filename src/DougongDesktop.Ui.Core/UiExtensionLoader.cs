@@ -210,6 +210,7 @@ public sealed class UiExtensionLoader : IDisposable
                 extension.SlotKeyValue)
             {
                 Origin = origin,
+                DisplayName = extension.DisplayName,
             });
         }
         catch (Exception ex)

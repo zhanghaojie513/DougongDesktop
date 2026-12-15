@@ -41,15 +41,15 @@ public static class DshTheme
         ? DshTokens.Dark.DswAliasLabelPrimary
         : DshTokens.Light.DswAliasLabelPrimary;
 
-    /// <summary>二级容器的底色。</summary>
+    /// <summary>二级容器的底色（浅色态映射 DSH <c>bg-module-platform</c> 避免与纯白底板平齐）。</summary>
     public static Color Layer2 => IsDark
         ? DshTokens.Dark.DswAliasBgLayer2
-        : DshTokens.Light.DswAliasBgLayer2;
+        : DshTokens.Light.DswAliasBgModulePlatform;
 
-    /// <summary>三级容器底色（悬停、选中行）。</summary>
+    /// <summary>三级容器底色（悬停、选中行；浅色态映射 DSH <c>interactive-bg-hover-solid</c> 保证层级可辨）。</summary>
     public static Color Layer3 => IsDark
         ? DshTokens.Dark.DswAliasBgLayer3
-        : DshTokens.Light.DswAliasBgLayer3;
+        : DshTokens.Light.DswAliasInteractiveBgHoverSolid;
 
     /// <summary>
     /// 侧边栏填充色（也是 Windows 标题栏的填充色）。
@@ -92,14 +92,20 @@ public static class DshTheme
         ? DshTokens.Dark.DswAliasBorderL2
         : DshTokens.Light.DswAliasBorderL2;
 
-    /// <summary>上下文构成图：系统提示词色（dsh <c>--dsw-alias-chart-system</c>）。</summary>
-    public static Color ChartSystem => Color.Parse("#ADB2B8");
+    /// <summary>上下文构成图：系统提示词色（随浅/深主题联动 DSH token）。</summary>
+    public static Color ChartSystem => IsDark
+        ? DshTokens.Dark.DswAliasLabelCaption
+        : DshTokens.Light.DswAliasLabelCaption;
 
-    /// <summary>上下文构成图：工具定义色（dsh <c>--dsw-alias-chart-tools</c>）。</summary>
-    public static Color ChartTools => Color.Parse("#A78BFA");
+    /// <summary>上下文构成图：工具定义色（随浅/深主题联动 DSH token）。</summary>
+    public static Color ChartTools => IsDark
+        ? DshTokens.Dark.DswAliasStateDonePrimary
+        : DshTokens.Light.DswAliasStateDonePrimary;
 
-    /// <summary>上下文构成图：对话消息色（dsh <c>--dsw-alias-chart-messages</c>）。</summary>
-    public static Color ChartMessages => Color.Parse("#4D93F8");
+    /// <summary>上下文构成图：对话消息色（随浅/深主题联动 DSH token）。</summary>
+    public static Color ChartMessages => IsDark
+        ? DshTokens.Dark.DswAliasBrandPrimaryNewColorprimaryNewColor
+        : DshTokens.Light.DswAliasStateBusinessPrimary;
 
     /// <summary>第三级描边（侧栏与主区的分隔线用它）。</summary>
     public static Color BorderL3 => IsDark
@@ -166,15 +172,15 @@ public static class DshTheme
         ? DshTokens.Dark.DswAliasInteractiveBgActive
         : DshTokens.Light.DswAliasInteractiveBgActive;
 
-    /// <summary>统一模态弹窗半透明遮罩色（深浅模式自适应，取代各处手写 Color.FromArgb）。</summary>
+    /// <summary>统一模态弹窗半透明遮罩色（走 DSH <c>bg-mask-1</c> token，深浅模式自适应）。</summary>
     public static Color OverlayScrim => IsDark
-        ? Color.FromArgb(148, 0, 0, 0)
-        : Color.FromArgb(84, 15, 23, 42);
+        ? DshTokens.Dark.DswAliasBgMask1
+        : DshTokens.Light.DswAliasBgMask1;
 
-    /// <summary>图片灯箱预览遮罩色。</summary>
+    /// <summary>图片灯箱预览遮罩色（走 DSH <c>bg-mask-photo</c> / <c>bg-mask-3</c> token）。</summary>
     public static Color LightboxScrim => IsDark
-        ? Color.FromArgb(196, 0, 0, 0)
-        : Color.FromArgb(156, 15, 23, 42);
+        ? DshTokens.Dark.DswAliasBgMaskPhoto
+        : DshTokens.Light.DswAliasBgMask3;
 
     /// <summary>悬浮控件/气泡标准投影（回到底部钮、Toast、菜单）。</summary>
     public static BoxShadows FloatingShadow => new(
@@ -262,9 +268,15 @@ public static class DshTheme
     /// 这正是"token 表存在的意义"，绕过去等于白建。
     /// </para>
     /// </remarks>
+    /// <summary>用户消息气泡底色。</summary>
     public static Color Bubble => IsDark
         ? DshTokens.Dark.DswSpecificBubble
         : DshTokens.Light.DswSpecificBubble;
+
+    /// <summary>文本选中高亮底色（供 SelectableTextBlock / TextBox 共享，浅/深色自适应）。</summary>
+    public static Color SelectionFill => IsDark
+        ? WithAlpha(Accent, 96)
+        : WithAlpha(Accent, 72);
 
     private static Application? _initializedApp;
 

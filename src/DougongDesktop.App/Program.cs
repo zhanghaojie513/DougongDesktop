@@ -36,14 +36,11 @@ internal static class Program
             .WithInterFont()      // Avalonia.Fonts.Inter：正文字体
             .WithArcFonts()       // TKCode.Arc.Fonts：Geist 显示体 + Geist Mono 代码体
             .UseArc(arc => arc
-                .UseArcControls()    // 基础控件、主题、令牌（0.3.2 入口，不再是 UseAtomUI）
-                .UseArcSpecial()     // agent 组件：ToolCall/AgentStatus/AgentPlan/ContextWindow
-                .UseArcBlocks()      // Blocks：Sidebar 等复合控件。漏了它 Sidebar 会
-                                     // 有尺寸但没有视觉子节点（ControlTheme 没应用）——实测踩过
-                .UseArcDock()        // Dock：右栏分裂标签树（P8e E4）。漏了它 DockLayout 没模板，窗口直接空白
-                .UseArcMarkdown()    // Markdown：1.3.0 起拆成独立包，手册要求显式注册
-                                     // （components/markdown.api.md: "registered with UseArcMarkdown()"）
-                .UseArcHighlighting()) // 语法高亮：Markdown / CodeBlock 的代码着色需注册 UseArcHighlighting()
+                .UseArcAuto()          // Arc 1.3.3+ 源生成按需注册：仅注册项目实际用到的 Controls / Blocks.App / Blocks.Ai / Special.Ai
+                .UseArcDock()          // DockLayout（未纳入 UseArcAuto 源生成，需显式注册）
+                .UseArcMarkdown()      // Markdown（未纳入 UseArcAuto 源生成，需显式注册）
+                .UseArcHighlighting()  // Monarch 语法高亮服务（CodeBlock / Markdown 代码着色）
+                .UseArcCodeEditor())   // CodeEditor / DiffEditor（未纳入 UseArcAuto 源生成，需显式注册）
             // Spyglass：Avalonia 的 out-of-process 调试器（视觉树/样式级联/绑定/性能）。
             //
             // **只在 Debug 构建里挂**：生产包里不该带调试探针——

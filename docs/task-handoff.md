@@ -21,13 +21,13 @@
 
 重复投递同一个接续请求会打开同一个新会话。新会话首条交接输入写入元数据，便于创建后尚未提交输入时恢复。实际执行后的工具结果仍通过正常会话日志保留。
 
-## 本地集成与验证
+## 集成与验证
 
-任务交接自 SDK `0.2.0-alpha.4` 提供；当前桌面端已升级到待发布的 `0.2.0-alpha.5`，请先按 [上下文集成说明](task-context.md) 生成本地包，再恢复。
+任务交接自 SDK `0.2.0-alpha.4` 提供；当前桌面端已直接从公开源 `nuget.org` 升级并验证至 **`0.2.0-alpha.6`**，无需本地包源：
 
 ```bash
 # Dougong Desktop 仓库
-dotnet restore DougongDesktop.slnx --source ../dougong/artifacts/task-context-release --source https://api.nuget.org/v3/index.json
+dotnet restore DougongDesktop.slnx --source https://api.nuget.org/v3/index.json
 dotnet build DougongDesktop.slnx -c Release --no-restore
 dotnet run --project tests/DougongDesktop.TaskHandoff.Checks -c Release --no-build
 ```

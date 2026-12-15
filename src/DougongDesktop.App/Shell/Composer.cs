@@ -189,6 +189,7 @@ public sealed class Composer : UserControl
         };
         DshTheme.Bind(plusIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelPrimary);
 
+        Border? plusCircleBorder = null;
         _plusTrigger = new ArcButton
         {
             Variant = ButtonVariant.Ghost,
@@ -200,15 +201,19 @@ public sealed class Composer : UserControl
             Padding = new Thickness(0),
             CornerRadius = new CornerRadius(14),
             BorderThickness = new Thickness(0),
+            Focusable = true,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
             Cursor = new Cursor(StandardCursorType.Hand),
             Content = plusIcon,
             Template = new FuncControlTemplate<ArcButton>((btn, _) =>
-                new Border
+            {
+                plusCircleBorder = new Border
                 {
                     [!Border.BackgroundProperty] = btn[!TemplatedControl.BackgroundProperty],
+                    [!Border.BorderBrushProperty] = btn[!TemplatedControl.BorderBrushProperty],
+                    [!Border.BorderThicknessProperty] = btn[!TemplatedControl.BorderThicknessProperty],
                     [!Border.CornerRadiusProperty] = btn[!TemplatedControl.CornerRadiusProperty],
                     Child = new ContentPresenter
                     {
@@ -216,10 +221,13 @@ public sealed class Composer : UserControl
                         VerticalAlignment = VerticalAlignment.Center,
                         [!ContentPresenter.ContentProperty] = btn[!ContentControl.ContentProperty],
                     },
-                }),
+                };
+                return plusCircleBorder;
+            }),
         };
-        DshMotion.AttachHoverSurfaceTransition(_plusTrigger);
+        DshMotion.AttachHoverSurfaceTransition(_plusTrigger, includeBorder: true);
         var plusHovered = false;
+        var plusFocused = false;
         void RefreshPlusSurface()
         {
             _plusTrigger.Opacity = _plusTrigger.IsEnabled ? 1.0 : 0.5;
@@ -228,10 +236,28 @@ public sealed class Composer : UserControl
                 : (_plusMenuFlyout?.IsOpen == true || plusHovered
                     ? DshTheme.Brush(DshTheme.InteractiveHover)
                     : DshTheme.Brush(DshTheme.Layer2));
+            var showFocusRing = plusFocused && _plusTrigger.IsEnabled;
+            _plusTrigger.BorderThickness = showFocusRing ? new Thickness(1.5) : new Thickness(0);
+            _plusTrigger.BorderBrush = showFocusRing ? DshTheme.Brush(DshTheme.Accent) : Brushes.Transparent;
+            if (plusCircleBorder is not null)
+            {
+                plusCircleBorder.BoxShadow = showFocusRing
+                    ? new BoxShadows(new BoxShadow
+                    {
+                        OffsetX = 0,
+                        OffsetY = 0,
+                        Blur = 0,
+                        Spread = 2,
+                        Color = DshTheme.WithAlpha(DshTheme.Accent, 72),
+                    })
+                    : default;
+            }
         }
         DshTheme.Bind(_plusTrigger, RefreshPlusSurface);
         _plusTrigger.PointerEntered += (_, _) => { plusHovered = true; RefreshPlusSurface(); };
         _plusTrigger.PointerExited += (_, _) => { plusHovered = false; RefreshPlusSurface(); };
+        _plusTrigger.GotFocus += (_, _) => { plusFocused = true; RefreshPlusSurface(); };
+        _plusTrigger.LostFocus += (_, _) => { plusFocused = false; RefreshPlusSurface(); };
         _plusTrigger.PropertyChanged += (_, ev) =>
         {
             if (ev.Property == IsEnabledProperty) RefreshPlusSurface();

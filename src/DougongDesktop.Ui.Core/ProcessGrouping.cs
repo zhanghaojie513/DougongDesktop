@@ -125,6 +125,7 @@ public static class ProcessGrouping
             if (current.Count == 0) return;
             roots.Add(new ProcessGroupRoot(currentTurn, [.. current]));
             current.Clear();
+            currentTurn = null;
         }
 
         foreach (var item in items)
@@ -160,10 +161,6 @@ public static class ProcessGrouping
                     roots.Add(new IndependentRoot(item));
                     break;
             }
-
-            // 独立根之后，下一组的轮次基准要重置
-            if (roots.Count > 0 && roots[^1] is IndependentRoot)
-                currentTurn = null;
         }
 
         Flush();

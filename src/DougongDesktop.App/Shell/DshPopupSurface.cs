@@ -48,8 +48,8 @@ public static class DshPopupSurface
         IReadOnlyList<ActionMenuEntry>? SubItems = null);
 
     /// <summary>
-    /// 一次性安装全局不透明浮层与基础输入主题（<see cref="ToolTip"/>、<see cref="ContextMenu"/>/<see cref="MenuItem"/>/<see cref="Separator"/>
-    /// 与原生 <see cref="TextBox"/>）。
+    /// 一次性安装全局不透明浮层与基础输入主题（<see cref="ToolTip"/>、<see cref="ContextMenu"/>/<see cref="MenuItem"/>/<see cref="Separator"/>、
+    /// 原生 <see cref="TextBox"/> 与 <see cref="SelectableTextBlock"/>）。
     /// </summary>
     public static void InstallGlobalThemes(Application app)
     {
@@ -57,6 +57,120 @@ public static class DshPopupSurface
         InstallToolTipTheme(app);
         InstallContextMenuTheme(app);
         InstallTextBoxTheme(app);
+        InstallSelectableTextBlockTheme(app);
+    }
+
+    private static bool _selectableContextHandlerInstalled;
+    private static Application? _selectionBrushBoundApp;
+
+    /// <summary>
+    /// 为未挂载 FluentTheme 的应用注册全局 <see cref="SelectableTextBlock"/> 选区高亮、I-Beam 光标与默认右键「复制/全选」菜单，
+    /// 保证插件详情独立滚动区、代码卡、诊断信息等所有可读文本均支持拖拽划选、⌘C 复制与右键复制。
+    /// </summary>
+    public static void InstallSelectableTextBlockTheme(Application app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+
+        void SyncSelectionBrush() => app.Resources["DshSelectionBrush"] = DshTheme.Brush(DshTheme.SelectionFill);
+        SyncSelectionBrush();
+        if (!ReferenceEquals(_selectionBrushBoundApp, app))
+        {
+            _selectionBrushBoundApp = app;
+            DshTheme.Updated += SyncSelectionBrush;
+        }
+
+        var theme = new ControlTheme(typeof(SelectableTextBlock));
+        theme.Setters.Add(new Setter(
+            SelectableTextBlock.SelectionBrushProperty,
+            new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("DshSelectionBrush")));
+        theme.Setters.Add(new Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.Ibeam)));
+        theme.Setters.Add(new Setter(InputElement.FocusableProperty, true));
+        app.Resources[typeof(SelectableTextBlock)] = theme;
+
+        if (!_selectableContextHandlerInstalled)
+        {
+            _selectableContextHandlerInstalled = true;
+            Control.ContextRequestedEvent.AddClassHandler<SelectableTextBlock>((tb, _) =>
+            {
+                if (tb.ContextMenu is null)
+                    AttachSelectableTextMenu(tb);
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        }
+    }
+
+    /// <summary>
+    /// 为 <see cref="SelectableTextBlock"/> 挂载主题自适应选区色、I-Beam 光标与 DSH 风格右键「复制 / 全选」菜单
+    /// （可选附带「复制文档全文 / 复制整段代码」快捷项）。
+    /// </summary>
+    public static void AttachSelectableTextMenu(
+        SelectableTextBlock tb,
+        string? copyAllText = null,
+        string copyAllLabel = "复制全文")
+    {
+        ArgumentNullException.ThrowIfNull(tb);
+
+        tb.Focusable = true;
+        tb.Cursor = new Cursor(StandardCursorType.Ibeam);
+        DshTheme.Bind(tb, SelectableTextBlock.SelectionBrushProperty, () => DshTheme.SelectionFill);
+
+        var copyShortcut = OperatingSystem.IsMacOS() ? "⌘ C" : "Ctrl+C";
+        var selectAllShortcut = OperatingSystem.IsMacOS() ? "⌘ A" : "Ctrl+A";
+
+        var menu = new Avalonia.Controls.ContextMenu();
+        menu.Opening += (_, _) =>
+        {
+            menu.Items.Clear();
+
+            var selected = tb.SelectedText;
+            var hasSelection = !string.IsNullOrEmpty(selected);
+
+            var copyIcon = new LucideIcon { Kind = LucideIconKind.Copy, Size = 14, VerticalAlignment = VerticalAlignment.Center };
+            DshTheme.Bind(copyIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+            var copyItem = new MenuItem
+            {
+                Header = "复制",
+                Icon = copyIcon,
+                IsEnabled = hasSelection,
+            };
+            SetShortcutHint(copyItem, copyShortcut);
+            copyItem.Click += (_, _) => tb.Copy();
+            menu.Items.Add(copyItem);
+
+            var selectAllItem = new MenuItem
+            {
+                Header = "全选",
+            };
+            SetShortcutHint(selectAllItem, selectAllShortcut);
+            selectAllItem.Click += (_, _) =>
+            {
+                tb.Focus();
+                tb.SelectAll();
+            };
+            menu.Items.Add(selectAllItem);
+
+            if (!string.IsNullOrWhiteSpace(copyAllText))
+            {
+                menu.Items.Add(new Separator());
+                var copyAllIcon = new LucideIcon { Kind = LucideIconKind.Files, Size = 14, VerticalAlignment = VerticalAlignment.Center };
+                DshTheme.Bind(copyAllIcon, LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
+                var copyAllItem = new MenuItem
+                {
+                    Header = copyAllLabel,
+                    Icon = copyAllIcon,
+                };
+                copyAllItem.Click += async (_, _) =>
+                {
+                    var clipboard = TopLevel.GetTopLevel(tb)?.Clipboard;
+                    if (clipboard is not null)
+                    {
+                        try { await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, copyAllText); } catch { }
+                    }
+                };
+                menu.Items.Add(copyAllItem);
+            }
+        };
+
+        tb.ContextMenu = menu;
     }
 
     /// <summary>
@@ -164,9 +278,16 @@ public static class DshPopupSurface
         app.Resources[typeof(TextBox)] = theme;
     }
 
+    /// <summary>挂载在 <see cref="MenuItem"/> 上的右侧快捷键提示文案（如 <c>⌥ ⌘ G</c>）。</summary>
+    public static readonly AttachedProperty<string?> ShortcutHintProperty =
+        AvaloniaProperty.RegisterAttached<MenuItem, string?>("ShortcutHint", typeof(DshPopupSurface));
+
+    public static string? GetShortcutHint(MenuItem item) => item.GetValue(ShortcutHintProperty);
+    public static void SetShortcutHint(MenuItem item, string? value) => item.SetValue(ShortcutHintProperty, value);
+
     /// <summary>
     /// 为无 FluentTheme 的应用注册全局 DSH 风格 <see cref="ContextMenu"/> / <see cref="MenuItem"/> / <see cref="Separator"/> 主题，
-    /// 保证文件树、侧栏会话与消息右键菜单全部拥有不透明实底卡片与左对齐悬停行。
+    /// 保证文件树、侧栏会话与消息右键菜单全部拥有不透明实底卡片、右侧快捷键提示与级联子菜单。
     /// </summary>
     public static void InstallContextMenuTheme(Application app)
     {
@@ -195,7 +316,7 @@ public static class DshPopupSurface
                 };
 
                 var card = Wrap(scroll, new Thickness(4));
-                card.MinWidth = 176;
+                card.MinWidth = 196;
                 DshTheme.Bind(card, Avalonia.Controls.Documents.TextElement.ForegroundProperty, () => DshTheme.LabelPrimary);
                 return card;
             })));
@@ -212,6 +333,18 @@ public static class DshPopupSurface
             TemplatedControl.TemplateProperty,
             new FuncControlTemplate<MenuItem>((item, ns) =>
             {
+                var iconPresenter = new ContentPresenter
+                {
+                    Name = "PART_IconPresenter",
+                    Width = 14,
+                    Height = 14,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0),
+                    IsVisible = item.Icon is not null,
+                    [!ContentPresenter.ContentProperty] = item[!MenuItem.IconProperty],
+                }.RegisterInNameScope(ns);
+
                 var headerPresenter = new ContentPresenter
                 {
                     Name = "PART_HeaderPresenter",
@@ -222,6 +355,42 @@ public static class DshPopupSurface
                     [!ContentPresenter.ContentTemplateProperty] = item[!HeaderedSelectingItemsControl.HeaderTemplateProperty],
                 }.RegisterInNameScope(ns);
 
+                var shortcutHint = new TextBlock
+                {
+                    Name = "PART_ShortcutHint",
+                    FontSize = 12,
+                    Margin = new Thickness(16, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                }.RegisterInNameScope(ns);
+                DshTheme.Bind(shortcutHint, TextBlock.ForegroundProperty, () => DshTheme.LabelTertiary);
+
+                var submenuChevron = new LucideIcon
+                {
+                    Name = "PART_SubmenuChevron",
+                    Kind = LucideIconKind.ChevronRight,
+                    Size = 13,
+                    Margin = new Thickness(10, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    IsVisible = item.ItemCount > 0,
+                }.RegisterInNameScope(ns);
+                DshTheme.Bind(submenuChevron, LucideIcon.ForegroundProperty, () => DshTheme.LabelTertiary);
+
+                var contentGrid = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                Grid.SetColumn(iconPresenter, 0);
+                Grid.SetColumn(headerPresenter, 1);
+                Grid.SetColumn(shortcutHint, 2);
+                Grid.SetColumn(submenuChevron, 3);
+                contentGrid.Children.Add(iconPresenter);
+                contentGrid.Children.Add(headerPresenter);
+                contentGrid.Children.Add(shortcutHint);
+                contentGrid.Children.Add(submenuChevron);
+
                 var row = new Border
                 {
                     Name = "PART_LayoutRoot",
@@ -229,14 +398,54 @@ public static class DshPopupSurface
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     [!Border.PaddingProperty] = item[!TemplatedControl.PaddingProperty],
                     Background = Brushes.Transparent,
-                    Child = headerPresenter,
+                    Child = contentGrid,
                 }.RegisterInNameScope(ns);
+                DshMotion.AttachHoverSurfaceTransition(row);
+
+                var subItemsPresenter = new ItemsPresenter
+                {
+                    Name = "PART_ItemsPresenter",
+                }.RegisterInNameScope(ns);
+                KeyboardNavigation.SetTabNavigation(subItemsPresenter, KeyboardNavigationMode.Continue);
+
+                var subScroll = new ScrollViewer
+                {
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    MaxHeight = 340,
+                    Content = subItemsPresenter,
+                };
+                var subCard = Wrap(subScroll, new Thickness(4));
+                subCard.MinWidth = 168;
+                DshTheme.Bind(subCard, Avalonia.Controls.Documents.TextElement.ForegroundProperty, () => DshTheme.LabelPrimary);
+
+                var subPopup = new Popup
+                {
+                    Name = "PART_Popup",
+                    Placement = PlacementMode.RightEdgeAlignedTop,
+                    HorizontalOffset = 4,
+                    VerticalOffset = -4,
+                    IsLightDismissEnabled = false,
+                    OverlayDismissEventPassThrough = true,
+                    Child = subCard,
+                    [!Popup.IsOpenProperty] = item[!MenuItem.IsSubMenuOpenProperty],
+                }.RegisterInNameScope(ns);
+
+                var root = new Panel
+                {
+                    Children = { row, subPopup },
+                };
 
                 var hovered = false;
                 void RefreshRow()
                 {
+                    iconPresenter.IsVisible = item.Icon is not null;
+                    var hint = GetShortcutHint(item);
+                    shortcutHint.Text = hint ?? string.Empty;
+                    shortcutHint.IsVisible = !string.IsNullOrWhiteSpace(hint);
+                    submenuChevron.IsVisible = item.ItemCount > 0;
                     row.Opacity = item.IsEnabled ? 1.0 : 0.45;
-                    row.Background = item.IsEnabled && hovered
+                    row.Background = item.IsEnabled && (hovered || item.IsSubMenuOpen)
                         ? DshTheme.Brush(DshTheme.InteractiveHover)
                         : Brushes.Transparent;
                 }
@@ -246,11 +455,18 @@ public static class DshPopupSurface
                 item.PointerExited += (_, _) => { hovered = false; RefreshRow(); };
                 item.PropertyChanged += (_, e) =>
                 {
-                    if (e.Property == InputElement.IsEnabledProperty)
+                    if (e.Property == InputElement.IsEnabledProperty
+                        || e.Property == MenuItem.IconProperty
+                        || e.Property == ShortcutHintProperty
+                        || e.Property == MenuItem.IsSubMenuOpenProperty
+                        || e.Property == ItemsControl.ItemCountProperty)
+                    {
                         RefreshRow();
+                    }
                 };
+                RefreshRow();
 
-                return row;
+                return root;
             })));
         app.Resources[typeof(MenuItem)] = menuItemTheme;
 
@@ -288,13 +504,14 @@ public static class DshPopupSurface
 
         Flyout? flyout = null;
         Flyout? activeSubFlyout = null;
+        Avalonia.Controls.Button? activeSubOwner = null;
         var list = new StackPanel
         {
             Spacing = 2,
             MinWidth = minWidth,
             MaxWidth = maxWidth,
         };
-        var focusableButtons = new List<(Avalonia.Controls.Button Btn, Action? OpenSub)>();
+        var focusableButtons = new List<(Avalonia.Controls.Button Btn, Action? OpenSub, bool IsChecked)>();
 
         foreach (var entry in entries)
         {
@@ -381,9 +598,10 @@ public static class DshPopupSurface
                 var secondary = new TextBlock
                 {
                     Text = entry.SecondaryText,
-                    FontSize = 11.5,
-                    FontFamily = DshTheme.MonoFont,
+                    FontSize = 12,
+                    Margin = new Thickness(12, 0, 0, 0),
                     VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Right,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     MaxWidth = 150,
                 };
@@ -421,39 +639,70 @@ public static class DshPopupSurface
                 content: rowGrid,
                 minHeight: 32,
                 padding: new Thickness(10, 5),
-                isEnabled: entry.IsEnabled);
+                isEnabled: entry.IsEnabled,
+                isSelected: entry.IsChecked);
 
             if (hasSubItems)
             {
                 var subItems = entry.SubItems!;
                 void OpenSubMenu()
                 {
+                    if (activeSubFlyout is not null && ReferenceEquals(activeSubOwner, btn))
+                        return;
                     if (activeSubFlyout is not null)
                     {
                         activeSubFlyout.Hide();
                         activeSubFlyout = null;
+                        activeSubOwner = null;
                     }
                     var subFlyout = CreateActionMenuFlyout(
                         subItems,
                         PlacementMode.RightEdgeAlignedTop,
-                        minWidth: 184,
+                        minWidth: 168,
                         maxWidth: 280,
                         onAnyLeafInvoked: () =>
                         {
                             flyout?.Hide();
                             onAnyLeafInvoked?.Invoke();
                         });
+                    subFlyout.Closed += (_, _) =>
+                    {
+                        if (ReferenceEquals(activeSubFlyout, subFlyout))
+                        {
+                            activeSubFlyout = null;
+                            activeSubOwner = null;
+                        }
+                    };
                     activeSubFlyout = subFlyout;
+                    activeSubOwner = btn;
                     subFlyout.ShowAt(btn);
                 }
 
                 btn.Click += (_, _) => OpenSubMenu();
+                btn.PointerEntered += (_, _) =>
+                {
+                    if (!entry.IsEnabled) return;
+                    if (focusableButtons.Any(item => item.Btn.IsFocused && !ReferenceEquals(item.Btn, btn)))
+                        btn.Focus(NavigationMethod.Pointer);
+                    OpenSubMenu();
+                };
                 if (entry.IsEnabled)
-                    focusableButtons.Add((btn, OpenSubMenu));
+                    focusableButtons.Add((btn, OpenSubMenu, entry.IsChecked));
             }
             else
             {
                 var capturedAction = entry.OnClick;
+                btn.PointerEntered += (_, _) =>
+                {
+                    if (focusableButtons.Any(item => item.Btn.IsFocused && !ReferenceEquals(item.Btn, btn)))
+                        btn.Focus(NavigationMethod.Pointer);
+                    if (activeSubFlyout is not null)
+                    {
+                        activeSubFlyout.Hide();
+                        activeSubFlyout = null;
+                        activeSubOwner = null;
+                    }
+                };
                 btn.Click += (_, _) =>
                 {
                     activeSubFlyout?.Hide();
@@ -462,7 +711,7 @@ public static class DshPopupSurface
                     capturedAction?.Invoke();
                 };
                 if (entry.IsEnabled)
-                    focusableButtons.Add((btn, null));
+                    focusableButtons.Add((btn, null, entry.IsChecked));
             }
             list.Children.Add(btn);
         }
@@ -484,23 +733,23 @@ public static class DshPopupSurface
             {
                 e.Handled = true;
                 var next = currentIdx < 0 ? 0 : (currentIdx + 1) % focusableButtons.Count;
-                focusableButtons[next].Btn.Focus();
+                focusableButtons[next].Btn.Focus(NavigationMethod.Directional);
             }
             else if (e.Key == Key.Up)
             {
                 e.Handled = true;
                 var prev = currentIdx <= 0 ? focusableButtons.Count - 1 : currentIdx - 1;
-                focusableButtons[prev].Btn.Focus();
+                focusableButtons[prev].Btn.Focus(NavigationMethod.Directional);
             }
             else if (e.Key == Key.Home)
             {
                 e.Handled = true;
-                focusableButtons[0].Btn.Focus();
+                focusableButtons[0].Btn.Focus(NavigationMethod.Directional);
             }
             else if (e.Key == Key.End)
             {
                 e.Handled = true;
-                focusableButtons[^1].Btn.Focus();
+                focusableButtons[^1].Btn.Focus(NavigationMethod.Directional);
             }
             else if (e.Key == Key.Right && currentIdx >= 0 && focusableButtons[currentIdx].OpenSub is { } openSub)
             {
@@ -513,7 +762,10 @@ public static class DshPopupSurface
         flyout.Opened += (_, _) =>
         {
             if (focusableButtons.Count > 0)
-                Avalonia.Threading.Dispatcher.UIThread.Post(() => focusableButtons[0].Btn.Focus());
+            {
+                var initialBtn = focusableButtons.FirstOrDefault(item => item.IsChecked).Btn ?? focusableButtons[0].Btn;
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => initialBtn.Focus(NavigationMethod.Unspecified));
+            }
         };
         flyout.Closed += (_, _) =>
         {
@@ -719,13 +971,14 @@ public static class DshPopupSurface
     }
 
     /// <summary>
-    /// 创建一条 DSH 弹出菜单行按钮：内容 100% 水平撑满（严禁居中），自带浅/深主题响应式悬停与按压底色。
+    /// 创建一条 DSH 弹出菜单行按钮：内容 100% 水平撑满（严禁居中），自带浅/深主题响应式悬停、选中态与键盘焦点（:focus-visible）描边。
     /// </summary>
     public static Avalonia.Controls.Button CreateMenuItem(
         Control content,
         double minHeight = 34,
         Thickness? padding = null,
-        bool isEnabled = true)
+        bool isEnabled = true,
+        bool isSelected = false)
     {
         var btn = new Avalonia.Controls.Button
         {
@@ -745,25 +998,41 @@ public static class DshPopupSurface
         };
 
         var hovered = false;
+        var keyboardFocused = false;
         void RefreshChrome()
         {
             btn.Opacity = btn.IsEnabled ? 1.0 : 0.45;
             if (!btn.IsEnabled)
+            {
                 btn.Background = Brushes.Transparent;
-            else if (btn.IsPressed)
+                btn.BorderThickness = new Thickness(0);
+                btn.BorderBrush = Brushes.Transparent;
+                return;
+            }
+
+            if (btn.IsPressed)
                 btn.Background = DshTheme.Brush(DshTheme.InteractiveActive);
-            else if (hovered)
+            else if (hovered || keyboardFocused || isSelected)
                 btn.Background = DshTheme.Brush(DshTheme.InteractiveHover);
             else
                 btn.Background = Brushes.Transparent;
+
+            btn.BorderThickness = keyboardFocused ? new Thickness(1.5) : new Thickness(0);
+            btn.BorderBrush = keyboardFocused ? DshTheme.Brush(DshTheme.Accent) : Brushes.Transparent;
         }
 
-        DshMotion.AttachHoverSurfaceTransition(btn);
+        DshMotion.AttachHoverSurfaceTransition(btn, includeBorder: true);
         DshTheme.Bind(btn, RefreshChrome);
         btn.PointerEntered += (_, _) => { hovered = true; RefreshChrome(); };
         btn.PointerExited += (_, _) => { hovered = false; RefreshChrome(); };
-        btn.GotFocus += (_, _) => { hovered = true; RefreshChrome(); };
-        btn.LostFocus += (_, _) => { hovered = false; RefreshChrome(); };
+        btn.GotFocus += (_, e) =>
+        {
+            // 对齐浏览器 :focus-visible：仅键盘导航（Tab / 方向键）呈现焦点描边，
+            // 避免 Flyout 弹出自动聚焦或鼠标点击把第 1 项强行高亮并画上蓝框。
+            keyboardFocused = e.NavigationMethod is NavigationMethod.Tab or NavigationMethod.Directional;
+            RefreshChrome();
+        };
+        btn.LostFocus += (_, _) => { keyboardFocused = false; RefreshChrome(); };
         btn.PropertyChanged += (_, e) =>
         {
             if (e.Property == Avalonia.Controls.Button.IsPressedProperty

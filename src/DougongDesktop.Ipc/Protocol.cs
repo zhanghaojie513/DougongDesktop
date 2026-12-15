@@ -176,6 +176,32 @@ public sealed record FileReadEvent : ServerEvent
     public string? Error { get; init; }
 }
 
+/// <summary>写回工作区内单个文本文件（供右栏 CodeEditor 轻编辑保存，受工作区逃逸边界保护）。</summary>
+public sealed record WriteFileCommand : ClientCommand
+{
+    /// <summary>相对工作区根的文件路径。</summary>
+    public required string Path { get; init; }
+
+    /// <summary>要写回的完整 UTF-8 文本内容。</summary>
+    public required string Content { get; init; }
+
+    /// <summary>可选工作区根路径；null 时沿用引擎默认工作区。</summary>
+    public string? Workspace { get; init; }
+}
+
+/// <summary>单个文件写回结果（响应 <see cref="WriteFileCommand"/>）。</summary>
+public sealed record FileSavedEvent : ServerEvent
+{
+    /// <summary>请求的相对路径。</summary>
+    public required string Path { get; init; }
+
+    /// <summary>保存后的文件总字节数。</summary>
+    public long SizeBytes { get; init; }
+
+    /// <summary>保存失败或被拒绝的原因；null 表示成功。</summary>
+    public string? Error { get; init; }
+}
+
 // ─────────────────────────────────────────────────────────────
 // 文件改动（回合结束时）
 // ─────────────────────────────────────────────────────────────
@@ -222,7 +248,9 @@ public sealed record WorkspaceFileDiff(
     int LinesRemoved = 0,
     string? UnifiedDiff = null,
     bool IsBinary = false,
-    string? Truncated = null);
+    string? Truncated = null,
+    string? BeforeText = null,
+    string? AfterText = null);
 
 public sealed record WorkspaceChangedEvent : ServerEvent
 {
@@ -791,7 +819,8 @@ public sealed record ScheduledTaskInfo(
     bool Enabled,
     DateTimeOffset? LastRunAt = null,
     string? LastRunSessionId = null,
-    string? LastStatus = null);
+    string? LastStatus = null,
+    DateTimeOffset? FirstRunAt = null);
 
 /// <summary>列出全部定时自动化任务（判别器 <c>task/list</c>）。</summary>
 public sealed record ListScheduledTasksCommand : ClientCommand;
@@ -1220,6 +1249,13 @@ public sealed record DshBundleRowInfo(
     string? Description = null,
     string? Icon = null);
 
+/// <summary>DSH 客户端插件在 <c>lib/client.js</c> 中声明的前端槽位元数据。</summary>
+public sealed record DshClientSlotInfo(
+    string SlotName,
+    string Id,
+    string? Label = null,
+    int Order = 100);
+
 /// <summary>已安装或声明在 Profile 中的 DSH 组合包（bundle）。</summary>
 public sealed record DshBundleInfo(
     string Name,
@@ -1241,7 +1277,8 @@ public sealed record DshBundleInfo(
     bool HasClientBundle = false,
     string? ReadmeMarkdown = null,
     string? PackageDir = null,
-    bool HasBundleConfig = false);
+    bool HasBundleConfig = false,
+    IReadOnlyList<DshClientSlotInfo>? ClientSlots = null);
 
 /// <summary>安装前预览（inspect）返回的目标信息。</summary>
 public sealed record DshBundleInspection(

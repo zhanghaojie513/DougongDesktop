@@ -21,7 +21,8 @@ public sealed class AutomationTasksView : UserControl
 {
     private readonly ArcInput _nameInput;
     private readonly ArcInput _promptInput;
-    private readonly ArcInput _intervalInput;
+    private readonly NumberField _intervalInput;
+    private readonly DateTimePicker _firstRunPicker;
     private readonly TextBlock _feedbackText;
     private readonly TextBlock _summaryPillText;
     private readonly Border _summaryPill;
@@ -60,16 +61,39 @@ public sealed class AutomationTasksView : UserControl
         };
         AutomationProperties.SetName(_promptInput, "定时任务提示词");
 
-        _intervalInput = new ArcInput
+        _intervalInput = new NumberField
         {
             Label = "间隔（分钟）",
             IsLabelVisible = false,
-            PlaceholderText = "60",
-            Text = "60",
+            Minimum = 1,
+            Maximum = 10080,
+            Step = 15,
+            LargeStep = 60,
+            Value = 60,
+            MinimumFractionDigits = 0,
+            MaximumFractionDigits = 0,
             Size = ControlSize.Small,
-            Width = 108,
+            IncreaseText = "增加间隔",
+            DecreaseText = "减小间隔",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
         };
+        AutomationProperties.SetAutomationId(_intervalInput, "AutomationIntervalNumberField");
         AutomationProperties.SetName(_intervalInput, "执行间隔分钟数");
+
+        _firstRunPicker = new DateTimePicker
+        {
+            Label = "首次执行时间（可选）",
+            IsLabelVisible = false,
+            ShowToday = true,
+            ShowNow = true,
+            ClearText = "清除",
+            NowText = "现在",
+            ConfirmText = "确定",
+            Size = ControlSize.Small,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        AutomationProperties.SetAutomationId(_firstRunPicker, "AutomationFirstRunDateTimePicker");
+        AutomationProperties.SetName(_firstRunPicker, "首次执行时间");
 
         _feedbackText = new TextBlock
         {
@@ -185,17 +209,21 @@ public sealed class AutomationTasksView : UserControl
 
         var nameFieldLabel = BuildFieldLabel("任务名称");
         var intervalFieldLabel = BuildFieldLabel("执行间隔（分钟）");
+        var firstRunFieldLabel = BuildFieldLabel("首次执行时间（可选，留空立即生效）");
         var promptFieldLabel = BuildFieldLabel("执行提示词");
 
         var topFields = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,140"),
+            ColumnDefinitions = new ColumnDefinitions("*,156,220"),
             ColumnSpacing = 12,
         };
         topFields.Children.Add(new StackPanel { Spacing = 5, Children = { nameFieldLabel, _nameInput } });
         var intervalCol = new StackPanel { Spacing = 5, Children = { intervalFieldLabel, _intervalInput } };
         Grid.SetColumn(intervalCol, 1);
         topFields.Children.Add(intervalCol);
+        var firstRunCol = new StackPanel { Spacing = 5, Children = { firstRunFieldLabel, _firstRunPicker } };
+        Grid.SetColumn(firstRunCol, 2);
+        topFields.Children.Add(firstRunCol);
 
         var cancelBtn = new ArcButton
         {
@@ -398,14 +426,19 @@ public sealed class AutomationTasksView : UserControl
             return;
         }
 
-        var interval = int.TryParse(_intervalInput.Text?.Trim(), out var mins) && mins > 0
-            ? Math.Clamp(mins, 1, 10080)
-            : 60;
+        var interval = Math.Clamp((int)Math.Round(_intervalInput.Value), 1, 10080);
+        DateTimeOffset? firstRunAt = _firstRunPicker.SelectedDateTime is { } dt
+            ? new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Local))
+            : null;
 
         _nameInput.Text = string.Empty;
         _promptInput.Text = string.Empty;
+        _firstRunPicker.SelectedDateTime = null;
         SetCreateDrawerOpen(false);
-        ShowFeedback($"已添加定时任务「{name}」（每 {interval} 分钟）", () => DshTheme.Success);
+        var scheduleNote = firstRunAt is { } fr
+            ? $"每 {interval} 分钟，首次 {fr.ToLocalTime():MM-dd HH:mm}"
+            : $"每 {interval} 分钟";
+        ShowFeedback($"已添加定时任务「{name}」（{scheduleNote}）", () => DshTheme.Success);
 
         SaveTaskRequested?.Invoke(new ScheduledTaskInfo(
             Id: string.Empty,
@@ -413,7 +446,8 @@ public sealed class AutomationTasksView : UserControl
             Prompt: prompt,
             Workspace: _activeWorkspace,
             IntervalMinutes: interval,
-            Enabled: true));
+            Enabled: true,
+            FirstRunAt: firstRunAt));
     }
 
     private Control BuildTaskCard(ScheduledTaskInfo task)
@@ -462,7 +496,9 @@ public sealed class AutomationTasksView : UserControl
 
         var intervalText = new TextBlock
         {
-            Text = $"每 {task.IntervalMinutes} 分钟",
+            Text = task.FirstRunAt is { } firstRun && task.LastRunAt is null
+                ? $"每 {task.IntervalMinutes} 分钟 · 首次 {firstRun.ToLocalTime():MM-dd HH:mm}"
+                : $"每 {task.IntervalMinutes} 分钟",
             FontSize = 12,
             FontFamily = DshTheme.MonoFont,
             VerticalAlignment = VerticalAlignment.Center,

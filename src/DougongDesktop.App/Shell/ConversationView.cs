@@ -121,12 +121,24 @@ public sealed class ConversationView : UserControl
         public const string Fleet = "fleet";
     }
 
+    /// <summary>由已启用的第三方 DSH 插件注入到会话顶栏的动态视图标签（对应 DSH <c>conversation.view</c> 槽位）。</summary>
+    public sealed record PluginSessionTabEntry(
+        string TabId,
+        string BundleName,
+        string SlotId,
+        string Label,
+        int Order);
+
     private string _activeSessionTab = SessionTabs.Chat;
     private DshBundleInfo? _dshContextBundle;
+    private string? _dshClientHostUrl;
     private string? _activeSessionId;
     private Border? _headerTabsRow;
+    private StackPanel? _sessionTabStrip;
     private TKCode.Arc.Button? _viewsMoreButton;
     private TKCode.Arc.Icons.Lucide.LucideIcon? _viewsMoreIcon;
+    private readonly List<PluginSessionTabEntry> _pluginSessionTabs = [];
+    private readonly DshPluginWebView _pluginTabWebView = new() { IsVisible = false };
     private readonly HashSet<string> _unpinnedSessionTabs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (TKCode.Arc.Button Button, TextBlock Label, Border Indicator)> _sessionTabControls =
         new(StringComparer.Ordinal);
@@ -134,8 +146,14 @@ public sealed class ConversationView : UserControl
     private readonly Dictionary<string, TurnUsageInfo> _turnUsages = new(StringComparer.Ordinal);
     private string? _activeModelName;
 
-    /// <summary>当前中区选中的会话视图（chat / trajectory / context / fleet）。</summary>
+    /// <summary>当前中区选中的会话视图（chat / trajectory / context / fleet / plugin:...）。</summary>
     public string ActiveSessionTab => _activeSessionTab;
+
+    /// <summary>当前已挂载到会话左上角 Tabs 的第三方插件视图列表（如 dsh-image-gen 的「画廊」）。</summary>
+    public IReadOnlyList<PluginSessionTabEntry> PluginSessionTabs => _pluginSessionTabs;
+
+    /// <summary>当前承载第三方插件 <c>conversation.view</c> 槽位的原生 WebView。</summary>
+    public DshPluginWebView PluginTabWebView => _pluginTabWebView;
 
     /// <summary>是否已启用并激活 <c>dsh-context</c> 插件（决定会话顶栏是否展示「上下文」Tab）。</summary>
     public bool IsDshContextTabAvailable =>
@@ -149,6 +167,9 @@ public sealed class ConversationView : UserControl
     {
         if (string.Equals(tabId, SessionTabs.Context, StringComparison.Ordinal) && !IsDshContextTabAvailable)
             return false;
+        if (tabId.StartsWith("plugin:", StringComparison.Ordinal)
+            && !_pluginSessionTabs.Any(t => string.Equals(t.TabId, tabId, StringComparison.Ordinal)))
+            return false;
         return string.Equals(tabId, SessionTabs.Chat, StringComparison.Ordinal) || !_unpinnedSessionTabs.Contains(tabId);
     }
 
@@ -157,7 +178,8 @@ public sealed class ConversationView : UserControl
     {
         if (string.Equals(tabId, SessionTabs.Chat, StringComparison.Ordinal))
             return;
-        if (tabId is not (SessionTabs.Trajectory or SessionTabs.Context or SessionTabs.Fleet))
+        var isPluginTab = _pluginSessionTabs.Any(t => string.Equals(t.TabId, tabId, StringComparison.Ordinal));
+        if (!isPluginTab && tabId is not (SessionTabs.Trajectory or SessionTabs.Context or SessionTabs.Fleet))
             return;
         if (tabId == SessionTabs.Context && !IsDshContextTabAvailable)
             return;
@@ -170,9 +192,12 @@ public sealed class ConversationView : UserControl
         UpdateSessionTabVisuals();
     }
 
-    /// <summary>同步已安装的 DSH 扩展插件运行态，动态开关由 <c>dsh-context</c> 提供的「上下文」会话标签页，并传入 Sidecar Web Client 宿主基址。</summary>
+    /// <summary>同步已安装的 DSH 扩展插件运行态，动态挂载所有 <c>conversation.view</c> 会话标签页（如 dsh-context「上下文」、dsh-image-gen「画廊」）。</summary>
     public void SetActiveDshBundles(IReadOnlyList<DshBundleInfo>? bundles, string? clientHostUrl = null)
     {
+        if (clientHostUrl is not null)
+            _dshClientHostUrl = clientHostUrl;
+
         _dshContextBundle = bundles?.FirstOrDefault(b =>
             string.Equals(b.Name, "dsh-context", StringComparison.OrdinalIgnoreCase)
             && b.Enabled
@@ -180,7 +205,39 @@ public sealed class ConversationView : UserControl
         ContextView.SetBundle(_dshContextBundle);
         if (clientHostUrl is not null)
             ContextView.SetClientHostUrl(clientHostUrl);
-        if (!IsDshContextTabAvailable && _activeSessionTab == SessionTabs.Context)
+
+        _pluginSessionTabs.Clear();
+        if (bundles is { Count: > 0 })
+        {
+            foreach (var b in bundles)
+            {
+                if (!b.Enabled || b.Status is not ("active" or "client-ui-skipped"))
+                    continue;
+                if (string.Equals(b.Name, "dsh-context", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (b.ClientSlots is not { Count: > 0 })
+                    continue;
+
+                foreach (var slot in b.ClientSlots)
+                {
+                    if (!string.Equals(slot.SlotName, "conversation.view", StringComparison.Ordinal))
+                        continue;
+                    var tabId = $"plugin:{b.Name}:{slot.Id}";
+                    var label = !string.IsNullOrWhiteSpace(slot.Label)
+                        ? slot.Label!
+                        : (!string.IsNullOrWhiteSpace(b.Title) ? b.Title! : b.Name);
+                    _pluginSessionTabs.Add(new PluginSessionTabEntry(tabId, b.Name, slot.Id, label, slot.Order));
+                }
+            }
+
+            _pluginSessionTabs.Sort((a, b) => a.Order.CompareTo(b.Order));
+        }
+
+        RebuildSessionTabStrip();
+
+        var activePluginStillExists = !_activeSessionTab.StartsWith("plugin:", StringComparison.Ordinal)
+            || _pluginSessionTabs.Any(t => string.Equals(t.TabId, _activeSessionTab, StringComparison.Ordinal));
+        if ((!IsDshContextTabAvailable && _activeSessionTab == SessionTabs.Context) || !activePluginStillExists)
             SelectSessionTab(SessionTabs.Chat);
         else
             UpdateSessionTabVisuals();
@@ -219,9 +276,50 @@ public sealed class ConversationView : UserControl
     public void SetAgentPresets(IReadOnlyList<AgentPresetInfo> presets)
     {
         _agentPresets = presets ?? [];
-        if (_agentPresetLabel is null) return;
+        if (_agentPresetLabel is not null)
+        {
+            var active = _agentPresets.FirstOrDefault(p => p.IsActive);
+            _agentPresetLabel.Text = FormatAgentPresetName(active);
+        }
+        RefreshHeaderModeLabel();
+    }
+
+    /// <summary>
+    /// 设置当前打开会话锁定的 Agent 模式（对齐 DSH：对话后的会话固定沿用并展示当初创建时选中的模式）。
+    /// 传 null 表示回到空白新会话（使用全局当前选中的预设名作为预备展示）。
+    /// </summary>
+    public void SetSessionAgentPreset(string? presetId, string? presetName)
+    {
+        _sessionAgentPresetId = string.IsNullOrWhiteSpace(presetId) ? null : presetId.Trim();
+        _sessionAgentPresetName = string.IsNullOrWhiteSpace(presetName) ? null : presetName.Trim();
+        RefreshHeaderModeLabel();
+    }
+
+    /// <summary>顶部会话栏当前展示的模式名称（供无头自检核验）。</summary>
+    public string? HeaderModeText => _headerMode?.Text;
+
+    /// <summary>顶部会话栏标题与视图标签是否可见（供无头自检核验空白新会话隐藏顶栏）。</summary>
+    public bool IsHeaderMetaVisible => (_headerTitle?.IsVisible ?? false) || (_headerTabsRow?.IsVisible ?? false);
+
+    private void RefreshHeaderModeLabel()
+    {
+        if (_headerMode is null) return;
+        if (!string.IsNullOrWhiteSpace(_sessionAgentPresetName))
+        {
+            _headerMode.Text = _sessionAgentPresetName;
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(_sessionAgentPresetId))
+        {
+            var matched = _agentPresets.FirstOrDefault(p => string.Equals(p.Id, _sessionAgentPresetId, StringComparison.Ordinal));
+            if (matched is not null)
+            {
+                _headerMode.Text = FormatAgentPresetName(matched);
+                return;
+            }
+        }
         var active = _agentPresets.FirstOrDefault(p => p.IsActive);
-        _agentPresetLabel.Text = FormatAgentPresetName(active);
+        _headerMode.Text = FormatAgentPresetName(active);
     }
 
     private static string FormatAgentPresetName(AgentPresetInfo? preset) =>
@@ -380,6 +478,10 @@ public sealed class ConversationView : UserControl
 
     public ConversationView()
     {
+        // StreamMark 1.3.3+：对对话内 Markdown 图片启用缩略尺寸解码上限（点击灯箱仍加载原图），
+        // 防止 4K 大图占满解码内存并保持消息流排版紧凑。
+        SetValue(StreamMark.Avalonia.Extensions.MarkdownServices.ImageMaxSizeProperty, new Size(560, 380));
+
         _loadEarlierButton = new TKCode.Arc.Button
         {
             Content = "加载更早",
@@ -727,6 +829,12 @@ public sealed class ConversationView : UserControl
         Grid.SetRowSpan(FleetView, 4);
         root.Children.Add(FleetView);
 
+        _pluginTabWebView.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _pluginTabWebView.VerticalAlignment = VerticalAlignment.Stretch;
+        Grid.SetRow(_pluginTabWebView, 1);
+        Grid.SetRowSpan(_pluginTabWebView, 4);
+        root.Children.Add(_pluginTabWebView);
+
         void SyncContentColumnWidth(double centerWidth)
         {
             if (centerWidth <= 0) return;
@@ -821,19 +929,23 @@ public sealed class ConversationView : UserControl
     /// <summary>查询当前本机可用的「在应用中打开」目标列表（由宿主注入，对齐 DSH <c>OPEN_IN_APP_CATALOG</c>）。</summary>
     public Func<IReadOnlyList<DougongDesktop.App.Services.OpenInAppTarget>>? OpenInAppTargetsProvider { get; set; }
 
-    /// <summary>绑定当前会话 Id（供「上下文」Tab 与 dsh-context 实时投影配对）。</summary>
+    /// <summary>绑定当前会话 Id（供「上下文」及第三方插件 <c>conversation.view</c> Tab 实时配对）。</summary>
     public void SetActiveSessionId(string? sessionId)
     {
         _activeSessionId = sessionId;
         RefreshContextPanelSummary();
+        if (_activeSessionTab.StartsWith("plugin:", StringComparison.Ordinal))
+            _pluginTabWebView.UpdateSessionId(sessionId);
     }
 
-    /// <summary>切换中区标签页（chat / trajectory / context / fleet）。</summary>
+    /// <summary>切换中区标签页（chat / trajectory / context / fleet / plugin:...）。</summary>
     public void SelectSessionTab(string tabId)
     {
         if (tabId == SessionTabs.Context && !IsDshContextTabAvailable)
             tabId = SessionTabs.Chat;
-        if (tabId is not (SessionTabs.Chat or SessionTabs.Trajectory or SessionTabs.Context or SessionTabs.Fleet))
+
+        var pluginEntry = _pluginSessionTabs.FirstOrDefault(t => string.Equals(t.TabId, tabId, StringComparison.Ordinal));
+        if (pluginEntry is null && tabId is not (SessionTabs.Chat or SessionTabs.Trajectory or SessionTabs.Context or SessionTabs.Fleet))
             tabId = SessionTabs.Chat;
 
         _activeSessionTab = tabId;
@@ -845,9 +957,19 @@ public sealed class ConversationView : UserControl
         TrajectoryView.IsVisible = tabId == SessionTabs.Trajectory;
         ContextView.IsVisible = tabId == SessionTabs.Context;
         FleetView.IsVisible = tabId == SessionTabs.Fleet;
+        _pluginTabWebView.IsVisible = pluginEntry is not null;
 
         UpdateSessionTabVisuals();
-        if (tabId == SessionTabs.Context)
+        if (pluginEntry is not null)
+        {
+            _pluginTabWebView.LoadSlot(
+                _dshClientHostUrl,
+                pluginEntry.BundleName,
+                "conversation.view",
+                pluginEntry.SlotId,
+                _activeSessionId);
+        }
+        else if (tabId == SessionTabs.Context)
         {
             RefreshContextPanelSummary();
             ContextTabActivated?.Invoke();
@@ -1408,6 +1530,9 @@ public sealed class ConversationView : UserControl
         SelectSessionTab(SessionTabs.Chat);
         _emptyHint.IsVisible = true;
         _hasSessionTitle = false;
+        _sessionAgentPresetId = null;
+        _sessionAgentPresetName = null;
+        RefreshHeaderModeLabel();
         SyncHeaderChrome();
         _stickToBottom = true;
         _scrollToBottom.IsVisible = false;
@@ -1989,16 +2114,6 @@ public sealed class ConversationView : UserControl
     public void SetPresentation(ChatPresentationPolicy policy)
     {
         _presentation = policy;
-        if (_headerMode is not null)
-        {
-            _headerMode.Text = policy.Mode switch
-            {
-                TranscriptViewMode.Compact => "紧凑模式",
-                TranscriptViewMode.Detailed => "详细模式",
-                TranscriptViewMode.Verbose => "完整模式",
-                _ => "标准模式",
-            };
-        }
         Refresh();
     }
 
@@ -2006,8 +2121,11 @@ public sealed class ConversationView : UserControl
     public void SetHeaderTitle(string? title)
     {
         if (_headerTitle is null) return;
-        _hasSessionTitle = !string.IsNullOrWhiteSpace(title);
-        var label = _hasSessionTitle ? title!.Trim() : "会话";
+        var trimmed = title?.Trim();
+        // 对齐 DSH：空白新会话（null 或占位标题「新会话」）不触发展开顶栏标题与 Tab 条
+        _hasSessionTitle = !string.IsNullOrWhiteSpace(trimmed)
+            && !string.Equals(trimmed, "新会话", StringComparison.Ordinal);
+        var label = _hasSessionTitle ? trimmed! : "会话";
         _headerTitle.Text = label;
         SyncHeaderChrome();
     }
@@ -2282,8 +2400,14 @@ public sealed class ConversationView : UserControl
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        DshTheme.Bind(turnChevron, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
-        DshTheme.Bind(turnText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+        var turnStatusColor = turn.TurnStatus switch
+        {
+            TurnStatus.Failed => (Func<Color>)(() => DshTheme.Danger),
+            TurnStatus.Cancelled => () => DshTheme.WarningText,
+            _ => () => DshTheme.LabelSecondary,
+        };
+        DshTheme.Bind(turnChevron, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, turnStatusColor);
+        DshTheme.Bind(turnText, TextBlock.ForegroundProperty, turnStatusColor);
 
         var control = new Avalonia.Controls.Button
         {
@@ -2306,17 +2430,19 @@ public sealed class ConversationView : UserControl
         };
         AutomationProperties.SetName(control, $"{TurnControlText(turn)}，点击展开或收起过程");
 
+        var isTurnOpen = bodyOpen;
+        var turnCollapseGen = 0;
         control.Click += (_, _) =>
         {
-            var nowOpen = !body.IsVisible;
+            var nowOpen = !isTurnOpen;
+            isTurnOpen = nowOpen;
             // 用户主动展开折叠块时解除自动贴底，避免刚点开就被拉回底部
             if (nowOpen) _stickToBottom = false;
             _expandedTurns.Remove(key);
             _collapsedTurns.Remove(key);
             (nowOpen ? _expandedTurns : _collapsedTurns).Add(key);
-            body.IsVisible = nowOpen;
-            body.Opacity = nowOpen ? 1 : 0;
             turnChevronRotate.Angle = nowOpen ? 90 : 0;
+            ToggleFoldBodyAnimated(body, nowOpen, () => ++turnCollapseGen, () => turnCollapseGen);
         };
 
         var root = new StackPanel { Children = { control, body } };
@@ -2435,28 +2561,71 @@ public sealed class ConversationView : UserControl
         };
         AutomationProperties.SetName(header, $"{groupLabel.Text}，点击展开或收起");
 
+        var isGroupOpen = bodyOpen;
+        var groupCollapseGen = 0;
         header.Click += (_, _) =>
         {
             // 记录的是"用户把这一组拨到哪边"，不是"翻转当前可见性"。
             // 只翻 IsVisible 会在下次 Refresh（新消息到达）时被默认值覆盖回去——
             // 也就是用户刚展开的组自己又合上了。
             var key = GroupKey(group);
-            var nowOpen = !body.IsVisible;
+            var nowOpen = !isGroupOpen;
+            isGroupOpen = nowOpen;
             if (nowOpen) _stickToBottom = false;
 
             _expandedGroups.Remove(key);
             _collapsedGroups.Remove(key);
             (nowOpen ? _expandedGroups : _collapsedGroups).Add(key);
 
-            body.IsVisible = nowOpen;
-            body.Opacity = nowOpen ? 1 : 0;
             groupChevronRotate.Angle = nowOpen ? 90 : 0;
+            ToggleFoldBodyAnimated(body, nowOpen, () => ++groupCollapseGen, () => groupCollapseGen);
         };
 
         var root = new StackPanel { Children = { header, body } };
         foreach (var item in promoted)
             root.Children.Add(BuildItem(item));
         return root;
+    }
+
+    /// <summary>
+    /// 折叠体平滑显隐：展开时先挂入布局树再下一帧淡入；收起时先播完 95ms 淡出再隐藏，避免同步设 IsVisible=false 吞掉退出动画。
+    /// 减弱动效开启或控件未挂载视觉树时同步切换。
+    /// </summary>
+    private static void ToggleFoldBodyAnimated(
+        Control body,
+        bool nowOpen,
+        Func<int> nextGeneration,
+        Func<int> currentGeneration)
+    {
+        var gen = nextGeneration();
+        if (DshMotion.ReducedMotion || !body.IsAttachedToVisualTree())
+        {
+            body.IsVisible = nowOpen;
+            body.Opacity = nowOpen ? 1 : 0;
+            return;
+        }
+
+        if (nowOpen)
+        {
+            body.Opacity = 0;
+            body.IsVisible = true;
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (currentGeneration() != gen) return;
+                body.Opacity = 1;
+            }, Avalonia.Threading.DispatcherPriority.Render);
+            return;
+        }
+
+        body.Opacity = 0;
+        var timer = new Avalonia.Threading.DispatcherTimer { Interval = DshMotion.Fast };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (currentGeneration() != gen) return;
+            body.IsVisible = false;
+        };
+        timer.Start();
     }
 
     /// <summary>组的稳定标识：由成员 Id 拼成，重算后同一组得到同一个键。</summary>
@@ -2520,7 +2689,18 @@ public sealed class ConversationView : UserControl
             ? _scroll.Offset.Y
             : (double?)null;
 
-        _liveMarkdownStreams.Clear();
+        // 仅清理已不再流式或已移出列表的过期流，保留活跃中的 MarkdownStream 实例，
+        // 避免任意其他条目触发 Refresh() 时把正在输出的文本销毁重建并从第 1 个字重新打字机重播。
+        if (_liveMarkdownStreams.Count > 0)
+        {
+            var activeStreamingIds = _items
+                .OfType<AssistantMessageItem>()
+                .Where(a => a.IsStreaming)
+                .Select(a => a.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var staleId in _liveMarkdownStreams.Keys.Where(id => !activeStreamingIds.Contains(id)).ToArray())
+                _liveMarkdownStreams.Remove(staleId);
+        }
         RebuildRoots();
         var snapshot = _roots.ToArray();
         _programmaticScroll = true;
@@ -2593,6 +2773,8 @@ public sealed class ConversationView : UserControl
     /// </remarks>
     private Control? _headerTools;
     private bool _hasSessionTitle;
+    private string? _sessionAgentPresetId;
+    private string? _sessionAgentPresetName;
     private double _leadingChromeInset;
     private bool _rightbarOpen;
 
@@ -2828,62 +3010,25 @@ public sealed class ConversationView : UserControl
         Grid.SetColumn(tools, 2);
         titleRow.Children.Add(tools);
 
-        // ── 第 2 行：会话视图标签栏（对话 | 轨迹 | 编队 + 旁边的「…」更多视图按钮，1:1 对齐 DSH ConversationSession.tsx）──
-        var tabStrip = new StackPanel
+        // ── 第 2 行：会话视图标签栏（对话 | 轨迹 | 上下文 | 插件视图(如画廊) | 编队 + 旁边的「…」更多视图按钮，1:1 对齐 DSH）──
+        _sessionTabStrip = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 28,
             VerticalAlignment = VerticalAlignment.Bottom,
         };
 
-        var tabDefs = new (string Id, string Label)[]
+        var builtInTabs = new (string Id, string Label)[]
         {
             (SessionTabs.Chat, "对话"),
             (SessionTabs.Trajectory, "轨迹"),
             (SessionTabs.Context, "上下文"),
             (SessionTabs.Fleet, "编队"),
         };
-
         _sessionTabControls.Clear();
-        foreach (var (tabId, tabLabel) in tabDefs)
-        {
-            var capturedId = tabId;
-            var labelBlock = new TextBlock
-            {
-                Text = tabLabel,
-                FontSize = 13,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, 8),
-            };
-            var indicator = new Border
-            {
-                Height = 2,
-                CornerRadius = new CornerRadius(1),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Bottom,
-            };
-            var tabStack = new StackPanel
-            {
-                Orientation = Orientation.Vertical,
-                Children = { labelBlock, indicator },
-            };
-            var tabBtn = new TKCode.Arc.Button
-            {
-                Variant = ButtonVariant.Ghost,
-                Size = ControlSize.Small,
-                MinWidth = 0,
-                MinHeight = 0,
-                Height = 32,
-                Padding = new Thickness(2, 2, 2, 0),
-                CornerRadius = new CornerRadius(4),
-                Content = tabStack,
-            };
-            AutomationProperties.SetAutomationId(tabBtn, $"ConversationTab_{tabId}");
-            AutomationProperties.SetName(tabBtn, tabLabel);
-            tabBtn.Click += (_, _) => SelectSessionTab(capturedId);
-            _sessionTabControls[tabId] = (tabBtn, labelBlock, indicator);
-            tabStrip.Children.Add(tabBtn);
-        }
+        foreach (var (tabId, tabLabel) in builtInTabs)
+            _sessionTabStrip.Children.Add(CreateSessionTabControl(tabId, tabLabel));
+        SyncPluginSessionTabsInStrip();
 
         // 紧邻标签右侧的「…」按钮（对齐 DSH ConversationRoot.module.css .viewsMore 22×22 + EntryMenuContent.tsx）
         _viewsMoreIcon = new TKCode.Arc.Icons.Lucide.LucideIcon
@@ -2916,7 +3061,7 @@ public sealed class ConversationView : UserControl
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Bottom,
-            Children = { tabStrip, _viewsMoreButton },
+            Children = { _sessionTabStrip, _viewsMoreButton },
         };
 
         _headerTabsRow = new Border
@@ -2932,6 +3077,74 @@ public sealed class ConversationView : UserControl
             Orientation = Orientation.Vertical,
             Children = { titleRow, _headerTabsRow },
         };
+    }
+
+    private Control CreateSessionTabControl(string tabId, string tabLabel)
+    {
+        var capturedId = tabId;
+        var labelBlock = new TextBlock
+        {
+            Text = tabLabel,
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 8),
+        };
+        var indicator = new Border
+        {
+            Height = 2,
+            CornerRadius = new CornerRadius(1),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Bottom,
+        };
+        var tabStack = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Children = { labelBlock, indicator },
+        };
+        var tabBtn = new TKCode.Arc.Button
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            MinWidth = 0,
+            MinHeight = 0,
+            Height = 32,
+            Padding = new Thickness(2, 2, 2, 0),
+            CornerRadius = new CornerRadius(4),
+            Content = tabStack,
+        };
+        AutomationProperties.SetAutomationId(tabBtn, $"ConversationTab_{tabId}");
+        AutomationProperties.SetName(tabBtn, tabLabel);
+        tabBtn.Click += (_, _) => SelectSessionTab(capturedId);
+        _sessionTabControls[tabId] = (tabBtn, labelBlock, indicator);
+        return tabBtn;
+    }
+
+    private void RebuildSessionTabStrip() => SyncPluginSessionTabsInStrip();
+
+    private void SyncPluginSessionTabsInStrip()
+    {
+        if (_sessionTabStrip is null) return;
+
+        // 原地保留 4 颗内置 Tab 按钮（避免重建丢失焦点/引用），仅动态增删第三方插件 Tab（插入在「编队」之前）
+        var oldPluginKeys = _sessionTabControls.Keys
+            .Where(k => k.StartsWith("plugin:", StringComparison.Ordinal))
+            .ToArray();
+        foreach (var k in oldPluginKeys)
+        {
+            if (_sessionTabControls.Remove(k, out var tuple))
+                _sessionTabStrip.Children.Remove(tuple.Button);
+        }
+
+        var insertIndex = _sessionTabControls.TryGetValue(SessionTabs.Fleet, out var fleetTuple)
+            ? _sessionTabStrip.Children.IndexOf(fleetTuple.Button)
+            : _sessionTabStrip.Children.Count;
+        if (insertIndex < 0) insertIndex = _sessionTabStrip.Children.Count;
+
+        foreach (var pluginTab in _pluginSessionTabs)
+        {
+            var ctrl = CreateSessionTabControl(pluginTab.TabId, pluginTab.Label);
+            _sessionTabStrip.Children.Insert(insertIndex++, ctrl);
+        }
     }
 
     private void UpdateSessionTabVisuals()
@@ -2970,6 +3183,8 @@ public sealed class ConversationView : UserControl
         };
         if (IsDshContextTabAvailable)
             optionalList.Add((SessionTabs.Context, "上下文"));
+        foreach (var pluginTab in _pluginSessionTabs)
+            optionalList.Add((pluginTab.TabId, pluginTab.Label));
         optionalList.Add((SessionTabs.Fleet, "编队"));
         var optionalTabs = optionalList.ToArray();
 
@@ -3568,12 +3783,13 @@ public sealed class ConversationView : UserControl
         {
             Text = item.Text,
             TextWrapping = TextWrapping.Wrap,
-            FontSize = 14,
+            FontSize = 13.5,
+            LineHeight = 21,
         });
 
         var bubble = new Border
         {
-            Padding = new Thickness(16, 10),
+            Padding = new Thickness(14, 9),
             CornerRadius = new CornerRadius(Columns.RadiusXl),
             HorizontalAlignment = HorizontalAlignment.Right,
             Child = bodyStack,
@@ -3643,16 +3859,39 @@ public sealed class ConversationView : UserControl
 
     private Control BuildAssistantMessage(AssistantMessageItem item)
     {
+        // 对齐 DSH 桌面端对话正文排印比例（保持 new Markdown() 默认代码块服务，同时收紧默认 16px 正文至 13.5px）
         var markdown = new Markdown();
+        markdown.FontSize = 13.5;
+        markdown.LineHeight = 22;
+        markdown.BlockSpacing = 10;
 
         if (item.IsStreaming)
         {
-            // 流式：用 Stream 属性拿"只解析增量"的能力，并登记供 Update() 就地 Push 而不重建整表。
-            var stream = new StreamMark.Avalonia.MarkdownStream(
-                pacing: default, smooth: true, fadeDuration: null, profile: default);
-            markdown.Stream = stream;
-            stream.Push(item.Text);
-            _liveMarkdownStreams[item.Id] = (stream, item.Text);
+            // 优先复用已有 MarkdownStream 实例（TKCode.Arc.Markdown 支持流跨控件生命周期挂载），
+            // 防止列表刷新重建容器时从第 1 个字重新打字机重播；仅首次创建且已有较长快照时立即 Flush 积压。
+            if (_liveMarkdownStreams.TryGetValue(item.Id, out var existing)
+                && item.Text.StartsWith(existing.RenderedText, StringComparison.Ordinal))
+            {
+                markdown.Stream = existing.Stream;
+                if (item.Text.Length > existing.RenderedText.Length)
+                {
+                    existing.Stream.Push(item.Text[existing.RenderedText.Length..]);
+                    _liveMarkdownStreams[item.Id] = (existing.Stream, item.Text);
+                }
+            }
+            else
+            {
+                var stream = new StreamMark.Avalonia.MarkdownStream(
+                    pacing: default, smooth: true, fadeDuration: null, profile: default);
+                markdown.Stream = stream;
+                if (item.Text.Length > 0)
+                {
+                    stream.Push(item.Text);
+                    if (item.Text.Length > 32)
+                        stream.Flush();
+                }
+                _liveMarkdownStreams[item.Id] = (stream, item.Text);
+            }
         }
         else
         {
@@ -3949,16 +4188,27 @@ public sealed class ConversationView : UserControl
     private void ShowAgentPresetMenu(Control anchor)
     {
         Flyout? flyout = null;
-        var content = BuildAgentPresetMenuContent(closeMenu: () => flyout?.Hide());
+        Avalonia.Controls.Button? activeBtn = null;
+        var content = BuildAgentPresetMenuContent(
+            closeMenu: () => flyout?.Hide(),
+            onActiveButtonResolved: btn => activeBtn = btn);
         flyout = DshPopupSurface.CreateFlyout(content, PlacementMode.BottomEdgeAlignedLeft);
+        flyout.Opened += (_, _) =>
+        {
+            // 对齐 DSH Menu：弹出时将无蓝框初始焦点落到当前已选中项，防止 Avalonia 默认聚焦第 1 项造成高亮错位
+            if (activeBtn is not null)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => activeBtn.Focus(NavigationMethod.Unspecified));
+        };
         flyout.ShowAt(anchor);
     }
 
     /// <summary>
     /// 构建 DSH 风格的 Agent 模式两行菜单（对齐 <c>AgentPresetSeat.tsx:167-189</c> 与
-    /// <c>AgentPresetSeat.module.css:126-144</c>：名称 + 描述双行、选中项右侧勾选标记）。
+    /// <c>AgentPresetSeat.module.css:126-144</c>：名称 + 描述双行、当前激活项高亮与右侧勾选标记、支持 ↑/↓/Esc 键盘导航）。
     /// </summary>
-    public Control BuildAgentPresetMenuContent(Action closeMenu)
+    public Control BuildAgentPresetMenuContent(
+        Action closeMenu,
+        Action<Avalonia.Controls.Button>? onActiveButtonResolved = null)
     {
         var list = new StackPanel { Spacing = 2, Width = 304 };
         var presets = _agentPresets.Count > 0
@@ -3970,6 +4220,9 @@ public sealed class ConversationView : UserControl
                 SystemPrompt: string.Empty,
                 IsBuiltIn: true,
                 IsActive: true)];
+
+        var optionButtons = new List<Avalonia.Controls.Button>(presets.Count);
+        Avalonia.Controls.Button? activeOptionBtn = null;
 
         foreach (var preset in presets)
         {
@@ -4025,16 +4278,73 @@ public sealed class ConversationView : UserControl
             var itemBtn = DshPopupSurface.CreateMenuItem(
                 content: rowGrid,
                 minHeight: 0,
-                padding: new Thickness(10, 7));
+                padding: new Thickness(10, 7),
+                isSelected: preset.IsActive);
             AutomationProperties.SetAutomationId(itemBtn, $"DshAgentPresetOption:{preset.Id}");
             var presetId = preset.Id;
+            itemBtn.PointerEntered += (_, _) =>
+            {
+                if (optionButtons.Any(b => b.IsFocused && !ReferenceEquals(b, itemBtn)))
+                    itemBtn.Focus(NavigationMethod.Pointer);
+            };
             itemBtn.Click += (_, _) =>
             {
+                if (_agentPresets.Count > 0)
+                {
+                    _agentPresets = _agentPresets
+                        .Select(p => p with { IsActive = string.Equals(p.Id, presetId, StringComparison.Ordinal) })
+                        .ToArray();
+                    if (_agentPresetLabel is not null)
+                        _agentPresetLabel.Text = FormatAgentPresetName(_agentPresets.FirstOrDefault(p => p.IsActive));
+                    RefreshHeaderModeLabel();
+                }
                 closeMenu();
                 AgentPresetSelected?.Invoke(presetId);
             };
+            if (preset.IsActive)
+                activeOptionBtn = itemBtn;
+            optionButtons.Add(itemBtn);
             list.Children.Add(itemBtn);
         }
+
+        list.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                closeMenu();
+                return;
+            }
+            if (optionButtons.Count == 0) return;
+
+            var currentIdx = optionButtons.FindIndex(b => b.IsFocused);
+            if (e.Key == Key.Down)
+            {
+                e.Handled = true;
+                var next = currentIdx < 0 ? 0 : (currentIdx + 1) % optionButtons.Count;
+                optionButtons[next].Focus(NavigationMethod.Directional);
+            }
+            else if (e.Key == Key.Up)
+            {
+                e.Handled = true;
+                var prev = currentIdx <= 0 ? optionButtons.Count - 1 : currentIdx - 1;
+                optionButtons[prev].Focus(NavigationMethod.Directional);
+            }
+            else if (e.Key == Key.Home)
+            {
+                e.Handled = true;
+                optionButtons[0].Focus(NavigationMethod.Directional);
+            }
+            else if (e.Key == Key.End)
+            {
+                e.Handled = true;
+                optionButtons[^1].Focus(NavigationMethod.Directional);
+            }
+        };
+
+        var resolvedInitial = activeOptionBtn ?? optionButtons.FirstOrDefault();
+        if (resolvedInitial is not null)
+            onActiveButtonResolved?.Invoke(resolvedInitial);
 
         return list;
     }
@@ -4306,7 +4616,32 @@ public sealed class ConversationView : UserControl
         _ => item.ToolName,
     };
 
-    private static Control BuildPlan(PlanItem item)
+    private static readonly AgentPlanLabels ChinesePlanLabels = new()
+    {
+        Heading = "实施计划",
+        StepCount = n => $"{n} 步",
+        TitlePlaceholder = "输入步骤内容…",
+        EmptyPlan = "暂无计划步骤",
+        AddStep = "添加步骤",
+        KeepPlanning = "继续完善",
+        Approve = "同意并开始执行",
+        Pause = "暂停",
+        Resume = "继续",
+        Retry = "重试",
+        Skip = "跳过",
+        StartOver = "重新规划",
+        StatePending = "待执行",
+        StateActive = "进行中",
+        StateDone = "已完成",
+        StateFailed = "失败",
+        StateSkipped = "已跳过",
+        Working = n => $"正在执行第 {n} 步…",
+        Paused = n => $"已暂停于第 {n} 步",
+        Failed = n => $"第 {n} 步执行失败",
+        DoneIn = duration => $"已完成（{duration}）",
+    };
+
+    private Control BuildPlan(PlanItem item)
     {
         var steps = new Avalonia.Collections.AvaloniaList<AgentPlanStep>();
         foreach (var step in item.Steps)
@@ -4318,11 +4653,81 @@ public sealed class ConversationView : UserControl
             });
         }
 
+        // 受控模式（必须显式指定 Status，否则 AgentPlan 落入无回调的内置演示模拟模式）
+        var allCompleted = item.Steps.Count > 0
+            && item.Steps.All(s => string.Equals(s.Status, "completed", StringComparison.OrdinalIgnoreCase));
+        var anyStarted = item.Steps.Any(s =>
+            string.Equals(s.Status, "in_progress", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(s.Status, "completed", StringComparison.OrdinalIgnoreCase));
+        var hasApprovedDecision = _planReviewDecisions.TryGetValue(item.Id, out var decision) && decision == "approved";
+
+        var initialStatus = allCompleted
+            ? AgentPlanStatus.Done
+            : (hasApprovedDecision || anyStarted)
+                ? AgentPlanStatus.Running
+                : AgentPlanStatus.Draft;
+
+        var plan = new AgentPlan
+        {
+            Steps = steps,
+            Status = initialStatus,
+            Labels = ChinesePlanLabels,
+        };
+        AutomationProperties.SetAutomationId(plan, $"AgentPlanCard_{item.Id}");
+
+        var capturedPlanId = item.Id;
+        plan.Approved += (_, e) =>
+        {
+            _planReviewDecisions[capturedPlanId] = "approved";
+            plan.Status = AgentPlanStatus.Running;
+            var approvedSteps = e.Steps.Count > 0 ? e.Steps : plan.Steps;
+            PlanReviewApproved?.Invoke(FormatAgentPlanSteps(approvedSteps));
+        };
+        plan.KeepPlanningRequested += (_, _) =>
+        {
+            _planReviewDecisions[capturedPlanId] = "revised";
+            PlanReviewRevisionRequested?.Invoke(FormatAgentPlanSteps(plan.Steps));
+        };
+        plan.PauseChanged += (_, e) =>
+        {
+            if (e.IsPaused)
+            {
+                plan.Status = AgentPlanStatus.Paused;
+                if (_turnRunning)
+                    StopRequested?.Invoke();
+            }
+            else
+            {
+                plan.Status = AgentPlanStatus.Running;
+                if (!_turnRunning)
+                    PlanReviewApproved?.Invoke(FormatAgentPlanSteps(plan.Steps));
+            }
+        };
+        plan.StartOverRequested += (_, _) =>
+        {
+            _planReviewDecisions.Remove(capturedPlanId);
+            plan.Status = AgentPlanStatus.Draft;
+            PlanReviewRevisionRequested?.Invoke(FormatAgentPlanSteps(plan.Steps));
+        };
+
         return new Border
         {
             Margin = new Thickness(ConversationMetrics.Gutter, 6),
-            Child = new AgentPlan { Steps = steps },
+            Child = plan,
         };
+    }
+
+    private static string FormatAgentPlanSteps(IEnumerable<AgentPlanStep> steps)
+    {
+        var lines = new List<string>();
+        var idx = 0;
+        foreach (var s in steps)
+        {
+            var title = s.Title?.Trim();
+            if (string.IsNullOrEmpty(title)) continue;
+            lines.Add($"{++idx}. {title}");
+        }
+        return string.Join("\n", lines);
     }
 
     private static AgentPlanStepState MapStepState(string status) => status switch

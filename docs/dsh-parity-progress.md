@@ -21,7 +21,7 @@
 
 最后更新：2026-11-30
 
-**基线**：dsh `0.2.2-rc.3`（commit `39163dd3`）· TKCode.Arc `1.3.2-preview.6` · SDK `0.2.0-alpha.1`
+**基线**：dsh `0.2.2-rc.3`（commit `39163dd3`）· TKCode.Arc `1.3.4` · Avalonia `12.2.1` · SDK `0.2.0-alpha.6`
 
 ---
 

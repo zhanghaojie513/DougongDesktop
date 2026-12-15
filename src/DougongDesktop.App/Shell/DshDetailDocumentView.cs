@@ -101,14 +101,14 @@ internal static class DshDetailDocumentView
             var isFirst = i == 0;
             Control? ctrl = block switch
             {
-                HeadingBlock h => BuildHeadingBlock(h, isFirst),
-                ParagraphBlock p => BuildParagraphBlock(p, isFirst),
-                BlockquoteBlock q => BuildBlockquoteBlock(q, isFirst),
-                ListBlock l => BuildListBlock(l, isFirst),
+                HeadingBlock h => BuildHeadingBlock(h, isFirst, markdown),
+                ParagraphBlock p => BuildParagraphBlock(p, isFirst, markdown),
+                BlockquoteBlock q => BuildBlockquoteBlock(q, isFirst, markdown),
+                ListBlock l => BuildListBlock(l, isFirst, markdown),
                 HrBlock => BuildHrBlock(isFirst),
                 CodeBlock c => WrapMargin(BuildCodeBlock(c.Language, c.Code), isFirst ? 0 : 14),
                 ImageBlock img => WrapMargin(BuildImageBlock(img.Alt, img.Source, img.LinkHref, packageDir, onImageClick, maxWidth: 640, maxHeight: 360), isFirst ? 0 : 12),
-                TableBlock t => WrapMargin(BuildTableBlock(t, packageDir, onImageClick), isFirst ? 0 : 14),
+                TableBlock t => WrapMargin(BuildTableBlock(t, packageDir, onImageClick, markdown), isFirst ? 0 : 14),
                 _ => null,
             };
             if (ctrl is not null)
@@ -295,7 +295,7 @@ internal static class DshDetailDocumentView
 
     // ── 块级渲染（1:1 对齐 DSH _markdown_13jw0_ CSS）───────────
 
-    private static Control BuildHeadingBlock(HeadingBlock h, bool isFirst)
+    private static Control BuildHeadingBlock(HeadingBlock h, bool isFirst, string fullMarkdown)
     {
         var (fontSize, topMargin) = h.Level switch
         {
@@ -306,27 +306,27 @@ internal static class DshDetailDocumentView
             _ => (13.5, 12.0),
         };
         // 全宽 Stretch，彻底杜绝 emoji 标题（如 ## ❤️ 赞助商）在窄测量框下被异常折成两行；且对齐 DSH 无多余底边横线
-        var tb = BuildRichTextBlock(h.Text, fontSize: fontSize, baseWeight: FontWeight.SemiBold, isMuted: false);
+        var tb = BuildRichTextBlock(h.Text, fontSize: fontSize, baseWeight: FontWeight.SemiBold, isMuted: false, fullMarkdown: fullMarkdown);
         tb.HorizontalAlignment = HorizontalAlignment.Stretch;
         tb.Margin = new Thickness(0, isFirst ? 0 : topMargin, 0, 4);
         AutomationProperties.SetAutomationId(tb, $"DshDetailDocHeadingH{h.Level}");
         return tb;
     }
 
-    private static Control BuildParagraphBlock(ParagraphBlock p, bool isFirst)
+    private static Control BuildParagraphBlock(ParagraphBlock p, bool isFirst, string fullMarkdown)
     {
-        var tb = BuildRichTextBlock(p.Text, fontSize: 13.5, baseWeight: FontWeight.Normal, isMuted: false);
+        var tb = BuildRichTextBlock(p.Text, fontSize: 13.5, baseWeight: FontWeight.Normal, isMuted: false, fullMarkdown: fullMarkdown);
         tb.HorizontalAlignment = HorizontalAlignment.Stretch;
         tb.Margin = new Thickness(0, isFirst ? 0 : 10, 0, 0);
         return tb;
     }
 
-    private static Control BuildBlockquoteBlock(BlockquoteBlock q, bool isFirst)
+    private static Control BuildBlockquoteBlock(BlockquoteBlock q, bool isFirst, string fullMarkdown)
     {
         var inner = new StackPanel { Spacing = 6 };
         foreach (var line in q.Lines)
         {
-            var tb = BuildRichTextBlock(line, fontSize: 13.5, baseWeight: FontWeight.Normal, isMuted: false);
+            var tb = BuildRichTextBlock(line, fontSize: 13.5, baseWeight: FontWeight.Normal, isMuted: false, fullMarkdown: fullMarkdown);
             tb.HorizontalAlignment = HorizontalAlignment.Stretch;
             inner.Children.Add(tb);
         }
@@ -341,7 +341,7 @@ internal static class DshDetailDocumentView
         return border;
     }
 
-    private static Control BuildListBlock(ListBlock list, bool isFirst)
+    private static Control BuildListBlock(ListBlock list, bool isFirst, string fullMarkdown)
     {
         var stack = new StackPanel
         {
@@ -360,7 +360,7 @@ internal static class DshDetailDocumentView
             };
             DshTheme.Bind(markerTb, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
 
-            var bodyTb = BuildRichTextBlock(text, fontSize: 13.5, baseWeight: FontWeight.Normal, isMuted: false);
+            var bodyTb = BuildRichTextBlock(text, fontSize: 13.5, baseWeight: FontWeight.Normal, isMuted: false, fullMarkdown: fullMarkdown);
             bodyTb.HorizontalAlignment = HorizontalAlignment.Stretch;
 
             var row = new Grid
@@ -389,16 +389,18 @@ internal static class DshDetailDocumentView
         return hr;
     }
 
-    // ── 递归行内富文本（DSH 蓝色高亮链接 + 代码胶囊 + 零字形裁切）──
+    // ── 递归行内富文本（可选中复制 + DSH 蓝色高亮链接 + 代码高亮 Run + 零字形裁切）──
 
-    private static TextBlock BuildRichTextBlock(
+    private static SelectableTextBlock BuildRichTextBlock(
         string text,
         double fontSize,
         FontWeight baseWeight,
-        bool isMuted)
+        bool isMuted,
+        string fullMarkdown)
     {
-        // 不设紧绷固定 LineHeight，避免 InlineUIContainer 导致底部字形（g/p/。）被裁切；用 Padding 保证行上下留白
-        var tb = new TextBlock
+        // 使用 SelectableTextBlock 对齐 DSH DetailDocument：详情滚动区内所有正文/标题/列表/表格均支持鼠标划选、⌘C 与右键复制；
+        // 不设紧绷固定 LineHeight，避免 InlineUIContainer 导致底部字形（g/p/。）被裁切
+        var tb = new SelectableTextBlock
         {
             FontSize = fontSize,
             FontWeight = baseWeight,
@@ -408,11 +410,13 @@ internal static class DshDetailDocumentView
             Inlines = new InlineCollection(),
         };
         DshTheme.Bind(tb, TextBlock.ForegroundProperty, () => isMuted ? DshTheme.LabelSecondary : DshTheme.LabelPrimary);
-        AppendRichInlines(tb.Inlines, text, fontSize, bold: baseWeight >= FontWeight.SemiBold, italic: false);
+        DshPopupSurface.AttachSelectableTextMenu(tb, copyAllText: fullMarkdown, copyAllLabel: "复制文档全文");
+        AppendRichInlines(tb, tb.Inlines, text, fontSize, bold: baseWeight >= FontWeight.SemiBold, italic: false);
         return tb;
     }
 
     private static void AppendRichInlines(
+        SelectableTextBlock owner,
         InlineCollection inlines,
         string text,
         double fontSize,
@@ -435,7 +439,7 @@ internal static class DshDetailDocumentView
             else if (m.Groups["bold"].Success)
             {
                 // 递归解析粗体内部的链接/行内代码，例如 **最佳 [DeepSeek Harness 插件](https://...)**
-                AppendRichInlines(inlines, m.Groups["btext"].Value, fontSize, bold: true, italic: italic);
+                AppendRichInlines(owner, inlines, m.Groups["btext"].Value, fontSize, bold: true, italic: italic);
             }
             else if (m.Groups["link"].Success)
             {
@@ -447,7 +451,18 @@ internal static class DshDetailDocumentView
             }
             else if (m.Groups["code"].Success)
             {
-                inlines.Add(CreateInlineCodePill(m.Groups["ctext"].Value, fontSize, href: null));
+                // 非链接行内代码使用带底色 Run 而非 InlineUIContainer，确保鼠标跨代码词划选复制时完整保留代码文本
+                var codeRun = new Run(m.Groups["ctext"].Value)
+                {
+                    FontFamily = DshTheme.MonoFont,
+                    FontSize = Math.Max(11, fontSize * 0.875),
+                };
+                DshTheme.Bind(owner, () =>
+                {
+                    codeRun.Background = DshTheme.Brush(DshTheme.Layer2);
+                    codeRun.Foreground = DshTheme.Brush(DshTheme.LabelPrimary);
+                });
+                inlines.Add(codeRun);
             }
             else if (m.Groups["strike"].Success)
             {
@@ -457,7 +472,7 @@ internal static class DshDetailDocumentView
             }
             else if (m.Groups["italic"].Success)
             {
-                AppendRichInlines(inlines, m.Groups["itext"].Value, fontSize, bold: bold, italic: true);
+                AppendRichInlines(owner, inlines, m.Groups["itext"].Value, fontSize, bold: bold, italic: true);
             }
 
             pos = m.Index + m.Length;
@@ -520,6 +535,7 @@ internal static class DshDetailDocumentView
             btn.PointerEntered += (_, _) => codeText.TextDecorations = TextDecorations.Underline;
             btn.PointerExited += (_, _) => codeText.TextDecorations = null;
             btn.Click += (_, _) => OpenExternalLink(href);
+            AttachLinkCopyMenu(btn, code, href!);
             child = btn;
         }
 
@@ -561,12 +577,33 @@ internal static class DshDetailDocumentView
         AutomationProperties.SetAutomationId(linkBtn, "DshDetailDocInlineLink");
         AutomationProperties.SetName(linkBtn, label);
         linkBtn.Click += (_, _) => OpenExternalLink(href);
+        AttachLinkCopyMenu(linkBtn, label, href);
 
         return new InlineUIContainer
         {
             Child = linkBtn,
             BaselineAlignment = BaselineAlignment.TextBottom,
         };
+    }
+
+    private static void AttachLinkCopyMenu(Control host, string label, string href)
+    {
+        var menu = new Avalonia.Controls.ContextMenu();
+        var copyLabel = new MenuItem { Header = "复制链接文字" };
+        copyLabel.Click += async (_, _) =>
+        {
+            var cb = TopLevel.GetTopLevel(host)?.Clipboard;
+            if (cb is not null) { try { await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(cb, label); } catch { } }
+        };
+        var copyHref = new MenuItem { Header = "复制链接地址" };
+        copyHref.Click += async (_, _) =>
+        {
+            var cb = TopLevel.GetTopLevel(host)?.Clipboard;
+            if (cb is not null) { try { await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(cb, href); } catch { } }
+        };
+        menu.Items.Add(copyLabel);
+        menu.Items.Add(copyHref);
+        host.ContextMenu = menu;
     }
 
     private static void OpenExternalLink(string? url)
@@ -619,7 +656,8 @@ internal static class DshDetailDocumentView
     private static Control BuildTableBlock(
         TableBlock table,
         string? packageDir,
-        Action<Bitmap, string>? onImageClick)
+        Action<Bitmap, string>? onImageClick,
+        string fullMarkdown)
     {
         var colCount = Math.Max(table.Headers.Count, table.Rows.Count > 0 ? table.Rows.Max(r => r.Count) : 0);
         if (colCount == 0) return new Border();
@@ -656,7 +694,7 @@ internal static class DshDetailDocumentView
         for (var c = 0; c < colCount; c++)
         {
             var text = c < table.Headers.Count ? table.Headers[c] : string.Empty;
-            var cell = BuildRichCellContent(text, packageDir, onImageClick, isHeader: true);
+            var cell = BuildRichCellContent(text, packageDir, onImageClick, isHeader: true, fullMarkdown: fullMarkdown);
             var cellWrap = new Border
             {
                 Padding = new Thickness(c == 0 ? 0 : 12, 8, c == colCount - 1 ? 0 : 12, 8),
@@ -682,7 +720,7 @@ internal static class DshDetailDocumentView
             for (var c = 0; c < colCount; c++)
             {
                 var cellText = c < row.Count ? row[c] : string.Empty;
-                var cell = BuildRichCellContent(cellText, packageDir, onImageClick, isHeader: false);
+                var cell = BuildRichCellContent(cellText, packageDir, onImageClick, isHeader: false, fullMarkdown: fullMarkdown);
                 var cellWrap = new Border
                 {
                     Padding = new Thickness(c == 0 ? 0 : 12, 10, c == colCount - 1 ? 0 : 12, 10),
@@ -717,7 +755,8 @@ internal static class DshDetailDocumentView
         string cellText,
         string? packageDir,
         Action<Bitmap, string>? onImageClick,
-        bool isHeader)
+        bool isHeader,
+        string fullMarkdown)
     {
         var trimmed = cellText.Trim();
         var linkedImg = LinkedImageLineRegex.Match(trimmed);
@@ -749,14 +788,14 @@ internal static class DshDetailDocumentView
         // 支持单元格内 <br> 分行
         var parts = Regex.Split(trimmed, @"<br\s*/?>", RegexOptions.IgnoreCase);
         if (parts.Length == 1)
-            return BuildRichTextBlock(parts[0].Trim(), fontSize: isHeader ? 12.5 : 13, baseWeight: isHeader ? FontWeight.SemiBold : FontWeight.Normal, isMuted: isHeader);
+            return BuildRichTextBlock(parts[0].Trim(), fontSize: isHeader ? 12.5 : 13, baseWeight: isHeader ? FontWeight.SemiBold : FontWeight.Normal, isMuted: isHeader, fullMarkdown: fullMarkdown);
 
         var stack = new StackPanel { Spacing = 4 };
         foreach (var part in parts)
         {
             var p = part.Trim();
             if (p.Length > 0)
-                stack.Children.Add(BuildRichTextBlock(p, fontSize: isHeader ? 12.5 : 13, baseWeight: isHeader ? FontWeight.SemiBold : FontWeight.Normal, isMuted: isHeader));
+                stack.Children.Add(BuildRichTextBlock(p, fontSize: isHeader ? 12.5 : 13, baseWeight: isHeader ? FontWeight.SemiBold : FontWeight.Normal, isMuted: isHeader, fullMarkdown: fullMarkdown));
         }
         return stack;
     }
@@ -1006,6 +1045,7 @@ internal static class DshDetailDocumentView
             TextWrapping = TextWrapping.NoWrap,
             Padding = new Thickness(14, 4, 14, 14),
         };
+        DshPopupSurface.AttachSelectableTextMenu(codeText, copyAllText: code, copyAllLabel: "复制整段代码");
         void PopulateHighlightedInlines()
         {
             codeText.Inlines?.Clear();

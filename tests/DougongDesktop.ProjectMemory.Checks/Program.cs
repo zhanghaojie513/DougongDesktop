@@ -20,7 +20,7 @@ void Check(string name, bool condition)
 }
 AppBuilder.Configure<DougongDesktop.App.App>()
     .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).UseSkia()
-    .UseArc(arc => arc.UseArcControls().UseArcSpecial().UseArcBlocks().UseArcDock().UseArcMarkdown().UseArcHighlighting())
+    .UseArc(arc => arc.UseArcControls().UseArcSpecialAi().UseArcBlocksApp().UseArcBlocksAi().UseArcDock().UseArcMarkdown().UseArcHighlighting().UseArcCodeEditor())
     .SetupWithoutStarting();
 
 var root = Path.Combine(Path.GetTempPath(), "dg-project-memory-ui-" + Guid.NewGuid().ToString("N"));

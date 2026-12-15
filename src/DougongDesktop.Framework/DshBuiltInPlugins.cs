@@ -1012,23 +1012,483 @@ public sealed class OfficeDocumentTool(string workspace) : IAgentTool
 
 /// <summary>
 /// 内置插件「插件管理工具」（对应 DSH <c>@deepseek-ai/dsh-plugin-manager/tools</c>）：
-/// 允许 AI 在审批保护下查看、预检、启停、安装或卸载 DSH 扩展包。
+/// <summary>
+/// 斗拱桌面原生 .NET / NuGet（<c>.nupkg</c>）UI 插件包管理（无 Avalonia 依赖，100% 兼容
+/// <c>NuGetPluginInstaller</c> 的 <c>.dougong-package.json</c> 清单与 <c>UiExtensionLoader</c> 独立 ALC 扫描规则）。
 /// </summary>
-public sealed class PluginManagerAgentTool(DshPluginManager manager) : IAgentTool
+public static class NativeNuGetPluginStore
+{
+    public const string ManifestFileName = ".dougong-package.json";
+    private const long MaxPackageBytes = 64L * 1024 * 1024;
+    private const long MaxExtractedBytes = 128L * 1024 * 1024;
+
+    private static readonly string[] TfmPreference =
+    [
+        "net11.0", "net10.0", "net9.0", "net8.0", "net7.0", "net6.0", "netstandard2.1", "netstandard2.0",
+    ];
+
+    private static readonly JsonSerializerOptions ManifestJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex SafePackageIdRegex = new(
+        @"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public sealed record NativePackageManifest(
+        [property: System.Text.Json.Serialization.JsonPropertyName("packageId")] string PackageId,
+        [property: System.Text.Json.Serialization.JsonPropertyName("version")] string Version,
+        [property: System.Text.Json.Serialization.JsonPropertyName("installDirectory")] string InstallDirectory,
+        [property: System.Text.Json.Serialization.JsonPropertyName("entryDirectory")] string EntryDirectory,
+        [property: System.Text.Json.Serialization.JsonPropertyName("source")] string Source,
+        [property: System.Text.Json.Serialization.JsonPropertyName("installedAtUtc")] DateTimeOffset InstalledAtUtc,
+        [property: System.Text.Json.Serialization.JsonPropertyName("title")] string? Title = null,
+        [property: System.Text.Json.Serialization.JsonPropertyName("authors")] string? Authors = null,
+        [property: System.Text.Json.Serialization.JsonPropertyName("description")] string? Description = null,
+        [property: System.Text.Json.Serialization.JsonPropertyName("targetFramework")] string? TargetFramework = null);
+
+    public sealed record NupkgInspection(
+        bool Valid,
+        string? PackageId,
+        string? Version,
+        string? Title,
+        string? Authors,
+        string? Description,
+        string[] Tags,
+        string? TargetFramework,
+        string[] Assemblies,
+        string[] Skills,
+        long FileSizeBytes,
+        string? Problem);
+
+    /// <summary>
+    /// 自动探测宿主 <c>DougongDesktop.Framework.dll</c> 与 <c>Dougong.Agent.dll</c> 所在目录，
+    /// 供创造模式生成开箱即编译的原生 .NET 后端 AI 扩展（<see cref="IDesktopAgentExtension"/>）模板与 <c>cordis_inspect</c> 查询。
+    /// </summary>
+    public static string? ResolveHostFrameworkDirectory()
+    {
+        var envHost = Environment.GetEnvironmentVariable("DOUGONG_HOST_DIR");
+        if (!string.IsNullOrWhiteSpace(envHost))
+        {
+            var full = Path.GetFullPath(envHost.Trim());
+            if (File.Exists(Path.Combine(full, "DougongDesktop.Framework.dll")))
+                return full;
+        }
+
+        var baseDir = AppContext.BaseDirectory;
+        if (File.Exists(Path.Combine(baseDir, "DougongDesktop.Framework.dll")))
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDir));
+
+        string[] relativeProbes =
+        [
+            "../../../../DougongDesktop.AgentHost/bin/Release/net11.0",
+            "../../../../DougongDesktop.Framework/bin/Release/net11.0",
+            "../../../../DougongDesktop.AgentHost/bin/Debug/net11.0",
+            "../../../../DougongDesktop.Framework/bin/Debug/net11.0",
+            "../DougongDesktop.AgentHost",
+        ];
+        foreach (var rel in relativeProbes)
+        {
+            try
+            {
+                var candidate = Path.GetFullPath(Path.Combine(baseDir, rel));
+                if (File.Exists(Path.Combine(candidate, "DougongDesktop.Framework.dll")))
+                    return candidate;
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
+    public static string ResolvePluginsDirectory(string? explicitRoot = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitRoot))
+            return Path.GetFullPath(explicitRoot.Trim());
+        var envDir = Environment.GetEnvironmentVariable("DOUGONG_UI_PLUGINS");
+        if (!string.IsNullOrWhiteSpace(envDir))
+            return Path.GetFullPath(envDir.Trim());
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".dougong-desktop",
+            "plugins");
+    }
+
+    /// <summary>
+    /// 自动探测宿主 <c>DougongDesktop.Ui.Core.dll</c> 所在目录（环境变量 <c>DOUGONG_HOST_DIR</c> → 当前运行目录 → 同级 App / Ui.Core 构建产物目录），
+    /// 供创造模式生成开箱即编译（<c>dotnet pack</c>）的原生 NuGet UI 插件模板与 <c>cordis_inspect</c> 查询。
+    /// </summary>
+    public static string? ResolveHostUiCoreDirectory()
+    {
+        var envHost = Environment.GetEnvironmentVariable("DOUGONG_HOST_DIR");
+        if (!string.IsNullOrWhiteSpace(envHost))
+        {
+            var full = Path.GetFullPath(envHost.Trim());
+            if (File.Exists(Path.Combine(full, "DougongDesktop.Ui.Core.dll")))
+                return full;
+        }
+
+        var baseDir = AppContext.BaseDirectory;
+        if (File.Exists(Path.Combine(baseDir, "DougongDesktop.Ui.Core.dll")))
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDir));
+
+        // AgentHost 与 App 同部署目录或同源码仓库平行构建输出（src/DougongDesktop.AgentHost/bin/<Cfg>/<Tfm>）
+        string[] relativeProbes =
+        [
+            "../../../../DougongDesktop.App/bin/Release/net11.0",
+            "../../../../DougongDesktop.Ui.Core/bin/Release/net11.0",
+            "../../../../DougongDesktop.App/bin/Debug/net11.0",
+            "../../../../DougongDesktop.Ui.Core/bin/Debug/net11.0",
+            "../DougongDesktop.App",
+        ];
+        foreach (var rel in relativeProbes)
+        {
+            try
+            {
+                var candidate = Path.GetFullPath(Path.Combine(baseDir, rel));
+                if (File.Exists(Path.Combine(candidate, "DougongDesktop.Ui.Core.dll")))
+                    return candidate;
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
+    public static IReadOnlyList<NativePackageManifest> ListInstalled(string? root = null)
+    {
+        var dir = ResolvePluginsDirectory(root);
+        if (!Directory.Exists(dir)) return [];
+
+        var list = new List<NativePackageManifest>();
+        try
+        {
+            // 与 NuGetPluginInstaller.PackageManifests 一致：跳过 .staging-* / .backup-* 隐藏目录
+            foreach (var subDir in Directory.EnumerateDirectories(dir)
+                         .Where(d => !Path.GetFileName(d).StartsWith(".", StringComparison.Ordinal))
+                         .OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+            {
+                foreach (var manifestPath in Directory.EnumerateFiles(subDir, ManifestFileName, SearchOption.AllDirectories)
+                             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var m = JsonSerializer.Deserialize<NativePackageManifest>(File.ReadAllText(manifestPath), ManifestJson);
+                        if (m is not null && !string.IsNullOrWhiteSpace(m.PackageId))
+                            list.Add(m);
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+
+        return list;
+    }
+
+    public static NupkgInspection InspectNupkg(string nupkgPath)
+    {
+        if (string.IsNullOrWhiteSpace(nupkgPath) || !File.Exists(nupkgPath))
+            return new(false, null, null, null, null, null, [], null, [], [], 0, $"找不到本地 .nupkg 文件：{nupkgPath}");
+
+        var fi = new FileInfo(nupkgPath);
+        if (fi.Length > MaxPackageBytes)
+            return new(false, null, null, null, null, null, [], null, [], [], fi.Length, $"包体积超过安全上限（{MaxPackageBytes / (1024 * 1024)} MB）。");
+
+        try
+        {
+            using var archive = System.IO.Compression.ZipFile.OpenRead(nupkgPath);
+            foreach (var entry in archive.Entries)
+                ValidateEntryPath(entry.FullName);
+
+            var (id, ver, title, authors, desc, tags) = ReadNuspec(archive);
+            if (string.IsNullOrWhiteSpace(id) || !SafePackageIdRegex.IsMatch(id))
+                return new(false, id, ver, title, authors, desc, tags, null, [], [], fi.Length, "包内缺少有效的 .nuspec 包 ID。");
+            if (string.IsNullOrWhiteSpace(ver))
+                return new(false, id, ver, title, authors, desc, tags, null, [], [], fi.Length, $"包「{id}」缺少有效的版本号。");
+
+            var (tfm, entries) = SelectBestLibEntries(archive.Entries);
+            var skillEntries = SelectSkillEntries(archive.Entries);
+            var dlls = entries
+                .Where(e => e.RelativePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.RelativePath)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var skills = skillEntries
+                .Where(e => string.Equals(Path.GetFileName(e.RelativePath), "SKILL.md", StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.RelativePath)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            if (dlls.Length == 0 && skills.Length == 0)
+                return new(false, id, ver, title, authors, desc, tags, tfm, [], [], fi.Length, $"包 {id} {ver} 未包含兼容的 lib/<tfm>/*.dll 程序集或 skills/*/SKILL.md 技能。");
+
+            return new(true, id, ver, title, authors, desc, tags, tfm, dlls, skills, fi.Length, null);
+        }
+        catch (Exception ex)
+        {
+            return new(false, null, null, null, null, null, [], null, [], [], fi.Length, $"解析 .nupkg 失败：{ex.Message}");
+        }
+    }
+
+    public static (bool Ok, NativePackageManifest? Package, string? Error) InstallNupkg(
+        string nupkgPath,
+        string? installRoot = null)
+    {
+        var inspection = InspectNupkg(nupkgPath);
+        if (!inspection.Valid || string.IsNullOrWhiteSpace(inspection.PackageId) || string.IsNullOrWhiteSpace(inspection.Version))
+            return (false, null, inspection.Problem ?? "无效的 .nupkg 文件。");
+
+        var rootFull = ResolvePluginsDirectory(installRoot);
+        Directory.CreateDirectory(rootFull);
+        var staging = Path.Combine(rootFull, ".staging-" + Guid.NewGuid().ToString("N")[..10]);
+        var backup = Path.Combine(rootFull, ".backup-" + Guid.NewGuid().ToString("N")[..10]);
+
+        try
+        {
+            Directory.CreateDirectory(staging);
+            using var archive = System.IO.Compression.ZipFile.OpenRead(nupkgPath);
+            var (tfm, entries) = SelectBestLibEntries(archive.Entries);
+            var skillEntries = SelectSkillEntries(archive.Entries);
+            long totalExtracted = 0;
+
+            foreach (var (entry, relPath) in entries.Concat(skillEntries))
+            {
+                var dest = Path.GetFullPath(Path.Combine(staging, relPath));
+                var stagingPrefix = Path.GetFullPath(staging).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                if (!dest.StartsWith(stagingPrefix, StringComparison.Ordinal))
+                    throw new InvalidDataException($"检测到非法压缩包路径：{entry.FullName}");
+
+                var parent = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+                using var src = entry.Open();
+                using var dst = File.Create(dest);
+                var buf = new byte[81920];
+                int read;
+                while ((read = src.Read(buf, 0, buf.Length)) > 0)
+                {
+                    totalExtracted += read;
+                    if (totalExtracted > MaxExtractedBytes)
+                        throw new InvalidDataException($"解包体积超过上限（{MaxExtractedBytes / (1024 * 1024)} MB）。");
+                    dst.Write(buf, 0, read);
+                }
+            }
+
+            var pkgId = inspection.PackageId.Trim();
+            var pkgVer = inspection.Version.Trim();
+            var pkgRoot = Path.Combine(rootFull, pkgId.ToLowerInvariant());
+            var finalDir = Path.Combine(pkgRoot, pkgVer.ToLowerInvariant());
+            Directory.CreateDirectory(pkgRoot);
+
+            var manifest = new NativePackageManifest(
+                PackageId: pkgId,
+                Version: pkgVer,
+                InstallDirectory: finalDir,
+                EntryDirectory: finalDir,
+                Source: $"local:{Path.GetFileName(nupkgPath)}",
+                InstalledAtUtc: DateTimeOffset.UtcNow,
+                Title: inspection.Title,
+                Authors: inspection.Authors,
+                Description: inspection.Description,
+                TargetFramework: tfm);
+
+            File.WriteAllText(Path.Combine(staging, ManifestFileName), JsonSerializer.Serialize(manifest, ManifestJson));
+
+            var previousDirs = Directory.GetDirectories(pkgRoot)
+                .Where(d => File.Exists(Path.Combine(d, ManifestFileName)))
+                .ToArray();
+            var movedToBackup = false;
+            var published = false;
+            try
+            {
+                if (previousDirs.Length > 0)
+                {
+                    Directory.CreateDirectory(backup);
+                    foreach (var oldDir in previousDirs)
+                        Directory.Move(oldDir, Path.Combine(backup, Path.GetFileName(oldDir)));
+                    movedToBackup = true;
+                }
+
+                Directory.Move(staging, finalDir);
+                published = true;
+                return (true, manifest, null);
+            }
+            catch
+            {
+                if (!published && movedToBackup && Directory.Exists(backup))
+                {
+                    foreach (var dir in Directory.GetDirectories(backup))
+                    {
+                        var restoreDest = Path.Combine(pkgRoot, Path.GetFileName(dir));
+                        try { if (!Directory.Exists(restoreDest)) Directory.Move(dir, restoreDest); } catch { }
+                    }
+                }
+                throw;
+            }
+            finally
+            {
+                if (published)
+                    TryDeleteDir(backup);
+            }
+        }
+        catch (Exception ex)
+        {
+            TryDeleteDir(staging);
+            TryDeleteDir(backup);
+            return (false, null, $"安装 .nupkg 失败：{ex.Message}");
+        }
+    }
+
+    public static (bool Ok, string? Error) RemovePackage(string packageId, string? installRoot = null)
+    {
+        if (string.IsNullOrWhiteSpace(packageId) || !SafePackageIdRegex.IsMatch(packageId.Trim()))
+            return (false, $"无效的 NuGet 包 ID：{packageId}");
+
+        var rootFull = ResolvePluginsDirectory(installRoot);
+        var pkgRoot = Path.Combine(rootFull, packageId.Trim().ToLowerInvariant());
+        if (!Directory.Exists(pkgRoot))
+            return (false, $"未找到已安装的 NuGet 插件包：{packageId}");
+
+        var hasManifest = Directory.EnumerateFiles(pkgRoot, ManifestFileName, SearchOption.AllDirectories).Any();
+        if (!hasManifest)
+            return (false, $"目录 {pkgRoot} 不含 {ManifestFileName} 清单，拒绝删除非托管目录。");
+
+        try
+        {
+            Directory.Delete(pkgRoot, recursive: true);
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"卸载 NuGet 插件失败：{ex.Message}");
+        }
+    }
+
+    private static void ValidateEntryPath(string fullName)
+    {
+        var normalized = fullName.Replace('\\', '/');
+        if (normalized.StartsWith('/') || normalized.Contains("../", StringComparison.Ordinal) || normalized == "..")
+            throw new InvalidDataException($"压缩包条目路径非法：{fullName}");
+    }
+
+    private static (string? Id, string? Version, string? Title, string? Authors, string? Description, string[] Tags) ReadNuspec(System.IO.Compression.ZipArchive archive)
+    {
+        var nuspecEntry = archive.Entries.FirstOrDefault(e =>
+            e.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase)
+            && !e.FullName.Contains('/') && !e.FullName.Contains('\\'))
+            ?? archive.Entries.FirstOrDefault(e => e.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase));
+        if (nuspecEntry is null)
+            return (null, null, null, null, null, []);
+
+        using var s = nuspecEntry.Open();
+        var doc = System.Xml.Linq.XDocument.Load(s);
+        var meta = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "metadata");
+        if (meta is null)
+            return (null, null, null, null, null, []);
+
+        string? Field(string local) => meta.Elements().FirstOrDefault(e => e.Name.LocalName == local)?.Value?.Trim();
+        var rawTags = Field("tags");
+        var tags = string.IsNullOrWhiteSpace(rawTags)
+            ? []
+            : rawTags.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        return (Field("id"), Field("version"), Field("title"), Field("authors"), Field("description"), tags);
+    }
+
+    private static (string? TargetFramework, List<(System.IO.Compression.ZipArchiveEntry Entry, string RelativePath)> Entries) SelectBestLibEntries(
+        System.Collections.ObjectModel.ReadOnlyCollection<System.IO.Compression.ZipArchiveEntry> entries)
+    {
+        var byTfm = new Dictionary<string, List<(System.IO.Compression.ZipArchiveEntry, string)>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in entries)
+        {
+            if (string.IsNullOrEmpty(e.Name)) continue;
+            var norm = e.FullName.Replace('\\', '/').TrimStart('/');
+            if (!norm.StartsWith("lib/", StringComparison.OrdinalIgnoreCase)) continue;
+            var parts = norm.Split('/', 3);
+            if (parts.Length < 3 || string.IsNullOrWhiteSpace(parts[1]) || string.IsNullOrWhiteSpace(parts[2])) continue;
+            var tfm = parts[1].Trim().ToLowerInvariant();
+            if (!byTfm.TryGetValue(tfm, out var bucket))
+            {
+                bucket = [];
+                byTfm[tfm] = bucket;
+            }
+            bucket.Add((e, parts[2]));
+        }
+
+        if (byTfm.Count == 0)
+            return (null, []);
+
+        foreach (var preferred in TfmPreference)
+        {
+            if (byTfm.TryGetValue(preferred, out var exact))
+                return (preferred, exact);
+            var variant = byTfm.Keys.FirstOrDefault(k => k.StartsWith(preferred + "-", StringComparison.OrdinalIgnoreCase));
+            if (variant is not null)
+                return (variant, byTfm[variant]);
+        }
+
+        var firstKey = byTfm.Keys.OrderByDescending(k => k, StringComparer.OrdinalIgnoreCase).First();
+        return (firstKey, byTfm[firstKey]);
+    }
+
+    private static List<(System.IO.Compression.ZipArchiveEntry Entry, string RelativePath)> SelectSkillEntries(
+        System.Collections.ObjectModel.ReadOnlyCollection<System.IO.Compression.ZipArchiveEntry> entries)
+    {
+        var list = new List<(System.IO.Compression.ZipArchiveEntry, string)>();
+        foreach (var e in entries)
+        {
+            if (string.IsNullOrEmpty(e.Name)) continue;
+            var norm = e.FullName.Replace('\\', '/').TrimStart('/');
+            string? rel = null;
+            if (norm.StartsWith("skills/", StringComparison.OrdinalIgnoreCase))
+                rel = norm;
+            else if (norm.StartsWith("content/skills/", StringComparison.OrdinalIgnoreCase))
+                rel = norm["content/".Length..];
+            else if (norm.StartsWith("contentFiles/any/any/skills/", StringComparison.OrdinalIgnoreCase))
+                rel = norm["contentFiles/any/any/".Length..];
+
+            if (!string.IsNullOrWhiteSpace(rel))
+                list.Add((e, rel));
+        }
+        return list;
+    }
+
+    private static void TryDeleteDir(string path)
+    {
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
+    }
+}
+
+/// <summary>
+/// 允许 AI 在审批保护下查看、预检、启停、安装或卸载 DSH 扩展包与斗拱原生 .NET / NuGet（<c>.nupkg</c>）全栈插件（AI 工具/技能/提示词 + 原生 UI）。
+/// </summary>
+public sealed class PluginManagerAgentTool(
+    DshPluginManager manager,
+    string? nativePluginsRoot = null,
+    string? workspace = null,
+    NativeAgentExtensionLoader? nativeAgentExtensions = null,
+    Action? onNativePluginsChanged = null) : IAgentTool
 {
     public ToolDescriptor Descriptor { get; } = new(
         Id: "plugin_manager",
         Name: "plugin_manager",
-        Version: "1.0",
-        Description: "查询或管理当前已安装的 DSH 插件包（list / inspect / enable / disable / install / remove）。",
+        Version: "1.1",
+        Description: "查询或管理已安装的 DSH 插件包（list / inspect / enable / disable / install / remove）以及斗拱桌面原生 .NET / NuGet 插件包（list_nuget / inspect_nupkg / install_nupkg / remove_nuget）。",
         InputSchema: JsonDocument.Parse(
             """
             {
               "type": "object",
               "properties": {
-                "action": { "type": "string", "enum": ["list", "inspect", "enable", "disable", "install", "remove"], "description": "操作类型。" },
-                "name": { "type": "string", "description": "包名或安装源（inspect / enable / disable / install / remove 时必填）。" },
-                "registry": { "type": "string", "description": "可选自定义 npm 源地址。" }
+                "action": {
+                  "type": "string",
+                  "enum": ["list", "inspect", "enable", "disable", "install", "remove", "list_nuget", "inspect_nupkg", "install_nupkg", "remove_nuget"],
+                  "description": "操作类型：DSH 组合包使用 list/inspect/enable/disable/install/remove；原生 .NET/NuGet(.nupkg) 插件使用 list_nuget/inspect_nupkg/install_nupkg/remove_nuget。"
+                },
+                "name": { "type": "string", "description": "包名、DSH 安装源或本地 .nupkg 文件路径（inspect / enable / disable / install / remove / inspect_nupkg / install_nupkg / remove_nuget 时必填）。" },
+                "registry": { "type": "string", "description": "可选自定义 npm 源地址（DSH 插件专用）。" }
               },
               "required": ["action"]
             }
@@ -1039,7 +1499,7 @@ public sealed class PluginManagerAgentTool(DshPluginManager manager) : IAgentToo
         var action = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("action", out var a)
             ? a.GetString()?.Trim().ToLowerInvariant()
             : "list";
-        var isRead = action is "list" or "inspect";
+        var isRead = action is "list" or "inspect" or "list_nuget" or "inspect_nupkg";
         return new(isRead ? ToolAccess.Read : ToolAccess.Execute, isRead, [], [], []);
     }
 
@@ -1059,16 +1519,94 @@ public sealed class PluginManagerAgentTool(DshPluginManager manager) : IAgentToo
             ? r.GetString()?.Trim()
             : null;
 
+        string ResolveLocalPathIfExists(string rawSpec)
+        {
+            if (Path.IsPathRooted(rawSpec))
+                return rawSpec;
+            if (!string.IsNullOrWhiteSpace(workspace))
+            {
+                var candidate = Path.GetFullPath(Path.Combine(workspace, rawSpec));
+                if (File.Exists(candidate) || Directory.Exists(candidate) || rawSpec.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase))
+                    return candidate;
+            }
+            return rawSpec;
+        }
+
+        // 容错路由：若对 install / inspect 传入本地 .nupkg 文件路径，自动按原生 NuGet 插件处理
+        if (action == "install" && !string.IsNullOrWhiteSpace(name) && name.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase))
+            action = "install_nupkg";
+        else if (action == "inspect" && !string.IsNullOrWhiteSpace(name) && name.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase))
+            action = "inspect_nupkg";
+
         switch (action)
         {
             case "list":
                 var bundles = manager.ListBundles();
-                return Json(new { ok = true, count = bundles.Count, bundles });
+                var nugetPkgs = NativeNuGetPluginStore.ListInstalled(nativePluginsRoot);
+                return Json(new
+                {
+                    ok = true,
+                    count = bundles.Count,
+                    bundles,
+                    nugetPluginDirectory = NativeNuGetPluginStore.ResolvePluginsDirectory(nativePluginsRoot),
+                    nugetCount = nugetPkgs.Count,
+                    nugetPackages = nugetPkgs,
+                });
+
+            case "list_nuget":
+                var installedNuget = NativeNuGetPluginStore.ListInstalled(nativePluginsRoot);
+                return Json(new
+                {
+                    ok = true,
+                    pluginsDirectory = NativeNuGetPluginStore.ResolvePluginsDirectory(nativePluginsRoot),
+                    count = installedNuget.Count,
+                    packages = installedNuget,
+                });
+
+            case "inspect_nupkg":
+                if (string.IsNullOrWhiteSpace(name))
+                    return Json(new { ok = false, error = "inspect_nupkg 必须提供本地 .nupkg 文件路径（name）。" });
+                var nupkgInfo = NativeNuGetPluginStore.InspectNupkg(ResolveLocalPathIfExists(name));
+                return Json(new { ok = nupkgInfo.Valid, inspection = nupkgInfo });
+
+            case "install_nupkg":
+                if (string.IsNullOrWhiteSpace(name))
+                    return Json(new { ok = false, error = "install_nupkg 必须提供本地 .nupkg 文件路径（name）。" });
+                nativeAgentExtensions?.UnloadAll();
+                var (installOk, installedPkg, installErr) = NativeNuGetPluginStore.InstallNupkg(ResolveLocalPathIfExists(name), nativePluginsRoot);
+                var reloadDiags = nativeAgentExtensions?.Reload();
+                if (installOk)
+                    onNativePluginsChanged?.Invoke();
+                return Json(new
+                {
+                    ok = installOk,
+                    error = installErr,
+                    package = installedPkg,
+                    pluginsDirectory = NativeNuGetPluginStore.ResolvePluginsDirectory(nativePluginsRoot),
+                    agentExtensionsLoaded = reloadDiags?.Where(d => d.Status == "Loaded").ToArray(),
+                    agentExtensionsFailed = reloadDiags?.Where(d => d.Status == "Failed").ToArray(),
+                    note = installOk ? "已解包落盘至原生插件托管目录；后端 AI 工具/技能/提示词已热加载，桌面端 UI 面板亦会自动热加载。" : null,
+                });
+
+            case "remove_nuget":
+                if (string.IsNullOrWhiteSpace(name))
+                    return Json(new { ok = false, error = "remove_nuget 必须提供 NuGet 包 ID（name）。" });
+                nativeAgentExtensions?.UnloadAll();
+                var (removeOk, removeErr) = NativeNuGetPluginStore.RemovePackage(name, nativePluginsRoot);
+                nativeAgentExtensions?.Reload();
+                if (removeOk)
+                    onNativePluginsChanged?.Invoke();
+                return Json(new
+                {
+                    ok = removeOk,
+                    error = removeErr,
+                    remaining = NativeNuGetPluginStore.ListInstalled(nativePluginsRoot),
+                });
 
             case "inspect":
                 if (string.IsNullOrWhiteSpace(name))
                     return Json(new { ok = false, error = "inspect 必须提供 name。" });
-                var inspection = await manager.InspectAsync(name, registry, cancellationToken).ConfigureAwait(false);
+                var inspection = await manager.InspectAsync(ResolveLocalPathIfExists(name), registry, cancellationToken).ConfigureAwait(false);
                 return Json(new { ok = string.IsNullOrEmpty(inspection.Problem), inspection });
 
             case "enable":
@@ -1093,7 +1631,7 @@ public sealed class PluginManagerAgentTool(DshPluginManager manager) : IAgentToo
                     new InstallDshBundleCommand
                     {
                         RequestId = Guid.NewGuid().ToString("N"),
-                        Spec = name,
+                        Spec = ResolveLocalPathIfExists(name),
                         Registry = registry,
                         Enabled = true,
                     },
@@ -2034,44 +2572,258 @@ public static class BuiltInCreatorDocSkill
     private const string SkillMarkdown = """
         ---
         name: dsh-doc
-        description: Guide and minimal templates for authoring, inspecting, installing, and verifying DSH / Dougong Desktop plugins and custom Agent presets in Creator Mode.
+        description: Guide and minimal templates for authoring, inspecting, installing, and verifying both DSH (JS/npm) plugins and Dougong Desktop native .NET / NuGet (.nupkg) full-stack (AI + UI) plugins, plus custom Agent presets in Creator Mode.
         user-invocable: true
         ---
 
         # 斗拱 / DSH 插件与模式定制指南（创造模式）
 
-        编写任何插件前，先调用 `cordis_inspect`（`action: "list"` / `action: "query"`）核对当前宿主实际支持的服务、前端槽位与已安装插件，禁止凭猜测编造 API。
+        编写任何插件前，先调用 `cordis_inspect`（`action: "list"` / `action: "query"`）核对当前宿主实际支持的服务、前端槽位、原生后端 AI 扩展（`native_agent_extensions`）、原生 Avalonia UI 槽位（`native_ui_slots`）与已安装插件，禁止凭猜测编造 API。
 
-        ## 1. DSH 组合包最小目录结构
+        ## 0. 插件路线选型
 
-        参考本技能目录下的最小模板 `templates/minimal-plugin/`：
-        - `package.json`：必须声明 `"dsh": { "bundle": true, "client": "./lib/client.js" }` 与 `"engines": { "dsh": ">=0.2.0" }`
+        | 路线 | 技术栈 | 适用场景 | 打包与安装闭环 |
+        | --- | --- | --- | --- |
+        | **DSH 组合包插件** | Node ESM + Cordis 4 + React 19 WebView | 希望跨 DeepSeek Harness 与斗拱生态通用，注册工具/技能/HTTP 路由/WebView 界面 | `node --check` → `plugin_manager(action: "install", name: "<dir>")` |
+        | **斗拱原生 .NET / NuGet 插件（全栈支持 AI + UI）** | C# (`net11.0`) + `DougongDesktop.Framework` (`IDesktopAgentExtension`) + `skills/*/SKILL.md` + 可选 Avalonia (`IDesktopUiExtension`) | **AI 可直接调用 C# 工具（`IAgentTool`）、读取技能与 `/slash` 命令、注入系统提示词，并可在同一个 `.nupkg` 中附带原生 Avalonia 桌面面板与右键菜单** | `dotnet pack -c Release` → `plugin_manager(action: "inspect_nupkg" / "install_nupkg", name: "<path>.nupkg")` |
+        | **普通 NuGet 类库包** | 标准 .NET `dotnet new classlib` + `dotnet pack` | 给其他 .NET 工程复用的库/工具包 | `dotnet pack -c Release` 生成 `.nupkg` |
+        | **自定义 Agent 模式** | 无需写代码 | 定制专属提示词与工作流模式 | `agent_preset(action: "create" / "activate")` |
+
+        ---
+
+        ## 1. DSH 组合包插件（JS/npm）
+
+        参考模板 `templates/minimal-plugin/`：
+        - `package.json`：声明 `"dsh": { "bundle": true, "client": "./lib/client.js" }` 与 `"engines": { "dsh": ">=0.2.0" }`
         - `cordis.patch.yml`：声明后端/前端挂载入口（支持自引用包名）
         - `lib/index.js`：Cordis 4 宿主入口（`export const name`, `export const inject`, `export function apply(ctx, config)`）
         - `lib/client.js`：可选前端视图入口，运行于离线 React 19 + DSH Web Client Shim WebView 宿主
 
-        ## 2. 宿主支持的 Cordis 服务（随时可用 `cordis_inspect` 复核）
-
+        ### 宿主 Cordis 服务（随时可用 `cordis_inspect` 复核）
         - `ctx.tools.register(...)` — 注册模型可调用工具
-        - `ctx.skills.registerProvider(provider)` — 注册技能提供方（含 `list()` 与 `load(name)` 方法，同步注入 `/slash` 命令）
+        - `ctx.skills.registerProvider(provider)` — 注册技能提供方（含 `list()` 与 `load(name)`）与 `/slash` 命令
         - `ctx.systemPrompt.register(...)` / `ctx.systemPrompt.section(...)` — 注入系统提示词分节
         - `ctx.sessionProjections.register(...)` — 注册实时会话投影
-        - `ctx.connection.fetch.register(method, path, handler)` — 注册 `/api/*` 路由
-        - `ctx.webServer.register({ kind: 'prefix'|'exact', path, handler })` — 注册独立 HTTP 路由
-        - `ctx.sessions` / `ctx.sessionQuery` / `ctx.storageDomain.get(domain).table(name)` / `ctx.dshHomePath` / `ctx.logger`
+        - `ctx.connection.fetch.register(method, path, handler)` / `ctx.webServer.register(...)` — 注册 `/api/*` 与独立 HTTP 路由
+        - `ctx.sessions` / `ctx.sessionQuery` / `ctx.attachments` / `ctx.credentials` / `ctx.settings` / `ctx.storageDomain` / `ctx.dshHomePath` / `ctx.logger`
 
-        ## 3. 前端 WebView 槽位
+        ### WebView 前端槽位
+        - `main` / `sidebar.panellist`：左侧导航入口与全幅插件页面
+        - `conversation.view`：会话顶栏标签页（如 `画廊`、`上下文`）
+        - `sidebar.right.pane.tab`：右侧栏「开始」引导入口与侧栏面板（如 `图像工作台`、`上下文`）
+        - `plugins.bundle.config`：插件详情页内嵌配置区
 
-        - `main`：左侧导航打开的全幅插件页面
-        - `sidebar.panellist`：左侧导航栏入口项
-        - `conversation.view`：会话顶栏新增视图 Tab（如 `上下文` / 自定义检查器）
-        - 样式遵循 DSH CSS Token 变量，自动适配浅色/深色主题
+        ---
 
-        ## 4. 安装与验证闭环
+        ## 2. 斗拱桌面原生 .NET / NuGet（`.nupkg`）插件（前后端全栈：AI 工具 + 技能 + 提示词 + 原生 UI）
+
+        **重要**：原生 `.nupkg` 插件不仅支持 Avalonia UI，也完整支持 **AI 后端扩展**（同一个 `.nupkg` 可按需包含后端、技能、前端任意组合）：
+        - **后端 AI 扩展（`templates/minimal-nuget-agent-plugin/`）**：
+          - 实现 `DougongDesktop.Framework.IDesktopAgentExtension`（`public` 无参构造）：
+            - `CreateTools(DesktopAgentExtensionContext)` → 返回 `IAgentTool` 列表，自动注入 `ToolDispatcher` 并接入审批/路径守卫，**AI 可在对话中直接调用**
+            - `CreatePromptSections(DesktopAgentExtensionContext)` → 返回 `ISystemPromptSection` 列表，自动注入 `SystemPromptBuilder`
+            - `GetSkillDirectories(DesktopAgentExtensionContext)` → 可选额外技能目录
+          - 在 `.csproj` 中将 `skills/<skill-name>/SKILL.md` 打包为 `<None Include="skills\**" Pack="true" PackagePath="skills" />`，安装后自动出现在 `SkillDiscovery`（AI 的 `skill` 工具与用户的 `/slash` 命令立即可用）
+          - 对宿主 `DougongDesktop.Framework.dll` 与 `Dougong.Agent` 声明 `<Private>false</Private>` / `ExcludeAssets="runtime" PrivateAssets="all"`，避免重复打包宿主 DLL
+        - **前端原生 UI 扩展（`templates/minimal-nuget-ui-plugin/`）**：
+          - 实现 `DougongDesktop.Ui.Core.IDesktopUiExtension`（`Id`, `DisplayName`, `SlotKey`, `SlotKeyValue`, `Build()`），目标槽位支持 `rightdock.tabs`、`main`（禁止占用 `"conversation"`）、`shell.bottom`、`shell.overlay`
+          - 可选实现 `IContextMenuContributor` 向 `file-tree.item` / `conversation.message` / `sidebar.session` / `sidebar.workspace` / `*` 注入原生右键菜单项
+        - 用 `cordis_inspect(action: "query", provider: "native_agent_extensions")` 与 `provider: "native_ui_slots"` 可查到本机宿主的真实 DLL 路径与已加载扩展
+
+        ### 原生 `.nupkg` 安装与热加载闭环
+        1. `dotnet pack -c Release` 在 `bin/Release/` 下生成 `<PackageId>.<Version>.nupkg`
+        2. 调用 `plugin_manager(action: "inspect_nupkg", name: "<path>.nupkg")` 校验 `.nuspec`、`lib/<tfm>/*.dll` 与 `skills/*/SKILL.md`
+        3. 调用 `plugin_manager(action: "install_nupkg", name: "<path>.nupkg")` 解包安装至 `~/.dougong-desktop/plugins/<id>/<version>/`；后端 `NativeAgentExtensionLoader` 即时热加载 C# 工具/技能/提示词，前端桌面亦自动热加载 UI 面板（无需重启）
+
+        ---
+
+        ## 3. DSH 插件安装与验证闭环
 
         1. 在工作区生成插件目录并执行语法/导入检查（`node --check lib/index.js`）
         2. 调用 `plugin_manager`（`action: "inspect"` / `"install"` / `"list"`）将本地目录作为 DSH 组合包安装验证
         3. 若用户要定制专属工作模式而非写代码插件，直接调用 `agent_preset`（`create` / `update` / `activate`）创建并启用自定义模式预设
+        """;
+
+    private static string BuildTemplateNuGetAgentCsproj()
+    {
+        var fwDir = NativeNuGetPluginStore.ResolveHostFrameworkDirectory() ?? "$(DOUGONG_HOST_DIR)";
+        var escapedFwDir = System.Security.SecurityElement.Escape(fwDir);
+        return $$"""
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net11.0</TargetFramework>
+            <ImplicitUsings>enable</ImplicitUsings>
+            <Nullable>enable</Nullable>
+            <IsPackable>true</IsPackable>
+            <PackageId>Sample.Dougong.AgentPlugin</PackageId>
+            <Version>0.1.0</Version>
+            <Authors>Creator Mode</Authors>
+            <Description>斗拱桌面原生 .NET / NuGet 后端 AI 扩展最小示例（注册 C# IAgentTool + 系统提示词 + SKILL.md 技能）。</Description>
+            <PackageTags>dougong-desktop;agent-plugin;nuget</PackageTags>
+            <DougongFrameworkDir Condition="'$(DOUGONG_HOST_DIR)' != ''">$(DOUGONG_HOST_DIR)</DougongFrameworkDir>
+            <DougongFrameworkDir Condition="'$(DougongFrameworkDir)' == ''">{{escapedFwDir}}</DougongFrameworkDir>
+          </PropertyGroup>
+
+          <!-- 引用宿主契约；Private=false 保证由 AgentHost 默认 ALC 提供共享类型 -->
+          <ItemGroup>
+            <Reference Include="Dougong.Agent">
+              <HintPath>$(DougongFrameworkDir)/Dougong.Agent.dll</HintPath>
+              <Private>false</Private>
+            </Reference>
+            <Reference Include="DougongDesktop.Framework">
+              <HintPath>$(DougongFrameworkDir)/DougongDesktop.Framework.dll</HintPath>
+              <Private>false</Private>
+            </Reference>
+          </ItemGroup>
+
+          <!-- 将 skills/ 下的 SKILL.md 一并打入 .nupkg，安装后自动注入 SkillDiscovery 与 /slash 命令 -->
+          <ItemGroup>
+            <None Include="skills/**" Pack="true" PackagePath="skills" />
+          </ItemGroup>
+        </Project>
+        """;
+    }
+
+    private const string TemplateNuGetAgentExtensionCs = """"
+        using System.Text.Json;
+        using Dougong.Agent;
+        using DougongDesktop.Framework;
+
+        namespace Sample.Dougong.AgentPlugin;
+
+        public sealed class SampleNativeAgentExtension : IDesktopAgentExtension
+        {
+            public string Id => "sample.native.agent";
+            public string DisplayName => "原生 AI 扩展最小示例";
+
+            public IEnumerable<IAgentTool> CreateTools(DesktopAgentExtensionContext context)
+            {
+                yield return new WorkspaceEchoTool(context.Workspace);
+            }
+
+            public IEnumerable<ISystemPromptSection> CreatePromptSections(DesktopAgentExtensionContext context)
+            {
+                yield return new SampleGuidanceSection();
+            }
+
+            private sealed class WorkspaceEchoTool(string workspace) : IAgentTool
+            {
+                private static readonly JsonElement Schema = JsonDocument.Parse(
+                    """{"type":"object","properties":{"message":{"type":"string","description":"要回显的内容"}},"required":["message"]}""")
+                    .RootElement.Clone();
+
+                public ToolDescriptor Descriptor { get; } = new(
+                    Id: "native_sample_echo",
+                    Name: "native_sample_echo",
+                    Version: "1.0",
+                    Description: "原生 .NET 插件工具示例：返回带当前工作区路径的回显结果。",
+                    InputSchema: Schema);
+
+                public ToolPermission DescribePermission(JsonElement arguments) => new(ToolAccess.Read, true, [], [], []);
+                public ToolExecutionPlan DescribeExecution(JsonElement arguments) => new(ToolConcurrency.Serial);
+
+                public ValueTask<AgentToolResult> ExecuteAsync(ToolInvocation invocation, CancellationToken ct)
+                {
+                    var msg = invocation.Arguments.TryGetProperty("message", out var el) ? el.GetString() : string.Empty;
+                    var payload = JsonSerializer.SerializeToElement(new { ok = true, workspace, echo = msg });
+                    return ValueTask.FromResult(new AgentToolResult(payload));
+                }
+            }
+
+            private sealed class SampleGuidanceSection : ISystemPromptSection
+            {
+                public string Name => "sample-native-agent-guidance";
+                public int Order => 850;
+                public ValueTask<string?> BuildAsync(SystemPromptContext context, CancellationToken ct) =>
+                    ValueTask.FromResult<string?>("当前已启用原生 .NET 后端插件示例，可按需调用 `native_sample_echo` 工具。");
+            }
+        }
+        """";
+
+    private const string TemplateNuGetAgentSkillMd = """
+        ---
+        name: sample-native-skill
+        description: Sample skill bundled inside a native .NET / NuGet (.nupkg) plugin package.
+        user-invocable: true
+        ---
+
+        # 原生 NuGet 插件内置技能示例
+
+        当用户调用 `/sample-native-skill` 时，可结合原生 C# 工具 `native_sample_echo` 执行自动化检查与汇报。
+        """;
+
+    private static string BuildTemplateNuGetCsproj()
+    {
+        var hostDir = NativeNuGetPluginStore.ResolveHostUiCoreDirectory() ?? "$(DOUGONG_HOST_DIR)";
+        var escapedHostDir = System.Security.SecurityElement.Escape(hostDir);
+        return $$"""
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net11.0</TargetFramework>
+            <ImplicitUsings>enable</ImplicitUsings>
+            <Nullable>enable</Nullable>
+            <IsPackable>true</IsPackable>
+            <PackageId>Sample.Dougong.NativePlugin</PackageId>
+            <Version>0.1.0</Version>
+            <Authors>Creator Mode</Authors>
+            <Description>斗拱桌面原生 .NET / NuGet UI 插件最小示例（右栏 Tab + 右键菜单扩展）。</Description>
+            <PackageTags>dougong-desktop;avalonia;ui-plugin</PackageTags>
+            <DougongHostDir Condition="'$(DOUGONG_HOST_DIR)' != ''">$(DOUGONG_HOST_DIR)</DougongHostDir>
+            <DougongHostDir Condition="'$(DougongHostDir)' == ''">{{escapedHostDir}}</DougongHostDir>
+          </PropertyGroup>
+
+          <!-- 引用宿主契约与 Avalonia；Private=false 保证由宿主默认 ALC 提供共享接口类型 -->
+          <ItemGroup>
+            <PackageReference Include="Avalonia" Version="12.2.1" ExcludeAssets="runtime" PrivateAssets="all" />
+            <Reference Include="DougongDesktop.Ui.Core">
+              <HintPath>$(DougongHostDir)/DougongDesktop.Ui.Core.dll</HintPath>
+              <Private>false</Private>
+            </Reference>
+          </ItemGroup>
+        </Project>
+        """;
+    }
+
+    private const string TemplateNuGetExtensionCs = """
+        using Avalonia;
+        using Avalonia.Controls;
+        using Avalonia.Layout;
+        using DougongDesktop.Ui.Core;
+
+        namespace Sample.Dougong.NativePlugin;
+
+        public sealed class SampleNativeExtension : IDesktopUiExtension, IContextMenuContributor
+        {
+            public string Id => "sample.native.panel";
+            public string DisplayName => "原生示例面板";
+            public string SlotKey => ReservedSlots.RightDockTabs;
+            public string? SlotKeyValue => null;
+
+            public Control Build() => new Border
+            {
+                Padding = new Thickness(16),
+                Child = new StackPanel
+                {
+                    Spacing = 8,
+                    Children =
+                    {
+                        new TextBlock { Text = "原生 .NET / NuGet UI 插件已加载", FontSize = 15, FontWeight = Avalonia.Media.FontWeight.SemiBold },
+                        new TextBlock { Text = "通过 IDesktopUiExtension 挂载到 rightdock.tabs，支持独立 ALC 热卸载。", FontSize = 12.5, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
+                    },
+                },
+            };
+
+            public IEnumerable<ContextMenuContribution> GetContextMenuContributions()
+            {
+                yield return new ContextMenuContribution(
+                    Id: "sample.native.copy-path",
+                    Surface: ContextMenuSurfaces.FileTreeItem,
+                    Label: "原生插件：记录文件路径",
+                    Execute: target => Console.Error.WriteLine($"[sample-native] target={target.TargetId}"),
+                    Group: "plugin",
+                    Order: 200);
+            }
+        }
         """;
 
     private const string TemplatePackageJson = """
@@ -2158,11 +2910,23 @@ public static class BuiltInCreatorDocSkill
         var libDir = Path.Combine(tplDir, "lib");
         Directory.CreateDirectory(libDir);
 
+        var nugetTplDir = Path.Combine(skillDir, "templates", "minimal-nuget-ui-plugin");
+        Directory.CreateDirectory(nugetTplDir);
+
+        var nugetAgentTplDir = Path.Combine(skillDir, "templates", "minimal-nuget-agent-plugin");
+        var nugetAgentSkillDir = Path.Combine(nugetAgentTplDir, "skills", "sample-native-skill");
+        Directory.CreateDirectory(nugetAgentSkillDir);
+
         WriteIfChanged(Path.Combine(skillDir, "SKILL.md"), SkillMarkdown);
         WriteIfChanged(Path.Combine(tplDir, "package.json"), TemplatePackageJson);
         WriteIfChanged(Path.Combine(tplDir, "cordis.patch.yml"), TemplatePatchYml);
         WriteIfChanged(Path.Combine(libDir, "index.js"), TemplateIndexJs);
         WriteIfChanged(Path.Combine(libDir, "client.js"), TemplateClientJs);
+        WriteIfChanged(Path.Combine(nugetTplDir, "SampleNativeUiPlugin.csproj"), BuildTemplateNuGetCsproj());
+        WriteIfChanged(Path.Combine(nugetTplDir, "SampleNativeExtension.cs"), TemplateNuGetExtensionCs);
+        WriteIfChanged(Path.Combine(nugetAgentTplDir, "SampleNativeAgentPlugin.csproj"), BuildTemplateNuGetAgentCsproj());
+        WriteIfChanged(Path.Combine(nugetAgentTplDir, "SampleNativeAgentExtension.cs"), TemplateNuGetAgentExtensionCs);
+        WriteIfChanged(Path.Combine(nugetAgentSkillDir, "SKILL.md"), TemplateNuGetAgentSkillMd);
 
         return root;
     }
@@ -2180,20 +2944,22 @@ public static class BuiltInCreatorDocSkill
 /// </summary>
 public sealed class CordisInspectTool(
     DshPluginManager? pluginManager = null,
-    string? presetStorePath = null) : IAgentTool
+    string? presetStorePath = null,
+    string? nativePluginsRoot = null,
+    NativeAgentExtensionLoader? nativeAgentExtensions = null) : IAgentTool
 {
     public ToolDescriptor Descriptor { get; } = new(
         Id: "cordis_inspect",
         Name: "cordis_inspect",
-        Version: "1.0",
-        Description: "创造模式只读运行时 API 检查工具（对齐 DSH cordis_inspect）：支持 action=list 列出可检查提供方，或 action=query 查询 host_services、client_slots、installed_bundles、builtin_plugins、agent_presets。",
+        Version: "1.2",
+        Description: "创造模式只读运行时 API 检查工具（对齐 DSH cordis_inspect 并扩展斗拱原生 .NET/NuGet 前后端契约）：支持 action=list 列出可检查提供方，或 action=query 查询 host_services、client_slots、native_agent_extensions、native_ui_slots、installed_bundles、installed_nuget_plugins、builtin_plugins、agent_presets。",
         InputSchema: JsonDocument.Parse(
             """
             {
               "type": "object",
               "properties": {
                 "action": { "type": "string", "enum": ["list", "query"], "description": "list 列出可查询的运行时提供方；query 查询指定提供方的详细 API/状态。" },
-                "provider": { "type": "string", "enum": ["host_services", "client_slots", "installed_bundles", "builtin_plugins", "agent_presets"], "description": "query 时必填的提供方名称。" },
+                "provider": { "type": "string", "enum": ["host_services", "client_slots", "native_agent_extensions", "native_ui_slots", "installed_bundles", "installed_nuget_plugins", "builtin_plugins", "agent_presets"], "description": "query 时必填的提供方名称。" },
                 "name": { "type": "string", "description": "可选：按名称精确或子串过滤返回条目。" },
                 "offset": { "type": "integer", "minimum": 0, "description": "分页起始偏移（默认 0）。" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "单页返回条数上限（默认 50，最大 100）。" }
@@ -2226,10 +2992,34 @@ public sealed class CordisInspectTool(
     [
         new { name = "main", scope = "client", summary = "左侧导航栏点击后展示的全幅插件 React/WebView 工作台视图" },
         new { name = "sidebar.panellist", scope = "client", summary = "左侧导航栏独立入口项（自动映射到原生侧栏导航）" },
-        new { name = "conversation.view", scope = "client", summary = "会话顶栏与「对话 | 轨迹 | 编队」并列的自定义全幅视图 Tab" },
+        new { name = "conversation.view", scope = "client", summary = "会话顶栏与「对话 | 轨迹 | 编队」并列的自定义全幅视图 Tab（如 画廊 / 上下文）" },
+        new { name = "sidebar.right.pane.tab", scope = "client", summary = "右侧栏「开始」引导页入口与侧栏 WebView 面板（如 图像工作台 / 上下文）" },
+        new { name = "plugins.bundle.config", scope = "client", summary = "插件详情页内嵌自适应高度配置区" },
         new { name = "conversation.action", scope = "client", summary = "会话顶栏或工具区动作入口" },
         new { name = "settings.section", scope = "client", summary = "插件自定义设置区块" },
         new { name = "@deepseek-ai/dsh-client-ui-primitives", scope = "client", summary = "内置 React 19 桥接原语（Tooltip / Menu / StateDot / JsonTree / MarkdownText / writeClipboard）" },
+    ];
+
+    private static readonly object[] NativeAgentExtensionsCatalog =
+    [
+        new { name = "IDesktopAgentExtension", kind = "interface", assembly = "DougongDesktop.Framework", members = new[] { "Id", "DisplayName", "IEnumerable<IAgentTool> CreateTools(DesktopAgentExtensionContext)", "IEnumerable<ISystemPromptSection> CreatePromptSections(DesktopAgentExtensionContext)", "IEnumerable<string> GetSkillDirectories(DesktopAgentExtensionContext)" }, summary = "斗拱桌面原生 .NET / NuGet（.nupkg）后端 AI 扩展入口，由 AgentHost 独立可回收 ALC 加载，直接向 AI 提供工具、系统提示词与技能" },
+        new { name = "IAgentTool", kind = "interface", assembly = "Dougong.Agent", members = new[] { "Descriptor", "DescribePermission", "DescribeExecution", "ExecuteAsync" }, summary = "Dougong SDK 模型工具契约（自动接入审批与路径策略守卫）" },
+        new { name = "ISystemPromptSection", kind = "interface", assembly = "Dougong.Agent", members = new[] { "Name", "Order", "BuildAsync" }, summary = "Dougong SDK 动态系统提示词分节契约" },
+        new { name = "skills/*/SKILL.md", kind = "package-asset", summary = "打入 .nupkg 内 skills/（或 content/skills/）的技能文件，安装后自动注入 SkillDiscovery 与 /slash 斜杠命令" },
+    ];
+
+    private static readonly object[] NativeUiSlotsCatalog =
+    [
+        new { name = "IDesktopUiExtension", kind = "interface", assembly = "DougongDesktop.Ui.Core", members = new[] { "Id", "DisplayName", "SlotKey", "SlotKeyValue", "Control Build()" }, summary = "斗拱桌面原生 .NET / NuGet（.nupkg）UI 插件入口契约，独立可回收 ALC 加载" },
+        new { name = "IContextMenuContributor", kind = "interface", assembly = "DougongDesktop.Ui.Core", members = new[] { "IEnumerable<ContextMenuContribution> GetContextMenuContributions()" }, summary = "可选右键菜单扩展接口，卸载时自动回收零残留" },
+        new { name = "main", kind = "slot.keyed", reservedKeys = new[] { "conversation" }, summary = "主区面板槽位（SlotKeyValue 为自定义面板 key；禁止占用内置 conversation）" },
+        new { name = "rightdock.tabs", kind = "slot.list", summary = "右栏工具标签页槽位（可直接在右栏「更多工具」或标签栏打开）" },
+        new { name = "shell.bottom", kind = "slot.list", summary = "底部扩展条槽位（默认空不占位，仅插件注入时显示）" },
+        new { name = "shell.overlay", kind = "slot.list", summary = "全局浮层/覆盖层槽位" },
+        new { name = "file-tree.item", kind = "context-menu", summary = "右栏文件树条目右键菜单表面" },
+        new { name = "conversation.message", kind = "context-menu", summary = "中区消息流用户/助手消息右键菜单表面" },
+        new { name = "sidebar.session", kind = "context-menu", summary = "侧边栏会话条目右键菜单表面" },
+        new { name = "sidebar.workspace", kind = "context-menu", summary = "侧边栏工作区文件夹右键菜单表面" },
     ];
 
     public ValueTask<AgentToolResult> ExecuteAsync(ToolInvocation invocation, CancellationToken cancellationToken)
@@ -2240,6 +3030,7 @@ public sealed class CordisInspectTool(
         if (action == "list")
         {
             var bundleCount = pluginManager?.ListBundles("zh").Count ?? 0;
+            var nugetCount = NativeNuGetPluginStore.ListInstalled(nativePluginsRoot).Count;
             var (presets, activeId) = AgentPresetStore.Load(presetStorePath);
             return ValueTask.FromResult(Json(new
             {
@@ -2248,7 +3039,10 @@ public sealed class CordisInspectTool(
                 {
                     new { name = "host_services", count = HostServicesCatalog.Length, description = "Node Cordis Sidecar 支持的宿主服务与方法签名" },
                     new { name = "client_slots", count = ClientSlotsCatalog.Length, description = "WebView 客户端运行时支持的 UI 槽位与原语" },
+                    new { name = "native_agent_extensions", count = NativeAgentExtensionsCatalog.Length, loadedCount = nativeAgentExtensions?.LoadedExtensions.Count ?? 0, description = "斗拱原生 .NET / NuGet（.nupkg）后端 AI 扩展契约（C# 工具 / 提示词 / 技能，AI 可直接调用）" },
+                    new { name = "native_ui_slots", count = NativeUiSlotsCatalog.Length, description = "斗拱桌面原生 .NET / NuGet（.nupkg）UI 插件契约、Avalonia 槽位与右键菜单表面" },
                     new { name = "installed_bundles", count = bundleCount, description = "已安装的第三方 DSH 组合包、状态与本地 packageDir" },
+                    new { name = "installed_nuget_plugins", count = nugetCount, pluginsDirectory = NativeNuGetPluginStore.ResolvePluginsDirectory(nativePluginsRoot), description = "已安装的斗拱原生 .NET / NuGet（.nupkg）插件清单（含后端 AI 扩展、技能与原生 UI）" },
                     new { name = "builtin_plugins", count = 4, description = "当前生效的 4 项内置插件与实验性开关配置快照" },
                     new { name = "agent_presets", count = presets.Count, activePresetId = activeId, description = "当前全部内置与自定义 Agent 预设模式" },
                 },
@@ -2270,6 +3064,74 @@ public sealed class CordisInspectTool(
 
             case "client_slots":
                 return ValueTask.FromResult(PageResult(provider, ClientSlotsCatalog, nameFilter, offset, limit));
+
+            case "native_agent_extensions":
+            {
+                var fwDir = NativeNuGetPluginStore.ResolveHostFrameworkDirectory();
+                var result = PageResult(provider, NativeAgentExtensionsCatalog, nameFilter, offset, limit);
+                var loadedExts = nativeAgentExtensions?.LoadedExtensions
+                    .Select(e => new { id = e.Id, displayName = e.DisplayName })
+                    .ToArray() ?? [];
+                var failedDiags = nativeAgentExtensions?.Diagnostics
+                    .Where(d => d.Status == "Failed")
+                    .Select(d => new { assembly = d.AssemblyFile, reason = d.Reason })
+                    .ToArray() ?? [];
+                return ValueTask.FromResult(Json(new
+                {
+                    ok = true,
+                    provider,
+                    frameworkDirectory = fwDir,
+                    frameworkDllPath = fwDir is not null ? Path.Combine(fwDir, "DougongDesktop.Framework.dll") : null,
+                    agentSdkDllPath = fwDir is not null ? Path.Combine(fwDir, "Dougong.Agent.dll") : null,
+                    targetFramework = "net11.0",
+                    loadedExtensions = loadedExts,
+                    failedDiagnostics = failedDiags,
+                    total = result.Content.GetProperty("total").GetInt32(),
+                    offset,
+                    nextOffset = result.Content.TryGetProperty("nextOffset", out var nextEl) && nextEl.ValueKind != JsonValueKind.Null
+                        ? nextEl.GetInt32()
+                        : (int?)null,
+                    items = result.Content.GetProperty("items"),
+                }));
+            }
+
+            case "native_ui_slots":
+            {
+                var hostDir = NativeNuGetPluginStore.ResolveHostUiCoreDirectory();
+                var result = PageResult(provider, NativeUiSlotsCatalog, nameFilter, offset, limit);
+                return ValueTask.FromResult(Json(new
+                {
+                    ok = true,
+                    provider,
+                    hostDirectory = hostDir,
+                    uiCoreDllPath = hostDir is not null ? Path.Combine(hostDir, "DougongDesktop.Ui.Core.dll") : null,
+                    avaloniaVersion = "12.2.1",
+                    targetFramework = "net11.0",
+                    total = result.Content.GetProperty("total").GetInt32(),
+                    offset,
+                    nextOffset = result.Content.TryGetProperty("nextOffset", out var nextEl) && nextEl.ValueKind != JsonValueKind.Null
+                        ? nextEl.GetInt32()
+                        : (int?)null,
+                    items = result.Content.GetProperty("items"),
+                }));
+            }
+
+            case "installed_nuget_plugins":
+            {
+                var pkgs = NativeNuGetPluginStore.ListInstalled(nativePluginsRoot);
+                var items = pkgs.Select(p => (object)new
+                {
+                    packageId = p.PackageId,
+                    version = p.Version,
+                    title = p.Title,
+                    authors = p.Authors,
+                    description = p.Description,
+                    targetFramework = p.TargetFramework,
+                    installDirectory = p.InstallDirectory,
+                    source = p.Source,
+                }).ToArray();
+                return ValueTask.FromResult(PageResult(provider, items, nameFilter, offset, limit));
+            }
 
             case "installed_bundles":
             {
@@ -2334,7 +3196,7 @@ public sealed class CordisInspectTool(
                 return ValueTask.FromResult(Json(new
                 {
                     ok = false,
-                    error = $"未知的 provider：{provider}。可选值：host_services, client_slots, installed_bundles, builtin_plugins, agent_presets。",
+                    error = $"未知的 provider：{provider}。可选值：host_services, client_slots, native_agent_extensions, native_ui_slots, installed_bundles, installed_nuget_plugins, builtin_plugins, agent_presets。",
                 }));
         }
     }

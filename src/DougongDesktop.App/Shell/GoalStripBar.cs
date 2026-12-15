@@ -74,11 +74,13 @@ public sealed class GoalStripBar : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
+        DshTheme.Bind(_objectiveText, TextBlock.ForegroundProperty, () => DshTheme.LabelPrimary);
 
         _roundText = new TextBlock
         {
             FontSize = 11,
             FontFamily = DshTheme.MonoFont,
+            FontFeatures = new FontFeatureCollection { new FontFeature { Tag = "tnum", Value = 1 } },
             VerticalAlignment = VerticalAlignment.Center,
         };
         DshTheme.Bind(_roundText, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
@@ -120,6 +122,7 @@ public sealed class GoalStripBar : UserControl
             Size = 14,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        DshTheme.Bind(icon, TKCode.Arc.Icons.Lucide.LucideIcon.ForegroundProperty, () => DshTheme.LabelSecondary);
         Grid.SetColumn(icon, 0);
         leftInfo.Children.Add(icon);
 

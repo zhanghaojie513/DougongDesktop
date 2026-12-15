@@ -86,6 +86,23 @@ internal static class ToolChecks
         }
     }
 
+    private sealed class MultiStepStreamingRuntime : IAgentRuntime
+    {
+        public async IAsyncEnumerable<AgentEvent> RunAsync(AgentRunRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask;
+            yield return new AgentEvent.TextDelta("第一步导语。");
+            yield return new AgentEvent.ToolCallRequested(
+                "inv-step-1", "read_file", System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone());
+            yield return new AgentEvent.ToolCallCompleted(new ToolDispatchResult(
+                "inv-step-1", "read_file", ToolCallOutcome.Succeeded,
+                Result: new AgentToolResult(System.Text.Json.JsonDocument.Parse("\"ok\"").RootElement.Clone()),
+                Diagnostic: null));
+            yield return new AgentEvent.TextDelta("第二步结论。");
+        }
+    }
+
     private static async Task<string?> ExplicitSkillAsync(bool inject)
     {
         var workspace = Directory.CreateTempSubdirectory("desktop-skill-");
@@ -113,6 +130,24 @@ internal static class ToolChecks
             await session.RunTurnAsync("/check-user-skill", Emit, default, skill);
             if (recorder.Inputs.Count != 1 || events.OfType<TurnCompletedEvent>().Last().Status != TurnStatus.Failed)
                 return "Skill 禁用用户调用后仍然进入模型回合";
+
+            // 多步工具调用回归：工具调用开始时必须封口上一步流式正文，下一步文本独立成新条目排在工具之后，不能拼接进旧条目
+            await using var multiSession = new SessionRuntime("s-multi", "多步流式", workspace.FullName, new MultiStepStreamingRuntime(), null, () => ++sequence);
+            var multiEvents = new List<ServerEvent>();
+            await multiSession.RunTurnAsync("分析仓库", e => { multiEvents.Add(e); return Task.CompletedTask; }, default);
+            var multiItems = multiSession.Turns[^1].Items;
+            var assistantItems = multiItems.OfType<AssistantMessageItem>().ToArray();
+            if (assistantItems.Length != 2
+                || assistantItems[0].Text != "第一步导语。"
+                || assistantItems[1].Text != "第二步结论。")
+            {
+                return $"多步工具调用未按步切分助手消息（实际 {assistantItems.Length} 条：{string.Join(" | ", assistantItems.Select(a => a.Text))}）";
+            }
+            var firstAsstIdx = multiItems.ToList().FindIndex(i => i.Id == assistantItems[0].Id);
+            var toolIdx = multiItems.ToList().FindIndex(i => i is ToolCallItem);
+            var secondAsstIdx = multiItems.ToList().FindIndex(i => i.Id == assistantItems[1].Id);
+            if (!(firstAsstIdx < toolIdx && toolIdx < secondAsstIdx))
+                return $"多步输出顺序错位（firstAsst={firstAsstIdx}, tool={toolIdx}, secondAsst={secondAsstIdx}）";
             return null;
         }
         finally
@@ -1152,10 +1187,19 @@ internal static class ToolChecks
         var tmpRoot = Path.Combine(Path.GetTempPath(), $"dougong-dsh-sidecar-{Guid.NewGuid():N}");
         var profileDir = Path.Combine(tmpRoot, "profile");
         var workspaceDir = Path.Combine(tmpRoot, "workspace");
+        var sessionsDir = Path.Combine(tmpRoot, "sessions");
         Directory.CreateDirectory(profileDir);
         Directory.CreateDirectory(workspaceDir);
+        Directory.CreateDirectory(sessionsDir);
         File.WriteAllText(Path.Combine(workspaceDir, "note.txt"), "hello dougong dsh sidecar");
         File.WriteAllText(Path.Combine(tmpRoot, "secret.txt"), "OUTSIDE-WORKSPACE");
+        File.WriteAllText(Path.Combine(sessionsDir, "sess-observe-test.jsonl"), """
+        #dougong-session-format:1
+        {"Sequence":1,"Kind":"UserInput","Payload":"你好"}
+        {"Sequence":2,"Kind":"ModelResponse","Payload":{"text":"收到","reasoning":"思考中","calls":[{"id":"c1","name":"web_fetch","arguments":"{}"}]}}
+        {"Sequence":3,"Kind":"ToolCallStarted","Payload":{"id":"c1","tool":"web_fetch","arguments":"{}"}}
+        {"Sequence":4,"Kind":"ToolCallCompleted","Payload":{"id":"c1","tool":"web_fetch","outcome":"Succeeded","content":"ok"}}
+        """);
 
         try
         {
@@ -1239,15 +1283,43 @@ internal static class ToolChecks
               Promise.resolve(projHandle).then(h => {
                 if (typeof h?.stateOf !== 'function') throw new Error('invalid projection handle')
               })
-              ctx.inject(['connection', 'sessionQuery', 'sessions', 'sessionProjectionCache', 'sessionProjections'], c => {
+              ctx.inject(['connection', 'sessionQuery', 'sessions', 'sessionProjectionCache', 'sessionProjections', 'attachments', 'credentials'], c => {
                 const conn = c.get('connection')
+                const sq = c.get('sessionQuery')
+                const att = c.get('attachments')
+                const cred = c.get('credentials')
                 const cache = c.get('sessionProjectionCache')
                 if (typeof cache?.cachedSnapshot !== 'function') throw new Error('missing cachedSnapshot')
                 return conn.fetch.register({
                   path: '/api/demo/ping',
                   methods: ['POST'],
                   requestBody: 'buffered',
-                  fetch: async () => Response.json({ ok: true, pong: config.tag }),
+                  fetch: async () => {
+                    const obs = await sq.observeSession('sess-observe-test', { projectionMode: 'none' })
+                    const evTypes = Array.isArray(obs?.events) ? obs.events.map(e => e.type) : []
+                    const assist = obs?.events?.find(e => e.type === 'assistant/message')
+                    const toolRes = obs?.events?.find(e => e.type === 'tool/result')
+                    const hasDispose = typeof obs?.[Symbol.dispose] === 'function'
+                    obs?.[Symbol.dispose]?.()
+                    const png1x1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+                    const savedRef = await att.saveImage({ data: png1x1, mediaType: 'image/png', name: 'dot.png' })
+                    const loadedImg = await att.readImage(savedRef)
+                    await cred.set('DEMO_IMG_KEY', 'sk-demo-123456')
+                    const resolvedCred = await cred.resolve('DEMO_IMG_KEY')
+                    await cred.unset('DEMO_IMG_KEY')
+                    return Response.json({
+                      ok: true,
+                      pong: config.tag,
+                      observedCount: evTypes.length,
+                      hasDispose,
+                      assistTurn: assist?.data?.turn ?? 0,
+                      assistHasMsg: Array.isArray(assist?.data?.message?.content),
+                      toolResCallId: toolRes?.data?.message?.source?.callId ?? '',
+                      attBytes: loadedImg?.data?.byteLength ?? 0,
+                      attW: savedRef?.width ?? 0,
+                      credOk: resolvedCred?.value === 'sk-demo-123456' && resolvedCred?.source === 'file',
+                    })
+                  },
                 })
               })
               ctx.webServer.register({
@@ -1320,12 +1392,23 @@ internal static class ToolChecks
                 || !prompts.Contains("DSH-PROMPT-SECTION-OK", StringComparer.Ordinal))
                 return "DSH SystemPrompt 段落（含 section API）未生效";
 
-            // 4b. 调用插件通过 ctx.connection.fetch.register 注册的 HTTP 路由
+            // 4b. 调用插件通过 ctx.connection.fetch.register 注册的 HTTP 路由，同时校验 sessionQuery.observeSession 返回完整 DSH SessionObservation
             var routeRes = await bridge.InvokeRouteAsync("/api/demo/ping", new { });
             if (!routeRes.TryGetProperty("ok", out var routeOk) || !routeOk.GetBoolean()
                 || !routeRes.TryGetProperty("body", out var routeBody)
                 || !routeBody.TryGetProperty("pong", out var pongEl) || pongEl.GetString() != "cordis-ok")
                 return $"DSH 插件路由调用失败：{routeRes.GetRawText()}";
+            if (!routeBody.TryGetProperty("observedCount", out var obsCnt) || obsCnt.GetInt32() < 5
+                || !routeBody.TryGetProperty("hasDispose", out var dispEl) || !dispEl.GetBoolean()
+                || !routeBody.TryGetProperty("assistTurn", out var turnEl) || turnEl.GetInt32() != 1
+                || !routeBody.TryGetProperty("assistHasMsg", out var msgEl) || !msgEl.GetBoolean()
+                || !routeBody.TryGetProperty("toolResCallId", out var callEl) || callEl.GetString() != "c1"
+                || !routeBody.TryGetProperty("attBytes", out var attBytesEl) || attBytesEl.GetInt32() <= 0
+                || !routeBody.TryGetProperty("attW", out var attWEl) || attWEl.GetInt32() != 1
+                || !routeBody.TryGetProperty("credOk", out var credOkEl) || !credOkEl.GetBoolean())
+            {
+                return $"sessionQuery.observeSession / attachments / credentials 契约校验不符预期：{routeBody.GetRawText()}";
+            }
 
             // 4c. 验证 Sidecar 本地环回 Web Client 宿主网关就绪（可服务宿主页与 React 19 运行时）
             if (string.IsNullOrWhiteSpace(bridge.ClientHostUrl)
@@ -1353,6 +1436,154 @@ internal static class ToolChecks
             var afterCrash = await agentTool.ExecuteAsync(new ToolInvocation("inv-3", "dsh_count_words", okArgs), CancellationToken.None);
             if (!afterCrash.Content.TryGetProperty("words", out var wAfter) || wAfter.GetInt32() != 4)
                 return $"Sidecar 崩溃后未自动重启恢复：{afterCrash.Content.GetRawText()}";
+
+            // 6. 模拟 pnpm 升级替换符号链接（删除旧版本 .pnpm 目录，符号链接改指向新版本）：
+            //    ReloadAsync 必须检测到 canonical realpath 变化并重启 Sidecar，彻底避免 Node 残留旧路径 ENOENT
+            var updProfile = Path.Combine(tmpRoot, "profile-symlink-upd");
+            var pnpmOld = Path.Combine(updProfile, "node_modules", ".pnpm", "dsh-upd@0.92.0", "node_modules", "dsh-upd");
+            var pnpmNew = Path.Combine(updProfile, "node_modules", ".pnpm", "dsh-upd@0.95.0", "node_modules", "dsh-upd");
+            Directory.CreateDirectory(Path.Combine(pnpmOld, "lib"));
+            File.WriteAllText(Path.Combine(updProfile, "package.json"), """
+            {
+              "name": "dougong-dsh-profile",
+              "private": true,
+              "dependencies": { "dsh-upd": "0.92.0" },
+              "dsh": { "profile": { "bundles": ["dsh-upd"] } }
+            }
+            """);
+            File.WriteAllText(Path.Combine(pnpmOld, "package.json"), """
+            {
+              "name": "dsh-upd",
+              "version": "0.92.0",
+              "type": "module",
+              "main": "lib/index.js",
+              "exports": { ".": { "default": "./lib/index.js" } },
+              "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+            }
+            """);
+            File.WriteAllText(Path.Combine(pnpmOld, "cordis.patch.yml"), "- insert:\n    - id: dsh-upd\n      name: dsh-upd\n");
+            File.WriteAllText(Path.Combine(pnpmOld, "lib", "index.js"), """
+            export function apply(ctx) {
+              ctx.tools.register({
+                name: 'dsh_upd_ver',
+                description: 'returns plugin version',
+                inputSchema: { type: 'object', properties: {} },
+                async execute() { return { version: '0.92.0' } },
+              })
+            }
+            """);
+
+            var linkPath = Path.Combine(updProfile, "node_modules", "dsh-upd");
+            Directory.CreateSymbolicLink(linkPath, pnpmOld);
+
+            var updMgr = new DshPluginManager(updProfile, "0.2.3");
+            await using var updBridge = new DshSidecarBridge(updMgr, workspaceDir, sidecarPath);
+            await updBridge.ReloadAsync();
+            var v1Res = await updBridge.ExecuteToolAsync(
+                "dsh_upd_ver",
+                System.Text.Json.JsonSerializer.SerializeToElement(new { }),
+                "sess-upd",
+                workspaceDir);
+            if (!v1Res.TryGetProperty("version", out var v1El) || v1El.GetString() != "0.92.0")
+                return $"升级前 0.92.0 工具执行失败：{v1Res.GetRawText()}";
+
+            // 模拟 pnpm 升级：写入 0.95.0 → 改指符号链接 → 删除 0.92.0 目录
+            Directory.CreateDirectory(Path.Combine(pnpmNew, "lib"));
+            File.WriteAllText(Path.Combine(pnpmNew, "package.json"), """
+            {
+              "name": "dsh-upd",
+              "version": "0.95.0",
+              "type": "module",
+              "main": "lib/index.js",
+              "exports": { ".": { "default": "./lib/index.js" } },
+              "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+            }
+            """);
+            File.WriteAllText(Path.Combine(pnpmNew, "cordis.patch.yml"), "- insert:\n    - id: dsh-upd\n      name: dsh-upd\n");
+            File.WriteAllText(Path.Combine(pnpmNew, "lib", "index.js"), """
+            export function apply(ctx) {
+              ctx.tools.register({
+                name: 'dsh_upd_ver',
+                description: 'returns plugin version',
+                inputSchema: { type: 'object', properties: {} },
+                async execute() { return { version: '0.95.0' } },
+              })
+            }
+            """);
+            Directory.Delete(linkPath);
+            Directory.CreateSymbolicLink(linkPath, pnpmNew);
+            Directory.Delete(Path.Combine(updProfile, "node_modules", ".pnpm", "dsh-upd@0.92.0"), recursive: true);
+
+            await updBridge.ReloadAsync();
+            var updBundles = updMgr.ListBundles("zh");
+            if (updBundles.Count != 1 || updBundles[0].Status != "active"
+                || updBundles[0].Rows.Any(r => r.Status == "error"))
+            {
+                return $"pnpm 符号链接升级后 Bundle 出现异常：{string.Join("; ", updBundles.SelectMany(b => b.Rows).Select(r => $"{r.RowId}={r.Status}:{r.Diagnostic}"))}";
+            }
+            var v2Res = await updBridge.ExecuteToolAsync(
+                "dsh_upd_ver",
+                System.Text.Json.JsonSerializer.SerializeToElement(new { }),
+                "sess-upd",
+                workspaceDir);
+            if (!v2Res.TryGetProperty("version", out var v2El) || v2El.GetString() != "0.95.0")
+                return $"升级后 0.95.0 工具未切到新版：{v2Res.GetRawText()}";
+
+            // 8. 对齐 DSH DetailDocument（纯 CommonMark/GFM，未启用 raw HTML）：
+            //    忽略顶栏原始 HTML 块、剔除 `# <img ... /> dsh-image-gen` 行内 HTML（不产生孤立 `#`），
+            //    同时保留标准 Markdown 图片、行内代码 `<server>`、Markdown 表格 <br>/赞助商图与代码块内 HTML。
+            var sampleReadme = """
+            <div align="center">
+
+            <img src="docs/assets/readme/hero-zh.webp" alt="hero" width="100%" />
+
+            <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
+
+            # <img src="docs/assets/readme/logo-icon.webp" alt="logo" width="58" /> dsh-image-gen
+
+            ### 在 DeepSeek Harness 里，用说话的方式画图
+
+            <table>
+              <tr><td><img src="docs/assets/readme/hero-batch.webp" /></td></tr>
+            </table>
+
+            </div>
+
+            正文含 `mcp:<server>` 尖括号与 <https://example.com> 自动链接。
+
+            ![标准图](docs/demo.png)
+
+            <details open>
+            <summary>点击折叠</summary>
+
+            | 赞助商 | 简介 |
+            | --- | --- |
+            | [<img src="https://example.com/logo.png" alt="Logo" />](https://example.com) | **名称**<br>简介 |
+
+            </details>
+
+            ```html
+            <div>保留代码块</div>
+            ```
+            """;
+            var normalizedMd = DshPluginManager.NormalizeReadmeMarkdown(sampleReadme);
+            if (!normalizedMd.StartsWith("# dsh-image-gen\n\n### 在 DeepSeek Harness 里，用说话的方式画图", StringComparison.Ordinal))
+                return $"NormalizeReadmeMarkdown 未对齐 DSH 标题起点：{normalizedMd[..Math.Min(120, normalizedMd.Length)]}";
+            if (normalizedMd.Contains("hero-zh.webp", StringComparison.Ordinal)
+                || normalizedMd.Contains("hero-batch.webp", StringComparison.Ordinal)
+                || normalizedMd.Contains("\n#\n", StringComparison.Ordinal))
+            {
+                return $"NormalizeReadmeMarkdown 仍泄漏原始 HTML 图或孤立 #：{normalizedMd}";
+            }
+            if (!normalizedMd.Contains("`mcp:<server>`", StringComparison.Ordinal)
+                || !normalizedMd.Contains("<https://example.com>", StringComparison.Ordinal)
+                || !normalizedMd.Contains("![标准图](docs/demo.png)", StringComparison.Ordinal)
+                || !normalizedMd.Contains("[![Logo](https://example.com/logo.png)](https://example.com)", StringComparison.Ordinal)
+                || !normalizedMd.Contains("**名称**<br>简介", StringComparison.Ordinal)
+                || !normalizedMd.Contains("<div>保留代码块</div>", StringComparison.Ordinal))
+            {
+                return $"NormalizeReadmeMarkdown 误删标准 Markdown / 行内代码 / 表格 / 代码块：{normalizedMd}";
+            }
 
             return null;
         }
@@ -2284,14 +2515,229 @@ internal static class ToolChecks
 
             var creatorDocRoot = BuiltInCreatorDocSkill.EnsureMaterializedRoot(Path.Combine(tmpRoot, "creator-doc-root"));
             if (!File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-plugin", "lib", "index.js"))
-                || !File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-plugin", "lib", "client.js")))
-                return "BuiltInCreatorDocSkill 未生成最小插件模板文件";
+                || !File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-plugin", "lib", "client.js"))
+                || !File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-nuget-ui-plugin", "SampleNativeUiPlugin.csproj"))
+                || !File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-nuget-ui-plugin", "SampleNativeExtension.cs"))
+                || !File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-nuget-agent-plugin", "SampleNativeAgentPlugin.csproj"))
+                || !File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-nuget-agent-plugin", "SampleNativeAgentExtension.cs"))
+                || !File.Exists(Path.Combine(creatorDocRoot, "dsh-doc", "templates", "minimal-nuget-agent-plugin", "skills", "sample-native-skill", "SKILL.md")))
+                return "BuiltInCreatorDocSkill 未生成 DSH 与原生 NuGet UI / 后端 AI 插件最小模板文件";
 
-            var cordisTool = new CordisInspectTool(pm, Path.Combine(tmpRoot, "creator-presets.json"));
+            var nugetRoot = Path.Combine(tmpRoot, "native-nuget-plugins");
+            using var nativeAgentLoader = new NativeAgentExtensionLoader(nugetRoot);
+            var cordisTool = new CordisInspectTool(pm, Path.Combine(tmpRoot, "creator-presets.json"), nugetRoot, nativeAgentLoader);
             var cordisList = await cordisTool.ExecuteAsync(Inv("cordis_inspect", new { action = "list" }), CancellationToken.None);
             if (!cordisList.Content.GetProperty("ok").GetBoolean()
-                || cordisList.Content.GetProperty("providers").GetArrayLength() != 5)
-                return $"CordisInspectTool list 失败：{cordisList.Content.GetRawText()}";
+                || cordisList.Content.GetProperty("providers").GetArrayLength() != 8)
+                return $"CordisInspectTool list 失败（应含 8 个提供方）：{cordisList.Content.GetRawText()}";
+
+            var cordisNativeQuery = await cordisTool.ExecuteAsync(
+                Inv("cordis_inspect", new { action = "query", provider = "native_ui_slots" }),
+                CancellationToken.None);
+            if (!cordisNativeQuery.Content.GetProperty("ok").GetBoolean()
+                || !cordisNativeQuery.Content.GetRawText().Contains("IDesktopUiExtension", StringComparison.Ordinal)
+                || !cordisNativeQuery.Content.GetRawText().Contains("rightdock.tabs", StringComparison.Ordinal))
+                return $"CordisInspectTool query native_ui_slots 缺少原生插件契约：{cordisNativeQuery.Content.GetRawText()}";
+            var probedUiCoreDll = cordisNativeQuery.Content.GetProperty("uiCoreDllPath").GetString();
+            if (string.IsNullOrWhiteSpace(probedUiCoreDll) || !File.Exists(probedUiCoreDll))
+                return $"CordisInspectTool native_ui_slots 未自动定位到存在的 DougongDesktop.Ui.Core.dll：{probedUiCoreDll ?? "(null)"}";
+
+            var cordisAgentExtQuery = await cordisTool.ExecuteAsync(
+                Inv("cordis_inspect", new { action = "query", provider = "native_agent_extensions" }),
+                CancellationToken.None);
+            if (!cordisAgentExtQuery.Content.GetProperty("ok").GetBoolean()
+                || !cordisAgentExtQuery.Content.GetRawText().Contains("IDesktopAgentExtension", StringComparison.Ordinal)
+                || !cordisAgentExtQuery.Content.GetRawText().Contains("IAgentTool", StringComparison.Ordinal))
+                return $"CordisInspectTool query native_agent_extensions 缺少后端 AI 扩展契约：{cordisAgentExtQuery.Content.GetRawText()}";
+            var probedFwDll = cordisAgentExtQuery.Content.GetProperty("frameworkDllPath").GetString();
+            var probedSdkDll = cordisAgentExtQuery.Content.GetProperty("agentSdkDllPath").GetString();
+            if (string.IsNullOrWhiteSpace(probedFwDll) || !File.Exists(probedFwDll)
+                || string.IsNullOrWhiteSpace(probedSdkDll) || !File.Exists(probedSdkDll))
+                return $"CordisInspectTool native_agent_extensions 未自动定位到存在的 Framework/Agent SDK DLL：{probedFwDll} / {probedSdkDll}";
+
+            // 验证创造模式原生 NuGet (.nupkg) 全栈闭环（真实程序集 ALC 加载 + IAgentTool 执行 + ISystemPromptSection + skills/*/SKILL.md + 相对路径解析 + 卸载零残留）：
+            var relDir = Path.Combine(tmpRoot, "artifacts");
+            Directory.CreateDirectory(relDir);
+            var sampleNupkg = Path.Combine(relDir, "Sample.Creator.Plugin.0.1.0.nupkg");
+            var selfAssemblyBytes = File.ReadAllBytes(typeof(ToolChecks).Assembly.Location);
+            using (var zip = System.IO.Compression.ZipFile.Open(sampleNupkg, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var nuspecEntry = zip.CreateEntry("Sample.Creator.Plugin.nuspec");
+                using (var sw = new StreamWriter(nuspecEntry.Open()))
+                {
+                    sw.Write("""
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+                      <metadata>
+                        <id>Sample.Creator.Plugin</id>
+                        <version>0.1.0</version>
+                        <authors>Creator</authors>
+                        <description>原生全栈测试插件包</description>
+                        <tags>dougong-desktop avalonia</tags>
+                      </metadata>
+                    </package>
+                    """);
+                }
+                var dllEntry = zip.CreateEntry("lib/net11.0/Sample.Creator.Plugin.dll");
+                using (var ds = dllEntry.Open())
+                    ds.Write(selfAssemblyBytes);
+                var skillEntry = zip.CreateEntry("skills/sample-port/SKILL.md");
+                using (var ssw = new StreamWriter(skillEntry.Open()))
+                {
+                    ssw.Write("""
+                    ---
+                    name: sample-port
+                    description: 原生 NuGet 随包解包的测试技能。
+                    ---
+
+                    # Sample Port Skill
+                    """);
+                }
+            }
+
+            var nativeChangedCount = 0;
+            var nugetPmTool = new PluginManagerAgentTool(
+                pm,
+                nugetRoot,
+                workspace: tmpRoot,
+                nativeAgentExtensions: nativeAgentLoader,
+                onNativePluginsChanged: () => nativeChangedCount++);
+            // 使用相对 workspace 路径调用（模拟 Agent 在工作区 dotnet pack 后传 "artifacts/Sample.Creator.Plugin.0.1.0.nupkg"）
+            const string relNupkgSpec = "artifacts/Sample.Creator.Plugin.0.1.0.nupkg";
+            var nupkgInspect = await nugetPmTool.ExecuteAsync(Inv("plugin_manager", new { action = "inspect_nupkg", name = relNupkgSpec }), CancellationToken.None);
+            if (!nupkgInspect.Content.GetProperty("ok").GetBoolean()
+                || nupkgInspect.Content.GetProperty("inspection").GetProperty("packageId").GetString() != "Sample.Creator.Plugin"
+                || nupkgInspect.Content.GetProperty("inspection").GetProperty("targetFramework").GetString() != "net11.0"
+                || nupkgInspect.Content.GetProperty("inspection").GetProperty("skills").GetArrayLength() != 1)
+                return $"plugin_manager inspect_nupkg（相对路径+skills）失败：{nupkgInspect.Content.GetRawText()}";
+
+            var nupkgInstall = await nugetPmTool.ExecuteAsync(Inv("plugin_manager", new { action = "install", name = relNupkgSpec }), CancellationToken.None);
+            if (!nupkgInstall.Content.GetProperty("ok").GetBoolean()
+                || nativeChangedCount != 1
+                || !File.Exists(Path.Combine(nugetRoot, "sample.creator.plugin", "0.1.0", NativeNuGetPluginStore.ManifestFileName))
+                || !File.Exists(Path.Combine(nugetRoot, "sample.creator.plugin", "0.1.0", "skills", "sample-port", "SKILL.md")))
+                return $"plugin_manager install (.nupkg 自动路由+skills解包) 失败：{nupkgInstall.Content.GetRawText()}";
+
+            // 验证后端 NativeAgentExtensionLoader 已在独立 ALC 中加载真实 IDesktopAgentExtension 并注册可调用工具、提示词与技能：
+            if (!nativeAgentLoader.LoadedExtensions.Any(e => e.Id == "probe.native.agent"))
+                return $"NativeAgentExtensionLoader 未加载包内 IDesktopAgentExtension（diags={string.Join("; ", nativeAgentLoader.Diagnostics.Select(d => $"{d.AssemblyFile}:{d.Status}:{d.Reason}"))}）";
+
+            var nativeTools = nativeAgentLoader.CreateToolsForSession("sess-probe", tmpRoot);
+            var echoTool = nativeTools.FirstOrDefault(t => t.Descriptor.Id == "probe_native_echo");
+            if (echoTool is null)
+                return "NativeAgentExtensionLoader.CreateToolsForSession 未返回包内 C# IAgentTool（probe_native_echo）";
+            var echoResult = await echoTool.ExecuteAsync(Inv("probe_native_echo", new { text = "hello-native" }), CancellationToken.None);
+            if (!echoResult.Content.GetProperty("ok").GetBoolean()
+                || echoResult.Content.GetProperty("echoed").GetString() != "hello-native"
+                || echoResult.Content.GetProperty("workspace").GetString() != tmpRoot)
+                return $"原生 .nupkg C# IAgentTool 执行结果异常：{echoResult.Content.GetRawText()}";
+
+            var nativePromptBuilder = new SystemPromptBuilder();
+            foreach (var sec in nativeAgentLoader.CreatePromptSectionsForSession("sess-probe", tmpRoot))
+                nativePromptBuilder.Add(sec);
+            var builtPrompt = await nativePromptBuilder.BuildAsync(new SystemPromptContext(tmpRoot, []), CancellationToken.None);
+            if (string.IsNullOrEmpty(builtPrompt) || !builtPrompt.Contains("probe-native-prompt-marker", StringComparison.Ordinal))
+                return "NativeAgentExtensionLoader.CreatePromptSectionsForSession 未注入系统提示词分节";
+
+            var nativeSkills = SessionComposer.CreateSkillDiscovery(tmpRoot, nativeAgentExtensions: nativeAgentLoader).Discover().Skills;
+            if (!nativeSkills.Any(s => s.Name == "sample-port" && s.Source == "nuget:Sample.Creator.Plugin"))
+                return $"SessionComposer.CreateSkillDiscovery 未发现 .nupkg 随包解包的 skills/sample-port（已发现：[{string.Join(", ", nativeSkills.Select(s => $"{s.Name}@{s.Source}"))}]）";
+
+            var cordisLoadedAgentExt = await cordisTool.ExecuteAsync(
+                Inv("cordis_inspect", new { action = "query", provider = "native_agent_extensions" }),
+                CancellationToken.None);
+            if (!cordisLoadedAgentExt.Content.GetRawText().Contains("probe.native.agent", StringComparison.Ordinal))
+                return $"cordis_inspect native_agent_extensions 未列出已热加载的后端扩展：{cordisLoadedAgentExt.Content.GetRawText()}";
+
+            var nugetListed = await nugetPmTool.ExecuteAsync(Inv("plugin_manager", new { action = "list_nuget" }), CancellationToken.None);
+            var cordisNugetQuery = await cordisTool.ExecuteAsync(Inv("cordis_inspect", new { action = "query", provider = "installed_nuget_plugins" }), CancellationToken.None);
+            if (nugetListed.Content.GetProperty("count").GetInt32() != 1
+                || !cordisNugetQuery.Content.GetRawText().Contains("Sample.Creator.Plugin", StringComparison.Ordinal))
+                return $"list_nuget 或 cordis_inspect installed_nuget_plugins 未检出刚安装的 .nupkg：{nugetListed.Content.GetRawText()}";
+
+            // 跨层兼容校验：Framework 的 NativeNuGetPluginStore 写出的目录与 .dougong-package.json 必须被 Ui.Core 的 NuGetPluginInstaller 与 UiExtensionLoader 直接识别
+            var uiCoreInstalled = DougongDesktop.Ui.Core.NuGetPluginInstaller.ListInstalled(nugetRoot);
+            if (uiCoreInstalled.Count != 1
+                || uiCoreInstalled[0].PackageId != "Sample.Creator.Plugin"
+                || uiCoreInstalled[0].Version != "0.1.0"
+                || uiCoreInstalled[0].TargetFramework != "net11.0")
+            {
+                return "NativeNuGetPluginStore 落盘的 .dougong-package.json 与 Ui.Core.NuGetPluginInstaller 清单格式不兼容";
+            }
+            var probeSlots = new DougongDesktop.Ui.Core.SlotRegistry();
+            probeSlots.Declare(DougongDesktop.Ui.Core.ReservedSlots.RightDockTabs, DougongDesktop.Ui.Core.SlotKind.List);
+            using (var probeLoader = new DougongDesktop.Ui.Core.UiExtensionLoader(probeSlots))
+            {
+                var loadRes = probeLoader.LoadFromDirectory(nugetRoot);
+                if (loadRes.Count != 1
+                    || loadRes[0].AssemblyFile != "Sample.Creator.Plugin.dll"
+                    || loadRes[0].Status != DougongDesktop.Ui.Core.ExtensionLoadStatus.Skipped)
+                    return $"UiExtensionLoader.LoadFromDirectory 应对纯后端 .nupkg 程序集干净跳过而不报错（count={loadRes.Count}, status={loadRes.FirstOrDefault()?.Status}, reason={loadRes.FirstOrDefault()?.Reason}）";
+            }
+
+            // 复核项：纯技能 .nupkg（无 lib/*.dll，仅含 skills/*/SKILL.md）经前后端安装器均能干净安装且 TargetFramework == null，
+            // 且修改包内 SKILL.md 时 NativeAgentExtensionLoader.EnsureFresh() 返回 true 触发空闲会话刷新
+            var skillOnlyNupkg = Path.Combine(relDir, "Sample.SkillOnly.0.1.0.nupkg");
+            using (var zip = System.IO.Compression.ZipFile.Open(skillOnlyNupkg, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                using (var sw = new StreamWriter(zip.CreateEntry("Sample.SkillOnly.nuspec").Open()))
+                {
+                    sw.Write("""
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+                      <metadata>
+                        <id>Sample.SkillOnly</id>
+                        <version>0.1.0</version>
+                        <authors>Creator</authors>
+                        <description>纯技能测试包</description>
+                      </metadata>
+                    </package>
+                    """);
+                }
+                using (var ssw = new StreamWriter(zip.CreateEntry("skills/only-skill/SKILL.md").Open()))
+                {
+                    ssw.Write("""
+                    ---
+                    name: only-skill
+                    description: 纯技能 NuGet 包示例。
+                    ---
+
+                    # Only Skill
+                    """);
+                }
+            }
+
+            var uiSkillOnlyRoot = Path.Combine(tmpRoot, "ui-skill-only-plugins");
+            using (var uiInstaller = new DougongDesktop.Ui.Core.NuGetPluginInstaller())
+            using (var fs = File.OpenRead(skillOnlyNupkg))
+            {
+                var uiRes = uiInstaller.InstallFromStream(fs, uiSkillOnlyRoot, sourceLabel: "local:skill-only");
+                if (!uiRes.Succeeded || uiRes.Package is null || uiRes.Package.TargetFramework is not null
+                    || !File.Exists(Path.Combine(uiRes.Package.EntryDirectory, "skills", "only-skill", "SKILL.md")))
+                    return $"Ui.Core.NuGetPluginInstaller 安装纯技能 .nupkg 失败：{uiRes.Error}";
+            }
+
+            var skillOnlyInstall = await nugetPmTool.ExecuteAsync(Inv("plugin_manager", new { action = "install_nupkg", name = "artifacts/Sample.SkillOnly.0.1.0.nupkg" }), CancellationToken.None);
+            if (!skillOnlyInstall.Content.GetProperty("ok").GetBoolean())
+                return $"plugin_manager install_nupkg 安装纯技能 .nupkg 失败：{skillOnlyInstall.Content.GetRawText()}";
+
+            // 模拟直接编辑包内 SKILL.md：EnsureFresh() 必须感知并返回 true
+            var installedSkillPath = Path.Combine(nugetRoot, "sample.skillonly", "0.1.0", "skills", "only-skill", "SKILL.md");
+            nativeAgentLoader.EnsureFresh();
+            File.AppendAllText(installedSkillPath, "\n# updated\n");
+            if (!nativeAgentLoader.EnsureFresh())
+                return "修改已安装 .nupkg 内 SKILL.md 后 NativeAgentExtensionLoader.EnsureFresh() 未返回 true";
+
+            var skillOnlyRemoved = await nugetPmTool.ExecuteAsync(Inv("plugin_manager", new { action = "remove_nuget", name = "Sample.SkillOnly" }), CancellationToken.None);
+            if (!skillOnlyRemoved.Content.GetProperty("ok").GetBoolean())
+                return $"卸载纯技能 .nupkg 失败：{skillOnlyRemoved.Content.GetRawText()}";
+
+            var nupkgRemoved = await nugetPmTool.ExecuteAsync(Inv("plugin_manager", new { action = "remove_nuget", name = "Sample.Creator.Plugin" }), CancellationToken.None);
+            if (!nupkgRemoved.Content.GetProperty("ok").GetBoolean()
+                || nativeChangedCount != 4
+                || nativeAgentLoader.LoadedExtensions.Count != 0
+                || nupkgRemoved.Content.GetProperty("remaining").GetArrayLength() != 0)
+                return $"plugin_manager remove_nuget 卸载或 ALC 清理失败：{nupkgRemoved.Content.GetRawText()}";
 
             var cordisHostQuery = await cordisTool.ExecuteAsync(
                 Inv("cordis_inspect", new { action = "query", provider = "host_services", name = "sessionProjections" }),
@@ -2336,6 +2782,33 @@ internal static class ToolChecks
             if (!delCustomRes.Content.GetProperty("ok").GetBoolean()
                 || delCustomRes.Content.GetProperty("activePresetId").GetString() != "builtin-general")
                 return $"AgentPresetManageTool delete 自定义预设或回退默认模式失败：{delCustomRes.Content.GetRawText()}";
+
+            // 20b. 会话级 Agent 模式持久化验证：.meta.json 落盘 AgentPresetId/AgentPresetName、Rename/ListAllAsync 完整保留
+            var metaDir = Path.Combine(tmpRoot, "session-preset-meta");
+            Directory.CreateDirectory(metaDir);
+            File.WriteAllText(SessionIndexStore.JsonlPath(metaDir, "sess-creator-1"), "");
+            SessionIndexStore.SaveMetadata(metaDir, new SessionIndexStore.SessionMetadata(
+                Id: "sess-creator-1",
+                Title: "插件定制讨论",
+                Workspace: tmpRoot,
+                UpdatedAt: DateTimeOffset.Now,
+                ItemCount: 2)
+            {
+                AgentPresetId = "builtin-creator",
+                AgentPresetName = "创造模式",
+            });
+            SessionIndexStore.Rename(metaDir, "sess-creator-1", "插件定制讨论（改名后）", tmpRoot);
+            var listedAfterRename = await SessionIndexStore.ListAllAsync(metaDir, tmpRoot);
+            var creatorSummary = listedAfterRename.FirstOrDefault(s => s.Id == "sess-creator-1");
+            if (creatorSummary is null
+                || creatorSummary.AgentPresetId != "builtin-creator"
+                || creatorSummary.AgentPresetName != "创造模式")
+            {
+                return $"会话元数据重命名/列出后丢失 AgentPresetId/AgentPresetName：id={creatorSummary?.AgentPresetId}, name={creatorSummary?.AgentPresetName}";
+            }
+            var foundCreator = AgentPresetStore.FindById("builtin-creator", presetFile);
+            if (foundCreator is null || AgentPresetStore.FormatDisplayName(foundCreator) != "创造模式")
+                return "AgentPresetStore.FindById 未正确解析内置创造模式";
 
             // 21. PTC 模式（builtin-ptc）真程序化工具调用验证：工具差异化 + JS Promise.all 并行回调 tools.* + 跨调用 state 持久 + 递归防呆 + reset
             var ptcTools = SessionComposer.InspectRegisteredToolIdsForPreset("builtin-ptc", tmpRoot);
@@ -2442,5 +2915,47 @@ internal static class ToolChecks
         Console.WriteLine($"FAIL  {slug}");
         Console.WriteLine($"      {error}");
         return 1;
+    }
+}
+
+public sealed class ProbeNativeAgentExtension : IDesktopAgentExtension
+{
+    public string Id => "probe.native.agent";
+    public string DisplayName => "原生后端探针扩展";
+
+    public IEnumerable<IAgentTool> CreateTools(DesktopAgentExtensionContext context)
+        => [new ProbeNativeEchoTool(context.Workspace)];
+
+    public IEnumerable<ISystemPromptSection> CreatePromptSections(DesktopAgentExtensionContext context)
+        => [new ProbeNativePromptSection()];
+
+    private sealed class ProbeNativeEchoTool(string workspace) : IAgentTool
+    {
+        public ToolDescriptor Descriptor { get; } = new(
+            Id: "probe_native_echo",
+            Name: "probe_native_echo",
+            Version: "1.0",
+            Description: "测试原生 .nupkg C# 工具调用。",
+            InputSchema: System.Text.Json.JsonDocument.Parse("""
+                {"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}
+                """).RootElement.Clone());
+
+        public ToolPermission DescribePermission(System.Text.Json.JsonElement arguments) => new(ToolAccess.Read, true, [], [], []);
+        public ToolExecutionPlan DescribeExecution(System.Text.Json.JsonElement arguments) => new(ToolConcurrency.Serial);
+
+        public ValueTask<AgentToolResult> ExecuteAsync(ToolInvocation invocation, CancellationToken ct)
+        {
+            var text = invocation.Arguments.TryGetProperty("text", out var el) ? el.GetString() ?? "" : "";
+            var payload = System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, workspace, echoed = text });
+            return ValueTask.FromResult(new AgentToolResult(payload));
+        }
+    }
+
+    private sealed class ProbeNativePromptSection : ISystemPromptSection
+    {
+        public string Name => "probe-native-prompt";
+        public int Order => 850;
+        public ValueTask<string?> BuildAsync(SystemPromptContext context, CancellationToken ct)
+            => ValueTask.FromResult<string?>("probe-native-prompt-marker");
     }
 }

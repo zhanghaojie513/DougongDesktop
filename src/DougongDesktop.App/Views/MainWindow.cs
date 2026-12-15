@@ -62,6 +62,8 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     private string? _selectedSessionId;
     private string? _displayedSnapshotId;
     private string? _fileNavigationRequest;
+    private int? _pendingPreviewLine;
+    private int? _pendingPreviewColumn;
     private readonly Dictionary<string, WorkspaceChangedEvent> _sessionChanges = new(StringComparer.Ordinal);
     private readonly Dictionary<string, UsageReportedEvent> _sessionUsage = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<TurnUsageInfo>> _sessionTurnUsages = new(StringComparer.Ordinal);
@@ -112,6 +114,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     /// <summary>当前生效的 UI 插件扫描目录与来源说明。</summary>
     private string? _activePluginDir;
     private string _pluginDirSource = "未配置";
+    private FileSystemWatcher? _uiPluginDirWatcher;
+    private Avalonia.Threading.DispatcherTimer? _uiPluginReloadDebounce;
+    private bool _suppressPluginDirWatch;
 
     /// <summary>NuGet Flat Container 插件安装器与市场检索客户端（P8e E2/E3）。</summary>
     private readonly NuGetPluginInstaller _pluginInstaller = new(activate: action => Avalonia.Threading.Dispatcher.UIThread.Invoke(action));
@@ -292,7 +297,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             archivedFilter: WorkspaceCatalog.ParseArchivedFilter(shell.Settings.ArchivedFilter),
             pinnedSessionIds: shell.Settings.PinnedSessionIds,
             archivedSessionIds: shell.Settings.ArchivedSessionIds,
-            manualSessionOrder: shell.Settings.ManualSessionOrder);
+            manualSessionOrder: shell.Settings.ManualSessionOrder,
+            workspaceTitles: shell.Settings.WorkspaceTitles,
+            deletedWorkspaces: shell.Settings.DeletedWorkspaces);
 
         // 挂载全局 DSH 悬浮 Toast 覆盖层（仅胶囊自身命中测试，不阻挡任何点击）
         _handles[ToastOverlaySlug] = _slots.Register(ReservedSlots.Overlay, new SlotOccupant(
@@ -344,14 +351,22 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             shell.SetRightbarVisible(true);
             _ = RequestFilePreviewAsync(path);
         };
+        _conversation.Deliverables.InspectDiffRequested += file =>
+        {
+            shell.SetRightbarVisible(true);
+            _rightDock.OpenFileDiff(file);
+        };
         _conversation.DeliveredFileOpenRequested += path =>
         {
             shell.SetRightbarVisible(true);
             _ = RequestFilePreviewAsync(path);
         };
-        _conversation.PlanReviewApproved += _plan =>
+        _conversation.PlanReviewApproved += approvedPlan =>
         {
-            _ = SubmitAsync("已批准上述实施计划，请按照计划开始执行。");
+            var prompt = string.IsNullOrWhiteSpace(approvedPlan)
+                ? "已批准上述实施计划，请按照计划开始执行。"
+                : $"已批准上述实施计划，请按照以下确认后的步骤开始执行：\n\n{approvedPlan}";
+            _ = SubmitAsync(prompt);
         };
         _conversation.PlanReviewRevisionRequested += _ =>
         {
@@ -401,13 +416,25 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         _conversation.SessionFeedbackRequested += ShowSessionFeedbackModal;
         _conversation.ContextTabActivated += () => _ = RequestDshContextSnapshotAsync();
         _conversation.FleetTabActivated += () => _ = RequestSubagentsListAsync();
-        _conversation.BrowsePluginsRequested += () => _vm.ActivePanel = "plugins";
-        _conversation.CreateViewPluginRequested += () =>
+        void OpenPluginMarketplace()
         {
+            _vm.ActivePanel = "plugins";
+            _pluginsView?.SelectSection(1);
+        }
+
+        void StartCreatePluginFlow(string prompt)
+        {
+            _vm.ActivePanel = ReservedSlots.Conversation;
             _conversation.SelectSessionTab(ConversationView.SessionTabs.Chat);
-            _conversation.Composer.SetText("创建一个 DSH 会话视图插件。");
+            _ = SendActivateAgentPresetAsync("builtin-creator");
+            _conversation.Composer.SetText(prompt);
             _conversation.Composer.FocusInput();
-        };
+        }
+
+        _conversation.BrowsePluginsRequested += OpenPluginMarketplace;
+        _conversation.CreateViewPluginRequested += () => StartCreatePluginFlow("创建一个 DSH 会话视图插件。");
+        _rightDock.BrowsePluginsRequested += OpenPluginMarketplace;
+        _rightDock.CreatePluginRequested += () => StartCreatePluginFlow("创建一个 DSH 右侧栏工具插件。");
         _conversation.FleetView.RefreshRequested += () => _ = RequestSubagentsListAsync();
         _conversation.FleetView.CancelSubagentRequested += id => _ = SendCancelSubagentAsync(id);
         _conversation.FleetView.TakeSubagentResultRequested += id => _ = SendTakeSubagentResultAsync(id);
@@ -426,15 +453,24 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _conversation.Composer.SetText($"@{path} ");
             _conversation.Composer.FocusInput();
         };
-        _rightDock.FilePreviewClosed += () => _fileNavigationRequest = null;
+        _rightDock.FilePreviewClosed += () =>
+        {
+            _fileNavigationRequest = null;
+            _pendingPreviewLine = null;
+            _pendingPreviewColumn = null;
+        };
         _rightDock.FileSelected += path => _ = RequestFilePreviewAsync(path);
         _rightDock.FileOpenExternallyRequested += OpenWorkspaceFileExternally;
+        _rightDock.FileSaveRequested += (path, content) => _ = RequestFileSaveAsync(path, content);
 
         // 窗口关闭时回收引擎 IPC、右栏持有的 PTY 子进程、原生 WebView、位图与插件市场网络句柄
         Closed += (_, _) =>
         {
             StopSpeaking();
             _voiceRecorder.Dispose();
+            _uiPluginReloadDebounce?.Stop();
+            _uiPluginDirWatcher?.Dispose();
+            _uiPluginDirWatcher = null;
             _marketplaceSearchCts?.Cancel();
             _marketplaceSearchCts?.Dispose();
             _pluginMarketplace.Dispose();
@@ -1207,7 +1243,89 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             When: target => !string.IsNullOrWhiteSpace(target.DisplayText),
             Origin: Origin));
 
-        // 侧边栏会话右键菜单（1:1 对齐 DSH session-actions/context-menus.tsx：置顶 / 归档 / 重命名 / 分叉 / 复制 Session ID / 删除）
+        // 侧边栏工作区行右键 & 「…」菜单（1:1 对齐 DSH dsh-client-ui-workspace/index.ts + open-in-app/context-menus.tsx：
+        // 重命名 / 在 Finder 中显示（或 在文件夹显示） / 分隔线 / 删除工作区）
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.workspace.rename",
+            Surface: ContextMenuSurfaces.SidebarWorkspace,
+            Label: "重命名",
+            Execute: target =>
+            {
+                if (string.IsNullOrWhiteSpace(target.TargetId)) return;
+                OpenRenameWorkspaceModal(target.TargetId, target.DisplayText);
+            },
+            Group: "workspace",
+            Order: 100,
+            Priority: BuiltIn,
+            When: target => !string.IsNullOrWhiteSpace(target.TargetId),
+            Origin: Origin,
+            IconKey: "rename"));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.workspace.reveal",
+            Surface: ContextMenuSurfaces.SidebarWorkspace,
+            Label: OperatingSystem.IsMacOS() ? "在 Finder 中显示" : "在文件夹显示",
+            Execute: target =>
+            {
+                if (string.IsNullOrWhiteSpace(target.TargetId)) return;
+                var managerId = OperatingSystem.IsMacOS() ? "finder"
+                    : OperatingSystem.IsWindows() ? "explorer" : "filemanager";
+                var (ok, _) = OpenInAppService.Launch(managerId, target.TargetId);
+                if (!ok)
+                    ShowToast("无法显示文件位置，请重试", DshToastTone.Warning);
+            },
+            Group: "workspace",
+            Order: 200,
+            Priority: BuiltIn,
+            When: target => !string.IsNullOrWhiteSpace(target.TargetId),
+            IsEnabled: target => !string.IsNullOrWhiteSpace(target.TargetId) && Directory.Exists(target.TargetId),
+            Origin: Origin,
+            IconKey: "reveal"));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.workspace.delete",
+            Surface: ContextMenuSurfaces.SidebarWorkspace,
+            Label: "删除工作区",
+            Execute: target =>
+            {
+                if (string.IsNullOrWhiteSpace(target.TargetId)) return;
+                var display = string.IsNullOrWhiteSpace(target.DisplayText)
+                    ? _workspaceOwner.DisplayNameOf(target.TargetId)
+                    : target.DisplayText;
+                OpenDeleteWorkspaceConfirmModal(target.TargetId, display);
+            },
+            Group: "danger",
+            Order: 300,
+            Priority: BuiltIn,
+            When: target => !string.IsNullOrWhiteSpace(target.TargetId),
+            IsDanger: true,
+            Origin: Origin,
+            IconKey: "delete"));
+
+        // 侧边栏会话右键 & 「…」菜单（1:1 对齐 DSH session-actions/context-menus.tsx + session-open-with.ts + shortcuts.ts：
+        // 置顶/取消置顶 (100) · 重命名 ⌥⌘G (200) · 分叉会话 ⌥⌘F (300) | 复制 Session ID (450) · 在应用中打开 › (500) | 归档会话 ⇧⌘A / 取消归档 (600)）
+        var renameShortcut = OperatingSystem.IsMacOS() ? "⌥ ⌘ G" : "Ctrl+Alt+G";
+        var forkShortcut = OperatingSystem.IsMacOS() ? "⌥ ⌘ F" : "Ctrl+Alt+F";
+        var archiveShortcut = OperatingSystem.IsMacOS() ? "⇧ ⌘ A" : "Ctrl+Shift+A";
+
+        string? ResolveSessionDirectory(ContextMenuTarget target)
+        {
+            if (target.Metadata is not null
+                && target.Metadata.TryGetValue("cwd", out var metaCwd)
+                && !string.IsNullOrWhiteSpace(metaCwd)
+                && Directory.Exists(metaCwd))
+            {
+                return metaCwd;
+            }
+            if (!string.IsNullOrWhiteSpace(target.TargetId))
+            {
+                var found = _currentSessions?.FirstOrDefault(s => string.Equals(s.Id, target.TargetId, StringComparison.Ordinal))?.Workspace;
+                if (!string.IsNullOrWhiteSpace(found) && Directory.Exists(found))
+                    return found;
+            }
+            return null;
+        }
+
         _contextMenus.Register(new ContextMenuContribution(
             Id: "builtin.session.pin",
             Surface: ContextMenuSurfaces.SidebarSession,
@@ -1217,13 +1335,14 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 if (string.IsNullOrWhiteSpace(target.TargetId)) return;
                 _workspaceOwner.TogglePinSession(target.TargetId);
             },
-            Group: "state",
-            Order: 5,
+            Group: "session.primary",
+            Order: 100,
             Priority: BuiltIn,
             When: target => !string.IsNullOrWhiteSpace(target.TargetId)
                 && !_workspaceOwner.IsArchived(target.TargetId)
                 && !_workspaceOwner.IsPinned(target.TargetId),
-            Origin: Origin));
+            Origin: Origin,
+            IconKey: "pin"));
 
         _contextMenus.Register(new ContextMenuContribution(
             Id: "builtin.session.unpin",
@@ -1234,57 +1353,14 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 if (string.IsNullOrWhiteSpace(target.TargetId)) return;
                 _workspaceOwner.TogglePinSession(target.TargetId);
             },
-            Group: "state",
-            Order: 6,
+            Group: "session.primary",
+            Order: 100,
             Priority: BuiltIn,
             When: target => !string.IsNullOrWhiteSpace(target.TargetId)
+                && !_workspaceOwner.IsArchived(target.TargetId)
                 && _workspaceOwner.IsPinned(target.TargetId),
-            Origin: Origin));
-
-        _contextMenus.Register(new ContextMenuContribution(
-            Id: "builtin.session.archive",
-            Surface: ContextMenuSurfaces.SidebarSession,
-            Label: "归档会话",
-            Execute: target =>
-            {
-                if (string.IsNullOrWhiteSpace(target.TargetId)) return;
-                var sid = target.TargetId;
-                if (_workspaceOwner.SetArchived(sid, true))
-                {
-                    if (_selectedSessionId == sid)
-                        SelectSession(null);
-                    ShowToast(
-                        "会话已归档，可",
-                        DshToastTone.Info,
-                        actions:
-                        [
-                            new DshToastAction("撤销", () => _workspaceOwner.SetArchived(sid, false)),
-                            new DshToastAction("筛选已归档会话", () => _workspaceOwner.SetArchivedFilter(ArchivedFilter.Show)),
-                        ]);
-                }
-            },
-            Group: "state",
-            Order: 8,
-            Priority: BuiltIn,
-            When: target => !string.IsNullOrWhiteSpace(target.TargetId)
-                && !_workspaceOwner.IsArchived(target.TargetId),
-            Origin: Origin));
-
-        _contextMenus.Register(new ContextMenuContribution(
-            Id: "builtin.session.unarchive",
-            Surface: ContextMenuSurfaces.SidebarSession,
-            Label: "取消归档",
-            Execute: target =>
-            {
-                if (string.IsNullOrWhiteSpace(target.TargetId)) return;
-                _workspaceOwner.SetArchived(target.TargetId, false);
-            },
-            Group: "state",
-            Order: 9,
-            Priority: BuiltIn,
-            When: target => !string.IsNullOrWhiteSpace(target.TargetId)
-                && _workspaceOwner.IsArchived(target.TargetId),
-            Origin: Origin));
+            Origin: Origin,
+            IconKey: "unpin"));
 
         _contextMenus.Register(new ContextMenuContribution(
             Id: "builtin.session.rename",
@@ -1295,10 +1371,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 if (string.IsNullOrWhiteSpace(target.TargetId)) return;
                 OpenRenameSessionModal(target.TargetId, target.DisplayText);
             },
-            Group: "session",
-            Order: 10,
+            Group: "session.primary",
+            Order: 200,
             Priority: BuiltIn,
-            Origin: Origin));
+            Origin: Origin,
+            IconKey: "rename",
+            ShortcutText: renameShortcut));
 
         _contextMenus.Register(new ContextMenuContribution(
             Id: "builtin.session.branch",
@@ -1309,10 +1387,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 if (!string.IsNullOrWhiteSpace(target.TargetId))
                     _ = SendBranchSessionAsync(target.TargetId);
             },
-            Group: "session",
-            Order: 20,
+            Group: "session.primary",
+            Order: 300,
             Priority: BuiltIn,
-            Origin: Origin));
+            Origin: Origin,
+            IconKey: "fork",
+            ShortcutText: forkShortcut));
 
         _contextMenus.Register(new ContextMenuContribution(
             Id: "builtin.session.copy-id",
@@ -1323,24 +1403,272 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 if (string.IsNullOrWhiteSpace(target.TargetId)) return;
                 _ = CopyTextWithToastAsync(target.TargetId, "Session ID 已复制", "复制失败，请重试");
             },
-            Group: "session",
-            Order: 30,
+            Group: "session.id",
+            Order: 450,
             Priority: BuiltIn,
-            Origin: Origin));
+            Origin: Origin,
+            IconKey: "copy"));
 
         _contextMenus.Register(new ContextMenuContribution(
-            Id: "builtin.session.delete",
+            Id: "builtin.session.open-in-app",
             Surface: ContextMenuSurfaces.SidebarSession,
-            Label: "删除会话",
+            Label: "在应用中打开",
+            Execute: _ => { },
+            Group: "session.id",
+            Order: 500,
+            Priority: BuiltIn,
+            When: target => ResolveSessionDirectory(target) is not null
+                && OpenInAppService.DetectInstalledTargets().Count > 0,
+            Origin: Origin,
+            IconKey: "open-in-app",
+            SubItemsProvider: target =>
+            {
+                var dir = ResolveSessionDirectory(target);
+                if (dir is null) return [];
+                var apps = OpenInAppService.DetectInstalledTargets();
+                if (apps.Count == 0) return [];
+                return apps.Select((app, idx) => new ContextMenuContribution(
+                    Id: $"builtin.session.open-in-app.{app.Id}",
+                    Surface: ContextMenuSurfaces.SidebarSession,
+                    Label: app.Label,
+                    Execute: _ => OpenWorkspaceInApp(app.Id, dir),
+                    Group: "open-in-app",
+                    Order: idx,
+                    Priority: BuiltIn,
+                    Origin: Origin,
+                    IconKey: $"app:{app.Id}")).ToArray();
+            }));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.session.archive",
+            Surface: ContextMenuSurfaces.SidebarSession,
+            Label: "归档会话",
             Execute: target =>
             {
-                if (!string.IsNullOrWhiteSpace(target.TargetId))
-                    _ = SendDeleteSessionAsync(target.TargetId);
+                if (string.IsNullOrWhiteSpace(target.TargetId)) return;
+                ArchiveSessionWithToast(target.TargetId);
             },
-            Group: "danger",
-            Order: 90,
+            Group: "session.archive",
+            Order: 600,
             Priority: BuiltIn,
-            Origin: Origin));
+            When: target => !string.IsNullOrWhiteSpace(target.TargetId)
+                && !_workspaceOwner.IsArchived(target.TargetId),
+            Origin: Origin,
+            IconKey: "archive",
+            ShortcutText: archiveShortcut));
+
+        _contextMenus.Register(new ContextMenuContribution(
+            Id: "builtin.session.unarchive",
+            Surface: ContextMenuSurfaces.SidebarSession,
+            Label: "取消归档",
+            Execute: target =>
+            {
+                if (string.IsNullOrWhiteSpace(target.TargetId)) return;
+                _workspaceOwner.SetArchived(target.TargetId, false);
+            },
+            Group: "session.archive",
+            Order: 600,
+            Priority: BuiltIn,
+            When: target => !string.IsNullOrWhiteSpace(target.TargetId)
+                && _workspaceOwner.IsArchived(target.TargetId),
+            Origin: Origin,
+            IconKey: "unarchive"));
+    }
+
+    private void ArchiveSessionWithToast(string sessionId)
+    {
+        if (_workspaceOwner.SetArchived(sessionId, true))
+        {
+            if (_selectedSessionId == sessionId)
+                SelectSession(null);
+            ShowToast(
+                "会话已归档，可",
+                DshToastTone.Info,
+                actions:
+                [
+                    new DshToastAction("撤销", () => _workspaceOwner.SetArchived(sessionId, false)),
+                    new DshToastAction("筛选已归档会话", () => _workspaceOwner.SetArchivedFilter(ArchivedFilter.Show)),
+                ]);
+        }
+    }
+
+    /// <summary>1:1 对齐 DSH <c>WorkspaceDialogs.tsx</c>：重命名工作区弹窗（含实时重名冲突校验）。</summary>
+    private void OpenRenameWorkspaceModal(string workspacePath, string? currentTitle)
+    {
+        if (_handles.Remove(TextPromptModalSlug, out var old))
+            old.Dispose();
+
+        void Dismiss()
+        {
+            if (_handles.Remove(TextPromptModalSlug, out var h))
+                h.Dispose();
+        }
+
+        var initial = string.IsNullOrWhiteSpace(currentTitle)
+            ? _workspaceOwner.DisplayNameOf(workspacePath)
+            : currentTitle.Trim();
+
+        var input = new TKCode.Arc.Input
+        {
+            Text = initial,
+            PlaceholderText = "工作区名称",
+            Size = TKCode.Arc.ControlSize.Small,
+        };
+        var errorBlock = new TextBlock
+        {
+            FontSize = 12,
+            IsVisible = false,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+        };
+        DshTheme.Bind(errorBlock, TextBlock.ForegroundProperty, () => DshTheme.Danger);
+
+        var cancelBtn = new TKCode.Arc.Button
+        {
+            Content = "取消",
+            Variant = TKCode.Arc.ButtonVariant.Secondary,
+            Size = TKCode.Arc.ControlSize.Small,
+        };
+        cancelBtn.Click += (_, _) => Dismiss();
+
+        var okBtn = new TKCode.Arc.Button
+        {
+            Content = "重命名",
+            Variant = TKCode.Arc.ButtonVariant.Primary,
+            Size = TKCode.Arc.ControlSize.Small,
+            IsEnabled = false,
+        };
+
+        void Validate()
+        {
+            var trimmed = input.Text?.Trim() ?? string.Empty;
+            var dup = trimmed.Length > 0 && _workspaceOwner.HasDuplicateWorkspaceTitle(workspacePath, trimmed);
+            errorBlock.Text = dup ? $"已存在名为“{trimmed}”的工作区。" : string.Empty;
+            errorBlock.IsVisible = dup;
+            okBtn.IsEnabled = trimmed.Length > 0
+                && !string.Equals(trimmed, initial, StringComparison.Ordinal)
+                && !dup;
+        }
+
+        void Submit()
+        {
+            Validate();
+            if (!okBtn.IsEnabled) return;
+            var trimmed = input.Text!.Trim();
+            Dismiss();
+            _workspaceOwner.RenameWorkspace(workspacePath, trimmed);
+        }
+
+        input.TextChanged += (_, _) => Validate();
+        okBtn.Click += (_, _) => Submit();
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter) { e.Handled = true; Submit(); }
+            else if (e.Key == Avalonia.Input.Key.Escape) { e.Handled = true; Dismiss(); }
+        };
+
+        var body = new StackPanel { Spacing = 8, Children = { input, errorBlock } };
+        var footer = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+            Children = { cancelBtn, okBtn },
+        };
+
+        var modal = DshModalSurface.Create(
+            title: "重命名工作区",
+            body: body,
+            footer: footer,
+            width: 420,
+            onDismiss: Dismiss,
+            cardAutomationId: "RenameWorkspaceModalCard");
+
+        _handles[TextPromptModalSlug] = _slots.Register(ReservedSlots.Overlay, new SlotOccupant(
+            TextPromptModalSlug,
+            Priority: 140,
+            MakeTemplate(() => modal.Root))
+        {
+            Origin = SlotOccupantOrigin.BuiltIn,
+        });
+
+        modal.PlayEntrance();
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => input.Focus());
+    }
+
+    /// <summary>1:1 对齐 DSH <c>WorkspaceDialogs.tsx</c>：删除工作区确认弹窗（不删文件夹与日志，会话归入「未分组」）。</summary>
+    private void OpenDeleteWorkspaceConfirmModal(string workspacePath, string displayName)
+    {
+        if (_handles.Remove(TextPromptModalSlug, out var old))
+            old.Dispose();
+
+        void Dismiss()
+        {
+            if (_handles.Remove(TextPromptModalSlug, out var h))
+                h.Dispose();
+        }
+
+        var desc = new TextBlock
+        {
+            Text = $"将把“{displayName}”从工作区列表中移除。文件夹与会话记录会保留，其会话将显示在“未分组”下。",
+            FontSize = 13,
+            LineHeight = 20,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+        };
+        DshTheme.Bind(desc, TextBlock.ForegroundProperty, () => DshTheme.LabelSecondary);
+
+        var cancelBtn = new TKCode.Arc.Button
+        {
+            Content = "取消",
+            Variant = TKCode.Arc.ButtonVariant.Secondary,
+            Size = TKCode.Arc.ControlSize.Small,
+        };
+        cancelBtn.Click += (_, _) => Dismiss();
+
+        var deleteLabel = new TextBlock
+        {
+            Text = "删除工作区",
+            FontSize = 13,
+            FontWeight = Avalonia.Media.FontWeight.Medium,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        };
+        DshTheme.Bind(deleteLabel, TextBlock.ForegroundProperty, () => DshTheme.Danger);
+        var deleteBtn = new TKCode.Arc.Button
+        {
+            Content = deleteLabel,
+            Variant = TKCode.Arc.ButtonVariant.Secondary,
+            Size = TKCode.Arc.ControlSize.Small,
+        };
+        deleteBtn.Click += (_, _) =>
+        {
+            Dismiss();
+            _workspaceOwner.DeleteWorkspace(workspacePath);
+        };
+
+        var footer = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+            Children = { cancelBtn, deleteBtn },
+        };
+
+        var modal = DshModalSurface.Create(
+            title: "删除工作区",
+            body: desc,
+            footer: footer,
+            width: 440,
+            onDismiss: Dismiss,
+            cardAutomationId: "DeleteWorkspaceModalCard");
+
+        _handles[TextPromptModalSlug] = _slots.Register(ReservedSlots.Overlay, new SlotOccupant(
+            TextPromptModalSlug,
+            Priority: 140,
+            MakeTemplate(() => modal.Root))
+        {
+            Origin = SlotOccupantOrigin.BuiltIn,
+        });
+
+        modal.PlayEntrance();
     }
 
     private void OpenRenameSessionModal(string sessionId, string? currentTitle)
@@ -2195,6 +2523,37 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             }
         }
 
+        // 对齐 DSH shortcuts.ts：⌥⌘G 重命名会话 / ⌥⌘F 分叉会话 / ⇧⌘A 归档会话
+        if (e.KeyModifiers == (primary | Avalonia.Input.KeyModifiers.Alt))
+        {
+            if (e.Key == Avalonia.Input.Key.G && !string.IsNullOrWhiteSpace(_selectedSessionId))
+            {
+                var current = _currentSessions?.FirstOrDefault(s => string.Equals(s.Id, _selectedSessionId, StringComparison.Ordinal));
+                if (current is not null && !_workspaceOwner.IsArchived(current.Id))
+                {
+                    e.Handled = true;
+                    OpenRenameSessionModal(current.Id, current.Title);
+                    return;
+                }
+            }
+            if (e.Key == Avalonia.Input.Key.F && !string.IsNullOrWhiteSpace(_selectedSessionId))
+            {
+                e.Handled = true;
+                _ = SendBranchSessionAsync(_selectedSessionId);
+                return;
+            }
+        }
+
+        if (e.KeyModifiers == (primary | Avalonia.Input.KeyModifiers.Shift)
+            && e.Key == Avalonia.Input.Key.A
+            && !string.IsNullOrWhiteSpace(_selectedSessionId)
+            && !_workspaceOwner.IsArchived(_selectedSessionId))
+        {
+            e.Handled = true;
+            ArchiveSessionWithToast(_selectedSessionId);
+            return;
+        }
+
         // ^ `（Control + 反引号）对齐 dsh「新建终端」快捷键
         if (e.KeyModifiers == Avalonia.Input.KeyModifiers.Control
             && e.Key == Avalonia.Input.Key.OemTilde)
@@ -2807,6 +3166,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             "正在通过 NuGet 安装",
             $"正在从插件源拉取 {packageId}{(version is null ? "（最新稳定版）" : " " + version)}…");
 
+        _suppressPluginDirWatch = true;
         try
         {
             var installRoot = EnsurePluginInstallDirectory();
@@ -2829,6 +3189,8 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         }
         finally
         {
+            _uiPluginReloadDebounce?.Stop();
+            _suppressPluginDirWatch = false;
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 _pluginsView?.SetPackageInstalling(packageId, false));
         }
@@ -2860,12 +3222,21 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             if (string.IsNullOrWhiteSpace(localPath)) return;
 
             var installRoot = EnsurePluginInstallDirectory();
-            var result = await Task.Run(() => _pluginInstaller.InstallFromNupkgFile(
-                localPath,
-                installRoot,
-                loader: _uiPlugins));
+            _suppressPluginDirWatch = true;
+            try
+            {
+                var result = await Task.Run(() => _pluginInstaller.InstallFromNupkgFile(
+                    localPath,
+                    installRoot,
+                    loader: _uiPlugins));
 
-            HandleNuGetInstallResult(result.Package?.PackageId ?? Path.GetFileName(localPath), result);
+                HandleNuGetInstallResult(result.Package?.PackageId ?? Path.GetFileName(localPath), result);
+            }
+            finally
+            {
+                _uiPluginReloadDebounce?.Stop();
+                _suppressPluginDirWatch = false;
+            }
         }
         catch (Exception ex)
         {
@@ -2886,7 +3257,17 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     {
         if (string.IsNullOrWhiteSpace(_activePluginDir)) return;
 
-        var removed = NuGetPluginInstaller.Uninstall(_activePluginDir, packageId, _uiPlugins);
+        _suppressPluginDirWatch = true;
+        bool removed;
+        try
+        {
+            removed = NuGetPluginInstaller.Uninstall(_activePluginDir, packageId, _uiPlugins);
+        }
+        finally
+        {
+            _uiPluginReloadDebounce?.Stop();
+            _suppressPluginDirWatch = false;
+        }
         if (!removed)
         {
             _pluginsView?.SetMarketplaceStatus(
@@ -2976,6 +3357,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
         LoadUiPlugins();
         RefreshPluginsViews();
+        _ = RequestSkillsAsync();
     }
 
     /// <summary>通过系统目录选择器设置本地 UI 插件目录并立即重新扫描。</summary>
@@ -3068,19 +3450,15 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             dir = Shell.Settings.PluginDirectory;
             _pluginDirSource = "本地设置";
         }
-        else if (Directory.Exists(AppSettings.DefaultPluginsPath))
+        else
         {
             dir = AppSettings.DefaultPluginsPath;
             _pluginDirSource = "默认托管目录";
         }
-        else
-        {
-            dir = null;
-            _pluginDirSource = "未配置";
-        }
 
         _activePluginDir = dir;
-        if (string.IsNullOrWhiteSpace(dir))
+        EnsureUiPluginDirectoryWatcher(dir);
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
         {
             _lastPluginResults = [];
             return;
@@ -3104,6 +3482,75 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         {
             _lastPluginResults = [ExtensionLoadResult.Failed(dir, ex.Message)];
             Console.Error.WriteLine($"[ui-plugin] 加载目录失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>监听原生 .NET / NuGet 插件托管目录的清单变更，让创造模式安装 .nupkg 后自动热加载。</summary>
+    private void EnsureUiPluginDirectoryWatcher(string? dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            if (_uiPluginDirWatcher is not null
+                && string.Equals(_uiPluginDirWatcher.Path, dir, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _uiPluginDirWatcher?.Dispose();
+            var watcher = new FileSystemWatcher(dir)
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite,
+                EnableRaisingEvents = true,
+            };
+
+            void OnPluginFsChanged(object? _, FileSystemEventArgs e)
+            {
+                if (_suppressPluginDirWatch) return;
+                var name = Path.GetFileName(e.FullPath);
+                if (!string.Equals(name, NuGetPluginInstaller.ManifestFileName, StringComparison.OrdinalIgnoreCase)
+                    && !name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(name, "SKILL.md", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    _uiPluginReloadDebounce ??= new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+                    _uiPluginReloadDebounce.Stop();
+                    _uiPluginReloadDebounce.Tick -= OnDebouncedPluginReload;
+                    _uiPluginReloadDebounce.Tick += OnDebouncedPluginReload;
+                    _uiPluginReloadDebounce.Start();
+                });
+            }
+
+            watcher.Created += OnPluginFsChanged;
+            watcher.Changed += OnPluginFsChanged;
+            watcher.Deleted += OnPluginFsChanged;
+            watcher.Renamed += (_, e) => OnPluginFsChanged(null, e);
+            _uiPluginDirWatcher = watcher;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui-plugin] 监听插件目录失败（不影响正常加载）：{ex.Message}");
+        }
+    }
+
+    private void OnDebouncedPluginReload(object? sender, EventArgs e)
+    {
+        _uiPluginReloadDebounce?.Stop();
+        if (_suppressPluginDirWatch) return;
+        _suppressPluginDirWatch = true;
+        try
+        {
+            ReloadUiPlugins();
+        }
+        finally
+        {
+            _suppressPluginDirWatch = false;
         }
     }
 
@@ -3190,6 +3637,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     {
         var clientHostUrl = _lastDshEnvironment?.ClientHostUrl;
         _conversation.SetActiveDshBundles(bundles, clientHostUrl);
+        _rightDock.SetActiveDshBundles(bundles, clientHostUrl);
         if (_dshPluginWorkspaceView is not null)
         {
             var active = bundles?.FirstOrDefault(b =>
@@ -3406,7 +3854,16 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 break;
 
             case FileReadEvent fileRead when fileRead.RequestId is not null && fileRead.RequestId == _fileNavigationRequest:
-                _rightDock.ApplyFilePreview(fileRead);
+                _rightDock.ApplyFilePreview(fileRead, _pendingPreviewLine, _pendingPreviewColumn);
+                _pendingPreviewLine = null;
+                _pendingPreviewColumn = null;
+                break;
+
+            case FileSavedEvent fileSaved:
+                _rightDock.ApplyFileSaved(fileSaved);
+                ShowToast(string.IsNullOrEmpty(fileSaved.Error)
+                    ? $"已保存 {fileSaved.Path}"
+                    : fileSaved.Error);
                 break;
 
             case TurnStartedEvent started when started.SessionId == _selectedSessionId:
@@ -3484,7 +3941,10 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
                 _rightDock.ApplyPlan(opened.Snapshot.Turns.SelectMany(t => t.Items).OfType<PlanItem>().LastOrDefault());
                 _trajectory.LoadSnapshot(opened.Snapshot);
                 RefreshTrajectory();
-                _conversation.SetHeaderTitle(opened.Snapshot.Title);
+                var isBlankNewSession = opened.Snapshot.Turns.Count == 0
+                    && string.Equals(opened.Snapshot.Title?.Trim(), "新会话", StringComparison.Ordinal);
+                _conversation.SetHeaderTitle(isBlankNewSession ? null : opened.Snapshot.Title);
+                _conversation.SetSessionAgentPreset(opened.Snapshot.AgentPresetId, opened.Snapshot.AgentPresetName);
 
                 if (!string.IsNullOrWhiteSpace(opened.Snapshot.Workspace))
                     _workspaceOwner.AddWorkspace(opened.Snapshot.Workspace, select: true);
@@ -4471,9 +4931,12 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         }
     }
 
-    /// <summary>请求只读读取工作区内单个文件用于右栏预览（P8e E7）。</summary>
-    private async Task RequestFilePreviewAsync(string path)
+    /// <summary>请求读取工作区内单个文件用于右栏预览（P8e E7，支持 path:line[:col] / path#Lline 定位）。</summary>
+    private async Task RequestFilePreviewAsync(string rawPath)
     {
+        var (path, line, col) = DocumentPreviewClassifier.ParseFileTarget(rawPath);
+        _pendingPreviewLine = line;
+        _pendingPreviewColumn = col;
         _rightDock.ShowFileLoading(path);
         var request = _fileNavigationRequest = Guid.NewGuid().ToString("N");
         try
@@ -4489,12 +4952,34 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         {
             Console.Error.WriteLine($"[ui] 读取文件预览失败：{ex.Message}");
             if (_fileNavigationRequest != request) return;
+            _pendingPreviewLine = null;
+            _pendingPreviewColumn = null;
             _rightDock.ApplyFilePreview(new FileReadEvent
             {
                 Sequence = 0,
                 Path = path,
                 Error = $"无法读取文件：{ex.Message}",
             });
+        }
+    }
+
+    /// <summary>将右栏 CodeEditor 中的修改安全写回当前工作区文件。</summary>
+    private async Task RequestFileSaveAsync(string path, string content)
+    {
+        try
+        {
+            await _engine.SendAsync(new WriteFileCommand
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Path = path,
+                Content = content,
+                Workspace = _workspaceOwner.ActiveWorkspace ?? Environment.CurrentDirectory,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ui] 保存文件失败：{ex.Message}");
+            ShowToast($"保存失败：{ex.Message}");
         }
     }
 
@@ -4646,15 +5131,18 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             RefreshTrajectory();
             _approvalQueue.Clear();
             _conversation.Composer.SetApprovalPending(false);
-            _conversation.SetHeaderTitle(sessionId is null
-                ? "新会话"
-                : _currentSessions?.FirstOrDefault(s => s.Id == sessionId)?.Title);
+            var selectedSummary = sessionId is null
+                ? null
+                : _currentSessions?.FirstOrDefault(s => s.Id == sessionId);
+            _conversation.SetHeaderTitle(selectedSummary?.Title);
+            _conversation.SetSessionAgentPreset(selectedSummary?.AgentPresetId, selectedSummary?.AgentPresetName);
             _ = RequestDirectoryAsync(string.Empty);
         }
         _selectedCreateRequest = null;
         _selectedSessionId = sessionId;
         _engine.AttachedSessionId = sessionId;
         _conversation.SetActiveSessionId(sessionId);
+        _rightDock.SetActiveSessionId(sessionId);
         _conversation.Composer.SetGenerating(false);
         if (_conversation.IsTurnRunning) _conversation.OnTurnEnded();
         _conversation.SelectQuestionSession(sessionId);
@@ -4695,7 +5183,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _workspaceOwner.ArchivedFilter,
             _workspaceOwner.PinnedSessionIds,
             _workspaceOwner.ArchivedSessionIds,
-            _workspaceOwner.ManualSessionOrder);
+            _workspaceOwner.ManualSessionOrder,
+            _workspaceOwner.WorkspaceTitles,
+            _workspaceOwner.DeletedWorkspaces);
         RefreshSidebar();
         _ = RequestDirectoryAsync(string.Empty);
         _ = RequestSkillsAsync();
@@ -4711,7 +5201,9 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _workspaceOwner.ArchivedFilter,
             _workspaceOwner.PinnedSessionIds,
             _workspaceOwner.ArchivedSessionIds,
-            _workspaceOwner.ManualSessionOrder);
+            _workspaceOwner.ManualSessionOrder,
+            _workspaceOwner.WorkspaceTitles,
+            _workspaceOwner.DeletedWorkspaces);
         RefreshSidebar();
     }
 
@@ -5170,14 +5662,18 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         Avalonia.Threading.Dispatcher.UIThread.Post(() => detailBox.Focus());
     }
 
-    private void OpenWorkspaceInApp(string appId)
+    private void OpenWorkspaceInApp(string appId) => OpenWorkspaceInApp(appId, null);
+
+    private void OpenWorkspaceInApp(string appId, string? explicitDirectory)
     {
         var sessionWorkspace = _selectedSessionId is { Length: > 0 } sid
             ? _currentSessions?.FirstOrDefault(s => s.Id == sid)?.Workspace
             : null;
-        var dir = !string.IsNullOrWhiteSpace(sessionWorkspace) && Directory.Exists(sessionWorkspace)
-            ? sessionWorkspace
-            : _workspaceOwner.ActiveWorkspace;
+        var dir = !string.IsNullOrWhiteSpace(explicitDirectory) && Directory.Exists(explicitDirectory)
+            ? explicitDirectory
+            : !string.IsNullOrWhiteSpace(sessionWorkspace) && Directory.Exists(sessionWorkspace)
+                ? sessionWorkspace
+                : _workspaceOwner.ActiveWorkspace;
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
             dir = Environment.CurrentDirectory;
 

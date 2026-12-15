@@ -461,7 +461,8 @@ public static class Program
         // 2026-12-07 从 11 调到 12：TaskContextSession 集中承接 SDK 上下文组装与每轮注入。
         // 2026-12-07 移除外接项目记忆适配器，预算收回到 11。
         // 2026-12-07 调到 12：新增 DshBuiltInPlugins.cs 集中承载 11 项对齐 DSH 的核心内置插件工具与提示词节。
-        const int budget = 12;
+        // 2026-12-15 调到 13：新增 NativeAgentExtensionLoader.cs 定义原生 .nupkg 后端 AI 扩展契约（IDesktopAgentExtension，直接返回 SDK 的 IAgentTool / ISystemPromptSection）并在独立 ALC 中热加载，保持 App / Ui.Core 零 SDK 依赖。
+        const int budget = 13;
 
         var violations = new List<string>();
 

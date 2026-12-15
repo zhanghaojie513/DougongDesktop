@@ -143,14 +143,18 @@ public static class CommandPaletteModule
                 Group = "外观",
                 Keywords = ["theme", "system", "auto", "系统"],
             },
-            new()
-            {
-                Id = ToggleReducedMotion,
-                Label = DshMotion.ReducedMotion ? "恢复界面动效" : "开启减弱动效",
-                Group = "外观",
-                Keywords = ["motion", "animation", "reduced", "动效", "动画"],
-            },
         };
+
+        var reducedMotionItem = new CommandPaletteItem
+        {
+            Id = ToggleReducedMotion,
+            Label = DshMotion.ReducedMotion ? "恢复界面动效" : "开启减弱动效",
+            Group = "外观",
+            Keywords = ["motion", "animation", "reduced", "动效", "动画"],
+        };
+        items.Add(reducedMotionItem);
+        DshMotion.BindReducedMotion(dialog, () =>
+            reducedMotionItem.Label = DshMotion.ReducedMotion ? "恢复界面动效" : "开启减弱动效");
 
         if (workspaces is { Count: > 0 })
         {
