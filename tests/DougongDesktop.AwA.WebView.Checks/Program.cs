@@ -7,18 +7,26 @@ using AwAUI.UI;
 using AwAUI.WebView;
 using DougongDesktop.AwAFrontend;
 
-if (args.Length != 1 || !Uri.TryCreate(args[0], UriKind.Absolute, out var origin) || !origin.IsLoopback)
-    return 2;
-var app = new ProbeApp(args[0]);
-using var builder = AwAppBuilder.Create()
-    .UsePlatformDetect()
-    .UsePlatformWebView()
-    .UseGpuRenderer(true)
-    .UseDefaultTextEngine()
-    .ConfigureHost((host, _) => app.Start(host));
-using var extensions = app.Extensions;
-var exit = builder.RunApplication(app, []);
-return app.Passed ? exit : 1;
+internal static class Program
+{
+    // WebView2 requires the desktop event loop to run in a single-threaded apartment.
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (args.Length != 1 || !Uri.TryCreate(args[0], UriKind.Absolute, out var origin) || !origin.IsLoopback)
+            return 2;
+        var app = new ProbeApp(args[0]);
+        using var builder = AwAppBuilder.Create()
+            .UsePlatformDetect()
+            .UsePlatformWebView()
+            .UseGpuRenderer(true)
+            .UseDefaultTextEngine()
+            .ConfigureHost((host, _) => app.Start(host));
+        using var extensions = app.Extensions;
+        var exit = builder.RunApplication(app, []);
+        return app.Passed ? exit : 1;
+    }
+}
 
 sealed class ProbeApp(string hostUrl) : Application
 {
