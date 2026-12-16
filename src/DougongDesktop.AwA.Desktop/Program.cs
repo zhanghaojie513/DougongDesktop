@@ -1,0 +1,50 @@
+using AwAUI.Desktop;
+using AwAUI.DevTools;
+using AwAUI.Platform;
+using DougongDesktop.Presentation;
+using DougongDesktop.AwAFrontend;
+
+var contextIndex = Array.IndexOf(args, "--task-context");
+if (contextIndex >= 0 && (contextIndex + 2 >= args.Length ||
+    string.IsNullOrWhiteSpace(args[contextIndex + 1]) || !Directory.Exists(args[contextIndex + 2])))
+{
+    Console.Error.WriteLine("用法：--task-context <会话 ID> <工作区目录>");
+    return 2;
+}
+
+// AppKit notifications require a real application bundle on macOS.
+if (OperatingSystem.IsMacOS() &&
+    !(Environment.ProcessPath?.Contains(".app/Contents/MacOS/", StringComparison.Ordinal) ?? false))
+{
+    Console.Error.WriteLine("macOS 请用 bash scripts/run-awaui-macos.sh 启动 AwAUI 应用包。");
+    return 2;
+}
+
+var contextModel = contextIndex >= 0 ? new DougongDesktop.Presentation.TaskContextViewModel() : null;
+contextModel?.SetConnectionStatus("正在连接引擎并打开会话…");
+using var session = contextModel is null ? null : new TaskContextSession(contextModel, args[contextIndex + 1],
+    Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[contextIndex + 2])));
+var workspace = contextModel is null && !args.Contains("--probe")
+    ? new ConversationWorkspace(Path.GetFullPath(Environment.GetEnvironmentVariable("DOUGONG_WORKSPACE")
+        is { Length: > 0 } path ? path : Environment.CurrentDirectory))
+    : null;
+await using var connection = workspace is null ? null : new WorkspaceConnection(workspace);
+var preferences = new DesktopPreferences(Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dougong-desktop", "ui.json"),
+    Environment.GetEnvironmentVariable("DOUGONG_UI_PLUGINS"));
+var app = new AwAApplication { Preferences = preferences, TaskContext = contextModel, Workspace = workspace, Reconnect = connection is null ? null : connection.Retry };
+using var builder = AwAppBuilder.Create()
+    .UsePlatformDetect()
+    .UsePlatformWebView()
+    .UseGpuRenderer(!args.Contains("--software"))
+    .UseDefaultTextEngine()
+    .ConfigureHost((host, context) =>
+    {
+        app.ConfigureHost(host, context.Platform.GetService<IAppearancePreference>());
+        session?.Attach(host);
+        if (host.Dispatcher is { } dispatcher) connection?.Attach(dispatcher);
+        var tools = DevToolsPanel.Attach(host, context.Platform, context.Renderer, context.TextEngine);
+        if (args.Contains("--devtools")) tools.Open();
+    });
+
+return builder.RunApplication(app, args);

@@ -1,5 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:DougongDesktop.Presentation"
+        x:DataType="vm:ArcProbeViewModel"
         xmlns:arc="https://github.com/AIDotNet/TKCode.Arc"
         x:Class="DougongDesktop.App.Views.ArcProbeWindow"
         Title="Arc 最小验证"
@@ -24,8 +26,8 @@
             <arc:Button Content="次要" Variant="Secondary"/>
             <arc:Button Content="禁用" IsEnabled="False"/>
           </StackPanel>
-          <arc:Switch Content="开关（双向绑定）" IsChecked="True"/>
-          <arc:Input Label="输入框" Text="Hello Dougong"
+          <arc:Switch Content="开关（双向绑定）" IsChecked="{Binding Enabled, Mode=TwoWay}"/>
+          <arc:Input Label="输入框" Text="{Binding Input, Mode=TwoWay}"
                      Description="Description 用于补充说明"/>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <arc:Badge Content="成功" Tone="Success"/>

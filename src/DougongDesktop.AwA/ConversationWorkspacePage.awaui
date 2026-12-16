@@ -1,0 +1,186 @@
+@using DougongDesktop.Ui.Core
+<div id="conversation-workspace" class="@WorkspaceClass">
+    <div class="desktop-main" style="@MainStyle">
+        <div class="sidebar">
+            <div class="stack">
+                <text class="heading">会话</text>
+                <Button Class="workspace-new" Disabled="@(!Model.Connected || Model.Opening || Model.Saving)" @onclick="Model.Create">新建会话</Button>
+                <Button Variant="ButtonVariant.Secondary" Disabled="@(Model.Opening || Model.Saving)" @onclick="PickWorkspace">选择工作区</Button>
+                <ExtensionMenu Extensions="@Extensions" Target="@WorkspaceTarget">
+                    <text class="workspace-path muted wrap">@Model.Workspace</text>
+                </ExtensionMenu>
+            </div>
+            <div class="session-list">
+                @foreach (var session in Model.Sessions)
+                {
+                    <div @key="session.Id">
+                        <ExtensionMenu Extensions="@Extensions" Target="@SessionTarget(session)">
+                            <SessionNavItem Session="@session" Selected="@(session.Id == Model.Current?.Id)" OnSelect="@SelectSession" />
+                        </ExtensionMenu>
+                    </div>
+                }
+            </div>
+            @foreach (var panel in Extensions.At(ReservedSlots.Sidebar))
+            {
+                <div @key="panel.MountKey">
+                    <ExtensionView Panel="@panel" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+                </div>
+            }
+            @foreach (var panel in Launchers)
+            {
+                <div @key="panel.MountKey">
+                    <Button Class="extension-launch" Variant="ButtonVariant.Secondary" @onclick="() => Show(panel.Id)">@panel.Title</Button>
+                </div>
+            }
+            <div class="admin-links">
+                <Button Class="open-settings" Variant="ButtonVariant.Secondary" @onclick="Settings">设置</Button>
+                <Button Class="open-plugins" Variant="ButtonVariant.Secondary" @onclick="Plugins">插件管理</Button>
+            </div>
+        </div>
+        <div class="conversation">
+            <div class="toolbar">
+                <div class="stack">
+                    <text class="heading">@(Model.Current?.Title ?? "Dougong Desktop")</text>
+                    <text class="muted">@Status</text>
+                </div>
+                @if (!Model.Connected && Reconnect is not null)
+                {
+                    <Button Class="workspace-reconnect" Variant="ButtonVariant.Secondary" @onclick="Retry">重新连接</Button>
+                }
+                <Button Class="workspace-toggle-dock" Variant="ButtonVariant.Secondary" @onclick="ToggleDock">@DockLabel</Button>
+            </div>
+            @if (ConversationTabs.Any())
+            {
+                <div class="admin-links">
+                    <Button Class="conversation-home" Variant="ButtonVariant.Ghost" @onclick="ClosePanel">会话</Button>
+                    @foreach (var tab in ConversationTabs)
+                    {
+                        <Button @key="tab.MountKey" Class="client-tab" Variant="ButtonVariant.Secondary" @onclick="() => Show(tab.Id)">@tab.Title</Button>
+                    }
+                </div>
+            }
+            @if (Active is { Slot: ReservedSlots.Main } main)
+            {
+                <div class="extension-main" @key="main.MountKey">
+                    <Button Class="extension-close" Variant="ButtonVariant.Secondary" @onclick="ClosePanel">返回会话</Button>
+                    <ExtensionView Panel="@main" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+                </div>
+            }
+            <div class="@ThreadClass">
+                @if (Model.Current is { } current)
+                {
+                    <div @key="current.Id" class="conversation-body">
+                        <ConversationTranscript Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
+                    </div>
+                }
+                else
+                {
+                    <div class="empty">
+                        <text>选择会话，或在当前工作区开始新会话。</text>
+                    </div>
+                }
+            </div>
+            @foreach (var panel in Extensions.At(ReservedSlots.Bottom))
+            {
+                <div class="extension-bottom" @key="panel.MountKey">
+                    <ExtensionView Panel="@panel" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+                </div>
+            }
+        </div>
+        <div id="workspace-right-dock" class="@DockClass">
+            <WorkspaceDock Extensions="@Extensions" Model="@Model" />
+        </div>
+        @if (Active is { Slot: ReservedSlots.Overlay } overlay)
+        {
+            <div class="extension-overlay" @key="overlay.MountKey">
+                <Button Class="extension-close" Variant="ButtonVariant.Secondary" @onclick="ClosePanel">关闭</Button>
+                <ExtensionView Panel="@overlay" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+            </div>
+        }
+    </div>
+    @if (Panel != 0)
+    {
+        <ManagementPage Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Close="@Back" />
+    }
+</div>
+
+<style>
+    .extension-main { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
+    .extension-bottom { padding: 8px 14px; border-top: 1px solid var(--dg-border); }
+    .extension-overlay { position: absolute; top: 12%; left: 24%; width: 52%; max-height: 76%; overflow-y: auto; background-color: var(--dg-surface); padding: 18px; border: 1px solid var(--dg-border); border-radius: 12px; }
+    .desktop-main { position: relative; display: flex; width: 100%; height: 100%; }
+    .admin-links { display: flex; gap: 8px; }
+    .workspace { display: flex; height: 100%; width: 100%; background-color: var(--dg-background); color: var(--dg-foreground); }
+    .sidebar { display: flex; flex-direction: column; gap: 12px; width: 238px; min-width: 170px; padding: 14px; background-color: var(--dg-surface); border-right: 1px solid var(--dg-border); }
+    .stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .session-list { flex: 1; min-height: 0; overflow-y: auto; }
+    .conversation { flex: 1; display: flex; flex-direction: column; min-width: 300px; min-height: 0; }
+    .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--dg-border); }
+    .conversation-body { flex: 1; display: flex; min-height: 0; }
+    .right-dock { display: flex; flex-direction: column; width: 39%; min-width: 320px; border-left: 1px solid var(--dg-border); background-color: var(--dg-surface); }
+    .dock-hidden { display: none; }
+    .heading { font-size: 17px; font-weight: 600; }
+    .muted { color: var(--dg-muted); font-size: 12px; }
+    .wrap { overflow-wrap: anywhere; }
+    .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; }
+</style>
+
+@code {
+    public required ArcExtensionHost Extensions { get; init; }
+    private readonly State<string> _selectedPanel = new("");
+    private IEnumerable<ArcExtensionHost.Panel> Openable => Extensions.Panels.Where(p => p.Slot is ReservedSlots.Main or ReservedSlots.Overlay);
+    private IEnumerable<ArcExtensionHost.Panel> ConversationTabs => Openable.Where(p => p.Id.StartsWith("dsh:conversation.view:", StringComparison.Ordinal));
+    private IEnumerable<ArcExtensionHost.Panel> Launchers => Openable.Except(ConversationTabs);
+    private ArcExtensionHost.Panel? Active => Openable.FirstOrDefault(p => p.Id == _selectedPanel.Value);
+    private string ThreadClass => Active?.Slot == ReservedSlots.Main ? "dock-hidden" : "conversation-body";
+    private void Show(string id) => _selectedPanel.Value = id;
+    private void ClosePanel() => Show("");
+    private void SelectSession(string id) { ClosePanel(); Model.Open(id); }
+    private ContextMenuTarget WorkspaceTarget => new(ContextMenuSurfaces.SidebarWorkspace, Model.Workspace, Model.Workspace, true);
+    private static ContextMenuTarget SessionTarget(SessionSummary session) =>
+        new(ContextMenuSurfaces.SidebarSession, session.Id, session.Title,
+            Metadata: new Dictionary<string, string> { ["workspace"] = session.Workspace });
+    public required ConversationWorkspace Model { get; init; }
+    public required DesktopPreferences Preferences { get; init; }
+    [State] private int _panel = 0;
+    private string MainStyle => Panel == 0 ? "display: flex" : "display: none";
+    private void Settings() => Panel = 1;
+    private void Plugins() => Panel = 2;
+    private void Back() => Panel = 0;
+    public Action? Reconnect { get; init; }
+    [State] private bool _dockVisible = true;
+    private readonly State<int> _revision = new(0);
+    private int Revision => _revision.Value;
+    private string WorkspaceClass { get { _ = Revision; return "workspace"; } }
+    private string DockClass => DockVisible ? "right-dock" : "right-dock dock-hidden";
+    private string DockLabel => DockVisible ? "隐藏右栏" : "显示右栏";
+    private string Status => Model.Current?.Model is { Length: > 0 } model && Model.Connected && !Model.Opening
+        ? $"{model} · {Model.Status}" : Model.Status;
+
+    protected override void OnMount()
+    {
+        Model.Changed += Refresh;
+        Extensions.Changed += UpdatePanels;
+    }
+    private void UpdatePanels()
+    {
+        if (Active is null) ClosePanel();
+        Refresh();
+    }
+    protected override void OnUnmount()
+    {
+        Model.Changed -= Refresh;
+        Extensions.Changed -= UpdatePanels;
+    }
+    private void Refresh() => _revision.Value = _revision.Peek() + 1;
+    private void ToggleDock() => DockVisible = !DockVisible;
+    private void Retry() => Reconnect?.Invoke();
+
+    private async void PickWorkspace()
+    {
+        if (Root?.StorageProvider is not { } storage) return;
+        var folder = await storage.OpenFolderAsync(new AwAUI.Platform.FilePickerOptions { Title = "选择工作区目录" });
+        if (folder is null) return;
+        Root?.Host?.Dispatcher?.Post(() => Model.ChooseWorkspace(folder.Path));
+    }
+}

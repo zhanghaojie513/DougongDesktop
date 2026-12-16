@@ -1,0 +1,57 @@
+@if (Item is UserMessageItem user)
+{
+    <div class="user">
+        <text class="body">@user.Text</text>
+        @if (user.Attachments is { Count: > 0 })
+        {
+            <text class="muted">@string.Join(", ", user.Attachments.Select(Path.GetFileName))</text>
+        }
+    </div>
+}
+else if (Item is AssistantMessageItem assistant)
+{
+    <div class="assistant">
+        <Markdown Text="@assistant.Text" IsPaced="false" />
+    </div>
+}
+else if (Item is ReasoningItem reasoning)
+{
+    <div class="detail">
+        <Button Variant="ButtonVariant.Ghost" @onclick="Toggle">@ReasoningLabel</Button>
+        @if (Expanded)
+        {
+            <Markdown Text="@reasoning.Text" IsPaced="false" />
+        }
+    </div>
+}
+else if (Item is DougongDesktop.Ipc.ToolCallItem tool)
+{
+    <div class="detail">
+        <Button Variant="ButtonVariant.Ghost" @onclick="Toggle">@ToolLabel</Button>
+        @if (Expanded)
+        {
+            <text class="body">@tool.ArgumentsJson</text>
+            <text class="body">@(tool.ResultText ?? tool.Diagnostic)</text>
+        }
+    </div>
+}
+else if (Item is NoticeItem notice)
+{
+    <text class="body muted">@notice.Text</text>
+}
+
+<style>
+    .user { display: flex; flex-direction: column; gap: 6px; margin-left: 12%; padding: 10px 14px; border: 1px solid var(--dg-border); border-radius: 10px; background-color: var(--dg-surface); }
+    .assistant { padding: 0 4px; }
+    .detail { padding: 6px 10px; border: 1px solid var(--dg-border); border-radius: 8px; }
+    .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .muted { color: var(--dg-muted); font-size: 12px; }
+</style>
+
+@code {
+    public ConversationItem Item { get; set; } = null!;
+    [State] private bool _expanded;
+    private string ReasoningLabel => Expanded ? "收起推理" : "查看推理";
+    private string ToolLabel => Item is DougongDesktop.Ipc.ToolCallItem tool ? $"{tool.ToolName} · {tool.Status}" : "";
+    private void Toggle() => Expanded = !Expanded;
+}

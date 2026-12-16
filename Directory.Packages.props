@@ -4,6 +4,29 @@
        Avalonia 12.2.1：TKCode.Arc 1.3.4 的依赖是 `Avalonia [12.2.1, 13.0.0)`，
        低于 12.2.1 会 NU1605。Arc 与 Avalonia 版本必须成对升级，不能只升一边。 -->
   <ItemGroup>
+    <PackageVersion Include="AwAUI.Arc.Chat" Version="0.1.7" />
+    <PackageVersion Include="AwAUI.Arc.Dock" Version="0.1.7" />
+    <PackageVersion Include="AwAUI.Arc.Terminal" Version="0.1.7" />
+    <PackageVersion Include="AwAUI.WebView" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.WebView.Desktop" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.WebView.MacOS" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.WebView.Win32" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.WebView.Linux" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.UI" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.Desktop.Windows" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.Desktop.macOS" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.Desktop.Linux" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.Mvvm" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.Headless" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.Render" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.DevTools" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.Markup" Version="0.2.16" />
+    <PackageVersion Include="AwAUI.Arc.Primitives" Version="0.1.7" />
+    <PackageVersion Include="AwAUI.Arc.Tables" Version="0.1.7" />
+    <PackageVersion Include="AwAUI.Arc.Markdown" Version="0.1.7" />
+    <PackageVersion Include="AwAUI.Arc.Special.Ai.Agents" Version="0.1.7" />
+    <PackageVersion Include="AwAUI.Arc.Special.Ai.Ops" Version="0.1.7" />
+
     <PackageVersion Include="Avalonia" Version="12.2.1" />
     <PackageVersion Include="Avalonia.Desktop" Version="12.2.1" />
     <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.2.1" />

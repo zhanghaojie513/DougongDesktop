@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>DougongDesktop.AwAFrontend</RootNamespace>
+    <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DougongDesktop.AwA.Extensions/DougongDesktop.AwA.Extensions.csproj" />
+    <ProjectReference Include="../DougongDesktop.Packages/DougongDesktop.Packages.csproj" />
+    <EmbeddedResource Include="Styles/*.css" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DougongDesktop.Client/DougongDesktop.Client.csproj" />
+    <ProjectReference Include="../DougongDesktop.Presentation/DougongDesktop.Presentation.csproj" />
+    <PackageReference Include="AwAUI.Arc.Chat" />
+    <PackageReference Include="AwAUI.Arc.Dock" />
+    <PackageReference Include="AwAUI.Arc.Terminal" />
+    <PackageReference Include="AwAUI.WebView" />
+    <PackageReference Include="AwAUI.UI" />
+    <PackageReference Include="AwAUI.Mvvm" />
+    <PackageReference Include="AwAUI.Markup" />
+    <PackageReference Include="AwAUI.Arc.Primitives" />
+    <PackageReference Include="AwAUI.Arc.Tables" />
+    <PackageReference Include="AwAUI.Arc.Markdown" />
+    <PackageReference Include="AwAUI.Arc.Special.Ai.Agents" />
+    <PackageReference Include="AwAUI.Arc.Special.Ai.Ops" />
+  </ItemGroup>
+</Project>

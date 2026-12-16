@@ -21,8 +21,12 @@ namespace DougongDesktop.Ui.Core;
 /// "内核不感知 UI"的整条约束，而 UI 插件天生要感知 UI。两套各自演进。
 /// </para>
 /// </remarks>
-public sealed class UiExtensionLoader : IDisposable
+public sealed class UiExtensionLoader : IDisposable, IPackageActivation
 {
+    IReadOnlyList<IPackageExtension> IPackageActivation.Loaded => Loaded;
+    void IPackageActivation.Unload(IPackageExtension extension) => Unload((LoadedExtension)extension);
+    ExtensionLoadResult IPackageActivation.LoadOne(string assemblyPath) => LoadOne(assemblyPath);
+
     private readonly SlotRegistry _slots;
     private readonly Action<string> _log;
     private readonly List<LoadedExtension> _loaded = [];
@@ -481,52 +485,4 @@ public sealed record LoadedExtension(
     IDisposable Handle,
     string AssemblyFile,
     SlotOccupantOrigin Origin,
-    string? SourcePath = null);
-
-/// <summary>单个 dll 的加载结果。</summary>
-public sealed record ExtensionLoadResult(
-    string AssemblyFile,
-    ExtensionLoadStatus Status,
-    string? ExtensionId = null,
-    string? DisplayName = null,
-    string? Reason = null,
-    IReadOnlyList<string>? AmbiguousTypeNames = null)
-{
-    /// <summary>
-    /// 是否值得让用户看到。
-    /// </summary>
-    /// <remarks>
-    /// <see cref="ExtensionLoadStatus.Skipped"/> 返回 false：依赖库被扫到是正常的，
-    /// 显示出来只会让用户以为出了问题。
-    /// </remarks>
-    public bool IsUserVisible => Status != ExtensionLoadStatus.Skipped;
-
-    public static ExtensionLoadResult Loaded(string file, string id, string name) =>
-        new(file, ExtensionLoadStatus.Loaded, id, name);
-
-    public static ExtensionLoadResult Skipped(string file, string reason) =>
-        new(file, ExtensionLoadStatus.Skipped, Reason: reason);
-
-    public static ExtensionLoadResult Failed(string file, string reason) =>
-        new(file, ExtensionLoadStatus.Failed, Reason: reason);
-
-    public static ExtensionLoadResult Rejected(string file, string reason) =>
-        new(file, ExtensionLoadStatus.Rejected, Reason: reason);
-
-    public static ExtensionLoadResult Ambiguous(string file, IReadOnlyList<string> types) =>
-        new(file, ExtensionLoadStatus.Ambiguous,
-            Reason: "程序集内有多个 IDesktopUiExtension 实现，需显式指定",
-            AmbiguousTypeNames: types);
-}
-
-public enum ExtensionLoadStatus
-{
-    Loaded,
-    /// <summary>不是插件（依赖库或非 .NET 程序集）。</summary>
-    Skipped,
-    Failed,
-    /// <summary>违反约束被拒（如占用保留 key）。</summary>
-    Rejected,
-    /// <summary>一个 dll 多个实现，需显式指定。</summary>
-    Ambiguous,
-}
+    string? SourcePath = null) : IPackageExtension;

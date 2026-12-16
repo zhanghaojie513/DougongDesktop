@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Build the local engine for FileEngineLocator without linking it into the UI. -->
+    <ProjectReference Include="../DougongDesktop.AgentHost/DougongDesktop.AgentHost.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="../DougongDesktop.Client/DougongDesktop.Client.csproj" />
+    <ProjectReference Include="../DougongDesktop.AwA/DougongDesktop.AwA.csproj" />
+    <PackageReference Include="AwAUI.WebView.Desktop" />
+    <PackageReference Include="AwAUI.WebView.MacOS" />
+    <PackageReference Include="AwAUI.WebView.Win32" />
+    <PackageReference Include="AwAUI.WebView.Linux" />
+    <PackageReference Include="AwAUI.Desktop.Windows" />
+    <PackageReference Include="AwAUI.Desktop.macOS" />
+    <PackageReference Include="AwAUI.Desktop.Linux" />
+    <PackageReference Include="AwAUI.DevTools" />
+  </ItemGroup>
+</Project>

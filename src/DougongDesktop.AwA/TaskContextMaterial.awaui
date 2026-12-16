@@ -1,0 +1,36 @@
+<Card>
+    <CardHeader>
+        <CardTitle>@Item.Title</CardTitle>
+        <CardDescription>@Reference</CardDescription>
+    </CardHeader>
+    <CardContent Class="evidence">
+        <text class="body">@Item.Text</text>
+        @foreach (var source in Item.Sources)
+        {
+            <div @key="source" class="source">
+                <text>@source.Reference</text>
+                <text class="body">@source.Excerpt</text>
+            </div>
+        }
+        @if (Item.Review is { } review)
+        {
+            <text class="body">本轮复核 · @review</text>
+        }
+        <Button Class="context-exclude" Variant="ButtonVariant.Ghost" Disabled="@(!CanExclude)" @onclick="Exclude">下轮排除此项</Button>
+    </CardContent>
+</Card>
+
+<style>
+    .evidence, .source { display: flex; flex-direction: column; gap: 8px; }
+    .source { padding: 8px; border: 1px solid var(--dg-border); }
+    .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+
+@code {
+    public ContextMaterialInfo Item { get; set; } = null!;
+    public bool CanExclude { get; set; }
+    public Action<string>? OnExclude { get; set; }
+
+    private string Reference => $"{Item.Kind} · {Item.Id}@{Item.Revision}" + (Item.Truncated ? " · 已裁剪" : "");
+    private void Exclude() => OnExclude?.Invoke(Item.Key);
+}

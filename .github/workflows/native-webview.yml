@@ -1,0 +1,47 @@
+name: Native WebView
+on:
+  workflow_dispatch:
+  push:
+    branches: ['verify/awa-webview-*']
+  pull_request:
+    paths:
+      - 'src/DougongDesktop.AwA*/**'
+      - 'src/DougongDesktop.AgentHost/dsh-sidecar/**'
+      - 'tests/DougongDesktop.AwA*/**'
+      - 'samples/SampleAwAPlugin/**'
+      - '.github/workflows/native-webview.yml'
+      - 'Directory.Packages.props'
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install WebKitGTK and virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb xauth dbus-x11 libxkbcommon-x11-0 fonts-noto-cjk
+      - name: Windows WebView2
+        if: runner.os == 'Windows'
+        run: node tests/DougongDesktop.AwA.WebView.Checks/check.mjs
+      - name: Linux WebKitGTK
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a node tests/DougongDesktop.AwA.WebView.Checks/check.mjs
+      - name: AwAUI Headless
+        if: always()
+        run: dotnet run --project tests/DougongDesktop.AwA.Headless.Checks -c Release

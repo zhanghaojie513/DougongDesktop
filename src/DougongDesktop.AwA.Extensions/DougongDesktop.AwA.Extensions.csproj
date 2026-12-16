@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Using Remove="DougongDesktop.Ipc" />
+    <ProjectReference Include="../DougongDesktop.Packages/DougongDesktop.Packages.csproj" />
+    <PackageReference Include="AwAUI.UI" />
+  </ItemGroup>
+</Project>

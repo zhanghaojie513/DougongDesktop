@@ -159,7 +159,7 @@ public readonly struct NuGetVersionKey : IComparable<NuGetVersionKey>
 ///   <item>拉 <c>{base}/{idLower}/index.json</c> 解析最新版本（或使用指定版本）；</item>
 ///   <item>拉 <c>{base}/{idLower}/{verLower}/{idLower}.{verLower}.nupkg</c>（含 64 MB 大小上限）；</item>
 ///   <item>防 Zip-Slip 解包最匹配的 <c>lib/&lt;tfm&gt;/</c> 程序集到独立包目录并写 <c>.dougong-package.json</c>；</item>
-///   <item>交给 <see cref="UiExtensionLoader"/> 独立 ALC 热加载，卸载时先释放 ALC 再删包目录。</item>
+///   <item>交给 <see cref="IPackageActivation"/> 独立 ALC 热加载，卸载时先释放 ALC 再删包目录。</item>
 /// </list>
 /// </remarks>
 public sealed class NuGetPluginInstaller : IDisposable
@@ -423,7 +423,7 @@ public sealed class NuGetPluginInstaller : IDisposable
         string? version,
         string installRoot,
         string? feedUrl = null,
-        UiExtensionLoader? loader = null,
+        IPackageActivation? loader = null,
         bool includePrerelease = false,
         CancellationToken ct = default)
     {
@@ -492,7 +492,7 @@ public sealed class NuGetPluginInstaller : IDisposable
         string nupkgPath,
         string installRoot,
         string? sourceLabel = null,
-        UiExtensionLoader? loader = null,
+        IPackageActivation? loader = null,
         string? expectedPackageId = null,
         string? expectedVersion = null)
     {
@@ -520,14 +520,14 @@ public sealed class NuGetPluginInstaller : IDisposable
         }
     }
 
-    /// <summary>从 <c>.nupkg</c> 字节流安全解包到独立版本目录，并在需要时立即交给 <see cref="UiExtensionLoader"/> 热加载。</summary>
+    /// <summary>从 <c>.nupkg</c> 字节流安全解包到独立版本目录，并在需要时立即交给 <see cref="IPackageActivation"/> 热加载。</summary>
     public NuGetPackageInstallResult InstallFromStream(
         Stream nupkgStream,
         string installRoot,
         string? expectedPackageId = null,
         string? expectedVersion = null,
         string? sourceLabel = null,
-        UiExtensionLoader? loader = null)
+        IPackageActivation? loader = null)
     {
         ArgumentNullException.ThrowIfNull(nupkgStream);
         if (string.IsNullOrWhiteSpace(installRoot))
@@ -631,7 +631,7 @@ public sealed class NuGetPluginInstaller : IDisposable
     }
 
     private static NuGetPackageInstallResult ActivatePackage(
-        string staging, string packageRoot, InstalledPluginPackage package, UiExtensionLoader? loader)
+        string staging, string packageRoot, InstalledPluginPackage package, IPackageActivation? loader)
     {
         Directory.CreateDirectory(packageRoot);
         var destination = package.InstallDirectory;
@@ -716,11 +716,11 @@ public sealed class NuGetPluginInstaller : IDisposable
             .ToArray();
     }
 
-    /// <summary>卸载指定 NuGet 包：先从 <see cref="UiExtensionLoader"/> 热卸载对应插件，再删除包目录。</summary>
+    /// <summary>卸载指定 NuGet 包：先从 <see cref="IPackageActivation"/> 热卸载对应插件，再删除包目录。</summary>
     public static bool Uninstall(
         string installRoot,
         string packageId,
-        UiExtensionLoader? loader = null)
+        IPackageActivation? loader = null)
     {
         if (string.IsNullOrWhiteSpace(installRoot) || !IsValidPackageId(packageId))
             return false;
@@ -731,7 +731,7 @@ public sealed class NuGetPluginInstaller : IDisposable
 
         lock (PackageChanges)
         {
-            LoadedExtension[] active = [];
+            IPackageExtension[] active = [];
             try
             {
                 var versions = Directory.GetDirectories(packageRootDir).Where(IsManagedVersion).ToArray();
@@ -947,7 +947,7 @@ public sealed class NuGetPluginInstaller : IDisposable
         string? requestedVersion,
         string localDir,
         string installRoot,
-        UiExtensionLoader? loader,
+        IPackageActivation? loader,
         bool includePrerelease)
     {
         var matches = new List<(string FilePath, NuGetNuspecMetadata Meta)>();
@@ -986,7 +986,7 @@ public sealed class NuGetPluginInstaller : IDisposable
     private static bool IsManagedVersion(string directory) =>
         File.Exists(Path.Combine(directory, ManifestFileName));
 
-    private static LoadedExtension[] LoadedUnder(UiExtensionLoader? loader, string[] directories) =>
+    private static IPackageExtension[] LoadedUnder(IPackageActivation? loader, string[] directories) =>
         loader?.Loaded.Where(extension => extension.SourcePath is { } path &&
             directories.Any(directory => IsUnderDirectory(path, directory))).ToArray() ?? [];
 

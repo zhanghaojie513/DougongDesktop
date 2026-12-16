@@ -24,6 +24,7 @@ public sealed class EngineClient : IAsyncDisposable
 {
     private readonly IEngineLocator _locator;
     private readonly Action<string> _log;
+    private readonly Action<Action> _dispatch;
     private IpcConnection? _connection;
     private CancellationTokenSource? _readLoop;
     private long _lastSequence;
@@ -32,16 +33,18 @@ public sealed class EngineClient : IAsyncDisposable
     /// 端点发现方式。null 时用桌面实现（读 <c>endpoint.json</c>、必要时拉起 AgentHost）。
     /// </param>
     /// <param name="log">诊断输出。</param>
+    /// <param name="dispatch">通知订阅者时使用的调度器。默认在调用线程同步通知。</param>
     /// <remarks>
     /// <b>为什么端点发现要注入</b>：它做的是"读本地文件 + 启动子进程"，
     /// 两件都是桌面才成立的事。web 端两者都做不了（没有文件系统、浏览器
     /// 启动不了进程），届时换一个实现即可——<see cref="EngineClient"/>
     /// 本身只负责"连上之后怎么收发"，那部分与平台无关。
     /// </remarks>
-    public EngineClient(IEngineLocator? locator = null, Action<string>? log = null)
+    public EngineClient(IEngineLocator? locator = null, Action<string>? log = null, Action<Action>? dispatch = null)
     {
         _locator = locator ?? new FileEngineLocator(log);
         _log = log ?? (_ => { });
+        _dispatch = dispatch ?? (callback => callback());
     }
 
     /// <summary>连接状态变化。UI 用它更新状态胶囊。</summary>
@@ -245,11 +248,7 @@ public sealed class EngineClient : IAsyncDisposable
                     // 显式重置反而会把并发到达的更新事件算成倒退。
                     if (evt.Sequence > 0) Interlocked.Exchange(ref _lastSequence, evt.Sequence);
 
-                    // 必须回到 UI 线程：读循环跑在线程池上，而订阅者会碰控件。
-                    // 直接 Invoke 会抛 "The calling thread cannot access this object"，
-                    // 异常从读循环冒出来还会把整条连接判定为断开——实测踩过。
-                    Avalonia.Threading.Dispatcher.UIThread.Post(
-                        () => EventReceived?.Invoke(evt));
+                    _dispatch(() => EventReceived?.Invoke(evt));
 
                     return Task.CompletedTask;
                 },
@@ -277,14 +276,7 @@ public sealed class EngineClient : IAsyncDisposable
         if (State == state && detail is null) return;
         State = state;
 
-        // 同样要回 UI 线程：订阅者会更新控件
-        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
-        {
-            StateChanged?.Invoke(state, detail);
-            return;
-        }
-
-        Avalonia.Threading.Dispatcher.UIThread.Post(() => StateChanged?.Invoke(state, detail));
+        _dispatch(() => StateChanged?.Invoke(state, detail));
     }
 
     public async ValueTask DisposeAsync()
