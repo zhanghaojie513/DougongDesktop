@@ -1,3 +1,4 @@
+using DougongDesktop.Ui.Core;
 using AwA.Arc;
 using AwAUI;
 using AwAUI.Desktop;
@@ -15,16 +16,20 @@ using var builder = AwAppBuilder.Create()
     .UseGpuRenderer(true)
     .UseDefaultTextEngine()
     .ConfigureHost((host, _) => app.Start(host));
+using var extensions = app.Extensions;
 var exit = builder.RunApplication(app, []);
 return app.Passed ? exit : 1;
 
 sealed class ProbeApp(string hostUrl) : Application
 {
     private readonly ProbePanel _panel = new() { HostUrl = hostUrl };
+    public ArcExtensionHost Extensions => _panel.Extensions;
     public bool Passed { get; private set; }
 
     public override void Initialize()
     {
+        var loaded = Extensions.LoadOne(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SampleAwAPlugin.dll"));
+        if (Extensions.Loaded.Count != 1) throw new InvalidOperationException(loaded.ToString());
         ArcControls.Register();
         ArcTheme.Register();
     }
@@ -44,6 +49,7 @@ sealed class ProbeApp(string hostUrl) : Application
         var dispatcher = host.Dispatcher!;
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var step = 0;
+        var menuStep = 0;
         string[] expected = [
             "conversation.view|alpha|tab||light",
             "conversation.view|alpha|tab||dark",
@@ -63,10 +69,34 @@ sealed class ProbeApp(string hostUrl) : Application
             {
                 if (step == expected.Length && controller is null)
                 {
-                    Passed = true;
-                    Console.WriteLine("AwAUI WEBVIEW: DSH rendering, theme, session, slots and unmount passed");
-                    ((DesktopApplicationLifetime)Lifetime!).Shutdown(0);
-                    return;
+                    var elements = Descendants(host.Root.RootElement).ToArray();
+                    detail = $"native extension menu phase {menuStep}";
+                    if (menuStep == 0 && elements.FirstOrDefault(e => e.Id == "file-target") is { } target
+                        && elements.Any(e => e.TextContent == "目标查看器"))
+                    {
+                        Click(host, target, PointerButtons.Right);
+                        menuStep++;
+                    }
+                    else if (menuStep == 1 && elements.FirstOrDefault(e => e.Role == Role.MenuItem &&
+                        e.TextContent?.Contains("在查看器中标记") == true) is { } item)
+                    {
+                        Click(host, item, PointerButtons.Left);
+                        menuStep++;
+                    }
+                    else if (menuStep == 2 && elements.Any(e => e.TextContent?.Contains("已选择 file-tree.item · guide.md") == true))
+                    {
+                        Console.WriteLine("PASS native extension panel and context menu dispatch");
+                        Extensions.Unload(Extensions.Loaded.Single());
+                        menuStep++;
+                    }
+                    else if (menuStep == 3 && elements.Any(e => e.TextContent == "已卸载")
+                        && !elements.Any(e => e.Role == Role.MenuItem || e.Id == "file-target"))
+                    {
+                        Passed = true;
+                        Console.WriteLine("AwAUI WEBVIEW: DSH rendering, theme, session, slots and unmount passed");
+                        ((DesktopApplicationLifetime)Lifetime!).Shutdown(0);
+                        return;
+                    }
                 }
                 if (controller != null && step < expected.Length)
                 {
@@ -113,6 +143,24 @@ sealed class ProbeApp(string hostUrl) : Application
         Poll();
     }
 
+    private static IEnumerable<Element> Descendants(Element root)
+    {
+        yield return root;
+        foreach (var child in root.Children)
+            foreach (var element in Descendants(child)) yield return element;
+    }
+
+    private static void Click(UIHost host, Element element, PointerButtons button)
+    {
+        var rect = element.GetBoundingClientRect();
+        if (rect.Width <= 0 || rect.Height <= 0) throw new InvalidOperationException("No layout");
+        var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+        foreach (var type in new[] { RawPointerEventType.Down, RawPointerEventType.Up })
+            host.Root.Input.DispatchPointer(new RawPointerEvent(type, PointerType.Mouse, 1, center,
+                button, type == RawPointerEventType.Up ? PointerButtons.None : button,
+                KeyModifiers.None, TimeSpan.FromMilliseconds(Environment.TickCount64)));
+    }
+
     private static WebViewController? FindWebView(Element element)
     {
         for (var owner = element.Owner; owner != null; owner = owner.ParentComponent)
@@ -126,11 +174,25 @@ sealed class ProbeApp(string hostUrl) : Application
 sealed class ProbePanel : Component
 {
     public required string HostUrl { get; init; }
+    public ArcExtensionHost Extensions { get; } = new();
     public State<int> Step { get; } = new(0);
     protected override Node Build()
     {
         var step = Step.Value;
-        if (step == 7) return new Text("已卸载");
+        if (step == 7)
+        {
+            _ = Extensions.Revision;
+            if (!Extensions.DockPanels.Any()) return new Text("已卸载");
+            return new Div { Children = [
+                new ExtensionView { Panel = Extensions.DockPanels.Single(), Workspace = "fixture" },
+                new ExtensionMenu
+                {
+                    Extensions = Extensions,
+                    Target = new(ContextMenuSurfaces.FileTreeItem, "guide.md", "guide.md"),
+                    Children = [new Div { Id = "file-target", Style = "height:40px;width:200px;", Children = [new Text("guide.md")] }]
+                }
+            ] };
+        }
         return new DshSlotView
         {
             HostUrl = HostUrl, Bundle = "webview-check", SlotId = "sample",

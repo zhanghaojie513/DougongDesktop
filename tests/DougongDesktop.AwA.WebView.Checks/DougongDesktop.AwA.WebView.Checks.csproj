@@ -4,5 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/DougongDesktop.AwA.Desktop/DougongDesktop.AwA.Desktop.csproj" />
+    <ProjectReference Include="../../samples/SampleAwAPlugin/SampleAwAPlugin.csproj" ReferenceOutputAssembly="false" />
+    <None Include="../../samples/SampleAwAPlugin/bin/$(Configuration)/$(TargetFramework)/SampleAwAPlugin.dll" Link="Fixtures/SampleAwAPlugin.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
