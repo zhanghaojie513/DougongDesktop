@@ -103,9 +103,10 @@ public sealed class ConversationSession(string id)
         Model = snapshot.ModelName;
         AgentPreset = snapshot.AgentPresetName ?? snapshot.AgentPresetId;
         Running = snapshot.IsRunning;
+        var members = workspaceChanged ? [] : Trajectory.Members.ToArray();
         ClearTranscript();
         Trajectory.LoadSnapshot(snapshot);
-        if (!workspaceChanged) Trajectory.OnSubagentsListed(Tasks.Agents.Values.ToArray(), DateTimeOffset.UtcNow);
+        Trajectory.RestoreMembers(members);
         Plan = null;
         foreach (var turn in snapshot.Turns)
         {

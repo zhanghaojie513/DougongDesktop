@@ -132,11 +132,20 @@ public sealed partial class ConversationWorkspace
                 request is ListSubagentsCommand or CancelSubagentCommand or TakeSubagentResultCommand && expected == list.SessionId:
                 var session = Get(list.SessionId);
                 var fleet = session.Tasks;
-                if (list.Error == null) session.Trajectory.OnSubagentsListed(list.Agents, DateTimeOffset.UtcNow);
                 if (request != null) fleet.AgentRequest = null;
                 fleet.AgentError = list.Error;
+                if (list.Error != null) return;
+                var observed = DateTimeOffset.UtcNow;
+                foreach (var agent in list.Agents)
+                    if (!fleet.Results.ContainsKey(agent.Id) && agent.ParentTurnId is { } parent && session.StatusFor(parent) != null)
+                        session.Trajectory.OnSubagentUpdated(agent, observed);
                 if (list.Outcome is { } result && request is TakeSubagentResultCommand take && take.SubagentId == result.Id)
+                {
                     fleet.Results[result.Id] = result;
+                    if (fleet.Agents.TryGetValue(result.Id, out var prior) && prior.ParentTurnId is { } parentId &&
+                        session.StatusFor(parentId) != null)
+                        session.Trajectory.OnSubagentUpdated(prior with { State = result.State, ToolRounds = result.ToolRounds }, observed);
+                }
                 // The host takes its snapshot before unregistering the consumed result.
                 fleet.Agents.Clear();
                 foreach (var agent in list.Agents)
@@ -144,9 +153,10 @@ public sealed partial class ConversationWorkspace
                 return;
             case SubagentUpdatedEvent update when message.RequestId == null:
                 var owner = Get(update.SessionId);
-                owner.Trajectory.OnSubagentUpdated(update.Agent, DateTimeOffset.UtcNow);
                 var target = owner.Tasks;
-                if (!target.Results.ContainsKey(update.Agent.Id)) target.Agents[update.Agent.Id] = update.Agent;
+                if (target.Results.ContainsKey(update.Agent.Id)) return;
+                owner.Trajectory.OnSubagentUpdated(update.Agent, DateTimeOffset.UtcNow);
+                target.Agents[update.Agent.Id] = update.Agent;
                 return;
         }
         if (request != null) TaskFailed(request, "返回的任务与请求不匹配，请刷新。");

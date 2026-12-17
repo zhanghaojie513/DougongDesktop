@@ -12,7 +12,7 @@ public sealed partial class ManagementPage
 
     private void OpenTaskSection()
     {
-        if (_section == Section.Trajectory)
+        if (_section is Section.Trajectory or Section.Fleet)
         {
             if (Model.Connected) Model.ListAgents();
             Refresh();
@@ -44,6 +44,7 @@ public sealed partial class ManagementPage
         else if (_section == Section.Sessions) SessionData(content);
         else if (_section == Section.Automation) Automation(content);
         else if (Model.Current == null) content.Add(Note("请先打开会话。"));
+        else if (_section == Section.Fleet) Fleet(content, Model.Current);
         else if (_section == Section.Trajectory) Trajectory(content, Model.Current);
         else if (_section == Section.Jobs) Jobs(content);
         else Agents(content);

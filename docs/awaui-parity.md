@@ -1,8 +1,8 @@
 # 会话工作台功能差异清单
 
-本次以 `fa6d2a7` 及本轮变更为新端基线，对照同一工作树中保留的 [Avalonia 主窗](../src/DougongDesktop.App/Views/MainWindow.cs)、[旧 Shell](../src/DougongDesktop.App/Shell)、[AwAUI 页面](../src/DougongDesktop.AwA)、[共享状态](../src/DougongDesktop.Presentation) 和[无头检查](../tests/DougongDesktop.AwA.Headless.Checks/Program.cs)。范围包括 11 个功能区域、13 组快捷键及 IPC 命令引用。清单按功能入口、剩余交互和平台验证分别记录。
+本次以 `b1c3a0a` 及本轮变更为新端基线，对照同一工作树中保留的 [Avalonia 主窗](../src/DougongDesktop.App/Views/MainWindow.cs)、[旧 Shell](../src/DougongDesktop.App/Shell)、[AwAUI 页面](../src/DougongDesktop.AwA)、[共享状态](../src/DougongDesktop.Presentation) 和[无头检查](../tests/DougongDesktop.AwA.Headless.Checks/Program.cs)。范围包括 11 个功能区域、13 组快捷键及 IPC 命令引用。清单按功能入口、剩余交互和平台验证分别记录。
 
-本轮补上会话轨迹、子智能体交接明细、会话快捷操作和分类反馈。下一项优先补独立编队总览。
+P1-1 已接入独立智能体编队、主控摘要、成员和跨轮活动详情。下一项优先补上下文构成和消息定位。
 
 ## 工作台与弹窗
 
@@ -13,7 +13,7 @@
 | 会话标题与操作 · MainWindow | 重命名改用标题下方表单，可取消。分叉等待匹配的打开事件。归档保留原配置文件字段，侧栏可撤销。命令面板支持复制整段会话 Markdown。会话管理支持 ZIP 对话导入、ZIP 与 JSONL 日志导出和结果提示、[更多操作与分类反馈](awaui-migration.md#会话轨迹与快捷操作) | 应用内提示与视图自定义见 P2 |
 | 消息流 · ConversationView、MessageActions | Markdown、加载更早消息、跟随最新、推理和工具详情展开、用户与助手消息复制、审批与提问、推理翻译、助手消息反馈与撤销、技能调用卡片、交付文件跳转、[单轮用量和会话上下文明细](awaui-migration.md#用量明细)、右键引用消息、[计划评审与指定消息分叉](awaui-migration.md#计划评审与指定消息分叉)、[阅读位置恢复、消息朗读和工具卡片](awaui-migration.md#阅读位置朗读和工具卡片) | 未发现新的独立缺口 |
 | 输入区 · Composer、GoalStripBar | 文本、附件多选与移除、仅发送附件、按会话保存草稿和恢复发送失败的附件、发送、停止、[运行中追加消息、排队和取消排队](awaui-migration.md#运行中追加消息与队列)、模型切换、推理强度、全局权限、技能补全、目标编辑及状态操作、会话压缩与自定义重点、进度和重试、语音录制与 WAV 转写、[智能体预设快捷切换、团队模式和内置斜杠命令](awaui-migration.md#智能体预设与内置命令) | Windows 与 Linux 录音适配器 |
-| 扩展视图 · ConversationChromePanels、TrajectoryPanel | 会话正文、插件视图、参考资料预览与排除、任务交接与接续、项目决策与证据、后台任务输出与停止、子智能体取消和领取结果、自动化任务编辑与执行、执行会话跳转、[会话轨迹与交接](awaui-migration.md#会话轨迹与快捷操作)、DSH 上下文总览和会话快照 | P1-1 至 P1-3 |
+| 扩展视图 · ConversationChromePanels、TrajectoryPanel | 会话正文、插件视图、参考资料预览与排除、任务交接与接续、项目决策与证据、后台任务输出与停止、子智能体取消和领取结果、自动化任务编辑与执行、执行会话跳转、[会话轨迹与交接](awaui-migration.md#会话轨迹与快捷操作)、[智能体编队](awaui-migration.md#智能体编队)、DSH 上下文总览和会话快照 | P1-2 至 P1-3 |
 | 文件与改动 · RightDock、DocumentPreviewPanel | 目录浏览、图片和 Markdown 预览、文本编辑保存、改动列表和预览、引用到输入区、放弃编辑确认、[行内和并排差异、编辑器选择、文件管理器定位和目录终端](awaui-migration.md#差异阅读编辑器和目录终端) | P1-4 |
 | 其他 Dock 页 · BrowserPanel、TerminalPanel | 计划、参考资料、按工作区和目录复用 PTY、终端输入与尺寸同步、浏览器地址校验和前进后退刷新、[终端退出与重启、跨窗口恢复会话 Dock 布局和终端目录](awaui-migration.md#终端退出与布局恢复) | P1-4，其他见平台矩阵 |
 | 设置 · SettingsView、SettingsModalOverlay | 独立管理页、模型提供商、模型获取、主题、减少动效、权限、预设、记忆、返回与 Esc、[分区直达、系统通知与子智能体参数](awaui-migration.md#设置分区与系统通知)、[配置文件打开、工作详情和焦点恢复](awaui-migration.md#配置文件工作详情和焦点恢复) | 见平台矩阵 |
@@ -46,7 +46,6 @@ P1 优先处理日常任务中缺失的操作或信息。P2 收录有替代入�
 
 | 顺序 | 功能缺口 | 已有能力与下一步验收 |
 | --- | --- | --- |
-| P1-1 | 智能体编队 | 已有按回合的智能体泳道、交接、状态、取消及领取结果。对照 [SessionFleetPanel](../src/DougongDesktop.App/Shell/ConversationChromePanels.cs)，补独立编队总览、主控摘要、按成员查看跨轮活动和结果。引擎共享注册表中无法关联当前回合的智能体不能归到当前会话。 |
 | P1-2 | 上下文详情 | [DshContextView](../src/DougongDesktop.AwA/DshContextView.cs) 已有总览、当前会话快照和切换入口，消息流也有用量明细。对照 [DshContextViews](../src/DougongDesktop.App/Shell/DshContextViews.cs)，补会话上下文构成、消息预览定位、用量与插件快照的联动。 |
 | P1-3 | 轨迹分析 | 已有按轮切换、回放、筛选和事件详情。对照 [TrajectoryPanel](../src/DougongDesktop.App/Shell/TrajectoryPanel.cs)，补输入、模型、工具三类泳道概览、框选时间范围、实际时长切换、按轮次和父子调用批量折叠。 |
 | P1-4 | 文件与浏览器 | 已有编辑器、文件管理器和目录终端。补文件按行列定位、默认应用打开文件、浏览器预设与安全地转到系统浏览器。验收时核对脏文件保护和 URL 协议限制。 |

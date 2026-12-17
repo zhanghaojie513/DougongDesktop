@@ -2597,6 +2597,120 @@ void CheckTrajectory()
     Shortcut(PhysicalKey.Escape, KeyModifiers.None);
 }
 CheckTrajectory();
+void CheckFleet()
+{
+    var firstTurn = new TurnSnapshot("fleet-a", now, TurnStatus.Completed,
+        [spoken with { Id = "reply-a", Text = "首轮主控答复" }]);
+    var secondTurn = new TurnSnapshot("fleet-b", now.AddSeconds(5), TurnStatus.Running,
+        [spoken with { Id = "reply-b", Text = "次轮主控答复", At = now.AddSeconds(6) }]);
+    void OpenFleetSession()
+    {
+        reopenedWorkspace.Open("fleet-session");
+        var opened = OpenReply(restoredCommands.OfType<OpenSessionCommand>().Last(), "编队自检", alternate, 230);
+        reopenedWorkspace.Apply(opened with { Snapshot = opened.Snapshot with { Turns = [firstTurn, secondTurn], IsRunning = true },
+            LatestUsage = new UsageReportedEvent { Sequence = 230, SessionId = "fleet-session", StepCount = 4,
+                CumulativeInputTokens = 140, CumulativeOutputTokens = 55, EstimatedContextTokens = 100, ContextWindowTokens = 400 } });
+        Frame();
+    }
+    OpenFleetSession();
+    Press("session-fleet");
+    Check(restoredCommands.Last() is ListSubagentsCommand { SessionId: "fleet-session" }, "Fleet used wrong session");
+    var worker = new SubagentInfo("worker-a", "校验成员", SubagentRunState.Completed, now.AddSeconds(1), "fleet-a", 3);
+    var builder = new SubagentInfo("worker-b", "构建成员", SubagentRunState.Running, now.AddSeconds(7), "fleet-b", 2);
+    var other = worker with { Id = "foreign", Label = "其他会话成员", ParentTurnId = "other" };
+    var unknown = worker with { Id = "unknown", Label = "未关联成员", ParentTurnId = null };
+    void ListFleet(SubagentInfo[] agents, string? error = null, SubagentOutcome? outcome = null)
+    {
+        var current = reopenedWorkspace.Current!;
+        var pending = current.Tasks.AgentRequest ?? throw new InvalidOperationException("No fleet request for " + current.Id);
+        reopenedWorkspace.Apply(new SubagentsListedEvent { Sequence = 231, RequestId = pending,
+            SessionId = current.Id, Agents = agents, Error = error, Outcome = outcome });
+        Frame();
+    }
+    ListFleet([worker, builder, other, unknown]);
+    Check(HasText("主控 · 编队自检") && HasText("运行中 · Test") && HasText("2 轮 · 4 步") &&
+        HasText("累计 195 tok") && HasText("上下文约 25") && HasText("子智能体 2 个") &&
+        !HasText("其他会话成员") && !HasText("未关联成员"), "Fleet included shared registry entries or lost lead metrics");
+    bool HasMember(string name) => Elements(host.Root.RootElement).Any(e =>
+        e.HasClass("fleet-member") && e.TextContent?.Contains(name) == true);
+    void Member(string name) => Click(Find(e => e.HasClass("fleet-member") && e.TextContent?.Contains(name) == true));
+    void Activity(string name)
+    {
+        var target = Find(e => e.HasClass("fleet-event") && e.TextContent?.Contains(name) == true);
+        _ = target.GetScrollContainer()?.ScrollIntoView(target, ScrollAlignment.Center);
+        Frame();
+        Click(target);
+    }
+    Press("fleet-lead");
+    Check(HasText("跨轮活动 · 2 条"), "Lead activity did not include both turns");
+    Activity("第 1 轮");
+    Check(HasText("首轮主控答复") && HasText("第 1 轮 · 全队时间线"), "Selecting earlier event did not move timeline");
+    Activity("第 2 轮");
+    Check(HasText("次轮主控答复") && HasText("第 2 轮 · 全队时间线"), "Later event retained earlier detail");
+    Press("fleet-close");
+    Fill("fleet-query", "WORKER-B");
+    Check(!HasMember("校验成员") && HasMember("构建成员"), "Member id filter failed");
+    Member("构建成员");
+    Check(HasText("来源回合 fleet-b") && HasText("跨轮活动 · 1 条"), "Member detail was not scoped");
+    Press("fleet-action");
+    Check(restoredCommands.Last() is ListSubagentsCommand, "Cancel skipped confirmation");
+    Press("fleet-action");
+    Check(restoredCommands.Last() is CancelSubagentCommand { SessionId: "fleet-session", SubagentId: "worker-b" },
+        "Wrong fleet cancellation");
+    builder = builder with { State = SubagentRunState.Cancelled };
+    ListFleet([worker, builder]);
+    Press("fleet-clear");
+    Press("fleet-filter-failed");
+    Check(HasMember("构建成员") && !HasMember("校验成员"), "Cancelled member filter failed");
+    Press("fleet-filter-done");
+    Member("校验成员");
+    Activity("第 1 轮");
+    Check(HasText("主控 → 校验成员") && HasText("校验成员 → 主控"), "Delegation and report not linked");
+    Press("admin-refresh");
+    ListFleet([], "编队刷新失败");
+    Check(HasText("编队刷新失败") && HasText("来源回合 fleet-a"), "Failed refresh removed valid selection");
+    Press("fleet-action");
+    Press("fleet-action");
+    Check(restoredCommands.Last() is TakeSubagentResultCommand { SubagentId: "worker-a" }, "Wrong fleet result target");
+    ListFleet([builder], outcome: new(worker.Id, worker.State, "校验完整结果", null, 3));
+    Check(HasText("校验完整结果") && !Elements(host.Root.RootElement).Any(e => e.HasClass("fleet-action")),
+        "Claimed task disappeared or could be claimed twice");
+    reopenedWorkspace.Apply(new SubagentUpdatedEvent { Sequence = 232, SessionId = "fleet-session",
+        Agent = worker with { State = SubagentRunState.Running } });
+    Frame();
+    Check(HasText("校验完整结果") && !reopenedWorkspace.Current!.Tasks.Agents.ContainsKey(worker.Id),
+        "A late running event resurrected the consumed member");
+    Press("fleet-trace");
+    Check(HasText("第 1 轮") && HasText("校验完整结果"), "Fleet did not deep-link the matching trajectory");
+    Press("admin-back");
+    OpenLayoutSession("layout-b");
+    PaletteSearch("fleet");
+    Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+    Check(reopenedWorkspace.Current?.Id == "layout-b" && HasText("正在同步编队"), "Palette missed pending fleet request");
+    ListFleet([worker, other]);
+    Check(HasText("当前会话尚无可关联") && !HasText("校验完整结果"), "Fleet crossed sessions");
+    Press("admin-back");
+    OpenFleetSession();
+    Press("session-trajectory");
+    Press("admin-Fleet");
+    ListFleet([builder]);
+    Member("校验成员");
+    Check(HasText("校验完整结果"), "Reopening the session orphaned the claimed result");
+    Press("fleet-lead");
+    for (var n = 0; n < 25; n++)
+        reopenedWorkspace.Apply(new ItemAddedEvent { Sequence = 240 + n, SessionId = "fleet-session", TurnId = "fleet-b",
+            Item = new AssistantMessageItem { Id = $"batch-{n}", At = now.AddSeconds(10 + n), Text = $"批次 {n}" } });
+    Frame();
+    int ActivityCount() => Elements(host.Root.RootElement).Count(e => e.HasClass("fleet-event"));
+    Check(ActivityCount() == 24, "Long fleet activity list not paged");
+    Press("fleet-more");
+    Check(ActivityCount() == 27, "Paging lost activity rows");
+    Activity("第 1 轮");
+    Check(HasText("首轮主控答复"), "Paged activity opened a different turn");
+    Press("admin-back");
+    OpenLayoutSession("layout-b");
+}
+CheckFleet();
 Tab("terminal");
 Press("dock-start-terminal");
 Check(processes.Last().IsRunning, "Terminal missing before window close");
@@ -2607,7 +2721,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

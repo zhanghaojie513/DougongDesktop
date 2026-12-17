@@ -160,6 +160,7 @@
                         {
                             <Button Class="session-deliverables" Variant="ButtonVariant.Ghost" @onclick="ShowDeliverables">交付文件 · @changes.Files.Count</Button>
                         }
+                        <Button Class="session-fleet" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenFleet">编队</Button>
                         <Button Class="session-trajectory" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenTrajectory">轨迹</Button>
                         <Button Class="session-rename" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanRename)" @onclick="StartRename">重命名</Button>
                         <Button Class="session-branch" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartSession)" @onclick="Branch">分叉</Button>
@@ -221,7 +222,7 @@
     </div>
     @if (Panel != 0)
     {
-        <ManagementPage StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
+        <ManagementPage StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
     }
     @if (_dropMessage.Value is { } dropMessage && !DropBlocked)
     {
@@ -380,6 +381,7 @@
         if (_undoArchive == id) _undoArchive = null;
         if (Archived(id)) SaveArchive(id, Preferences.ArchiveFilter);
     }
+    private void OpenFleet() { ClosePanel(); ShowManagement(7); }
     private void OpenTrajectory() { ClosePanel(); ShowManagement(6); }
     private void Tasks() { ClosePanel(); ShowManagement(3); }
     private void ShowContext() { Back(); ClosePanel(); OpenDock("context"); }
