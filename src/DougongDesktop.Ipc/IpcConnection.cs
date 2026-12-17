@@ -16,6 +16,8 @@ namespace DougongDesktop.Ipc;
 public sealed class IpcConnection : IAsyncDisposable
 {
     private readonly Stream _stream;
+    private int _closed;
+    public bool IsClosed => Volatile.Read(ref _closed) != 0;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly byte[] _buffer = new byte[8192];
 
@@ -190,8 +192,10 @@ public sealed class IpcConnection : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+        // A terminal event may still be releasing the lock. SemaphoreSlim.Dispose is not
+        // thread-safe with WaitAsync/Release. This managed semaphore owns no wait handle.
         await _stream.DisposeAsync().ConfigureAwait(false);
-        _writeLock.Dispose();
     }
 
     private static (string Host, int Port) ParseEndpoint(string endpoint)

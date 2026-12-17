@@ -83,7 +83,8 @@ catch (InvalidOperationException ex)
     return 2;
 }
 
-using var composer = new SessionComposer(options);
+await using var harness = DesktopHarnessMonitor.Start(options);
+using var composer = new SessionComposer(options) { HarnessMonitor = harness };
 
 // **必须在任何序列化发生之前登记桌面端判别器**。
 // JsonSerializerOptions 首次使用后冻结，之后登记会抛异常而不是静默失效。

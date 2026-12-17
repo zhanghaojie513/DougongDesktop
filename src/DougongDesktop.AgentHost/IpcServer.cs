@@ -2827,6 +2827,7 @@ public sealed class IpcServer : IAsyncDisposable
     {
         try
         {
+            if (connection.IsClosed) return;
             var changes = WorkspaceDiff.ChangesSince(before);
             var diff = WorkspaceDiff.Describe(changes);
             var files = WorkspaceDiff.DiffFilesSince(before, changes);
@@ -2839,6 +2840,10 @@ public sealed class IpcServer : IAsyncDisposable
                 HasChanges = diff.Length > 0,
                 Files = files.Count > 0 ? files : null,
             }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (connection.IsClosed && ex is ObjectDisposedException or IOException)
+        {
+            // The original client disconnected after TurnCompleted. Never replay the turn.
         }
         catch (Exception ex)
         {

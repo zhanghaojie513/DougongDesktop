@@ -176,6 +176,8 @@ checks="$checks ui-fonts-work-on-macos titlebar-branches-for-macos"
 # M12：助手正文必须走 Arc 默认服务（代码块的语言标签/高亮/复制都是 Arc 给的）
 checks="$checks markdown-codeblock-uses-arc-defaults"
 checks="$checks sdk-files-stay-contained experimental-plugins-runtime-capabilities"
+checks="$checks dsh-market-index-validation-search-and-ipc dsh-plugin-manager-transactions-and-rollback"
+checks="$checks dsh-sidecar-real-node-bridge-and-crash-recovery dsh-builtin-plugins-real-execution"
 # P8a 附带的三条行为检查。**曾经漏在这里**：它们一直在正向区 PASS，
 # 却从未进反证清单——脚本照样报 ALL CHECKS PASS，等于这三条从没被验证过。
 checks="$checks settings-store-is-swappable platform-calls-stay-in-adapters"

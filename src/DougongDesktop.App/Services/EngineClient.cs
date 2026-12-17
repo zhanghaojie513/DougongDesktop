@@ -24,24 +24,31 @@ public sealed class EngineClient : IAsyncDisposable
 {
     private readonly IEngineLocator _locator;
     private readonly Action<string> _log;
+    private readonly Action<Action> _dispatch;
     private IpcConnection? _connection;
     private CancellationTokenSource? _readLoop;
     private long _lastSequence;
+    private readonly SemaphoreSlim _connect = new(1, 1);
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Queue<long> _attempts = new();
+    private int _disposed;
 
     /// <param name="locator">
     /// 端点发现方式。null 时用桌面实现（读 <c>endpoint.json</c>、必要时拉起 AgentHost）。
     /// </param>
     /// <param name="log">诊断输出。</param>
+    /// <param name="dispatch">通知订阅者时使用的调度器。默认在调用线程同步通知。</param>
     /// <remarks>
     /// <b>为什么端点发现要注入</b>：它做的是"读本地文件 + 启动子进程"，
     /// 两件都是桌面才成立的事。web 端两者都做不了（没有文件系统、浏览器
     /// 启动不了进程），届时换一个实现即可——<see cref="EngineClient"/>
     /// 本身只负责"连上之后怎么收发"，那部分与平台无关。
     /// </remarks>
-    public EngineClient(IEngineLocator? locator = null, Action<string>? log = null)
+    public EngineClient(IEngineLocator? locator = null, Action<string>? log = null, Action<Action>? dispatch = null)
     {
         _locator = locator ?? new FileEngineLocator(log);
         _log = log ?? (_ => { });
+        _dispatch = dispatch ?? (callback => callback());
     }
 
     /// <summary>连接状态变化。UI 用它更新状态胶囊。</summary>
@@ -62,12 +69,26 @@ public sealed class EngineClient : IAsyncDisposable
     /// </param>
     public async Task<bool> ConnectAsync(string? executablePath = null, CancellationToken ct = default)
     {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        await _connect.WaitAsync(linked.Token).ConfigureAwait(false);
+        try
+        {
+            if (_connection != null) return true;
+            return await ConnectCoreAsync(executablePath, linked.Token).ConfigureAwait(false);
+        }
+        finally { _connect.Release(); }
+    }
+
+    private async Task<bool> ConnectCoreAsync(string? executablePath, CancellationToken ct)
+    {
         SetState(EngineConnectionState.Connecting, null);
 
         // ① 先试现有端点
         if (await TryConnectEndpointAsync(ct).ConfigureAwait(false))
             return true;
 
+        if (State == EngineConnectionState.Failed) return false; // Protocol mismatch.
+        ct.ThrowIfCancellationRequested();
         // ② 连不上：可能没启动，也可能端点文件残留。设法拉起一个再试。
         //    "怎么拉起"由 locator 决定——桌面起子进程，web 起不了。
         _log("端点不可用，尝试启动引擎…");
@@ -194,12 +215,14 @@ public sealed class EngineClient : IAsyncDisposable
                 .ConnectAsync($"{endpoint.Host}:{endpoint.Port}", ct)
                 .ConfigureAwait(false);
 
+            Interlocked.Exchange(ref _lastSequence, 0);
             _connection = connection;
-            _readLoop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _readLoop = new CancellationTokenSource();
 
-            _ = Task.Run(() => ReadLoopAsync(connection, _readLoop.Token), CancellationToken.None);
+            var token = _readLoop.Token;
 
             SetState(EngineConnectionState.Connected, null);
+            _ = Task.Run(() => ReadLoopAsync(connection, token), CancellationToken.None);
             _log($"已连接 {endpoint.Host}:{endpoint.Port}");
             return true;
         }
@@ -245,11 +268,7 @@ public sealed class EngineClient : IAsyncDisposable
                     // 显式重置反而会把并发到达的更新事件算成倒退。
                     if (evt.Sequence > 0) Interlocked.Exchange(ref _lastSequence, evt.Sequence);
 
-                    // 必须回到 UI 线程：读循环跑在线程池上，而订阅者会碰控件。
-                    // 直接 Invoke 会抛 "The calling thread cannot access this object"，
-                    // 异常从读循环冒出来还会把整条连接判定为断开——实测踩过。
-                    Avalonia.Threading.Dispatcher.UIThread.Post(
-                        () => EventReceived?.Invoke(evt));
+                    _dispatch(() => EventReceived?.Invoke(evt));
 
                     return Task.CompletedTask;
                 },
@@ -266,36 +285,74 @@ public sealed class EngineClient : IAsyncDisposable
         }
         finally
         {
-            if (!ct.IsCancellationRequested)
-                SetState(EngineConnectionState.Disconnected, "引擎连接已断开。");
+            if (!ct.IsCancellationRequested) await RecoverAsync(connection).ConfigureAwait(false);
         }
     }
 
+
+    // Only desktop processes are owned locally. Never re-send input or approvals.
+    private async Task RecoverAsync(IpcConnection lost)
+    {
+        var ct = _lifetime.Token;
+        try
+        {
+            await _connect.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (!ReferenceEquals(_connection, lost)) return;
+                _connection = null;
+                _readLoop?.Dispose();
+                _readLoop = null;
+                SetState(EngineConnectionState.Disconnected, "引擎连接已断开。未自动重发任务。");
+                await lost.DisposeAsync().ConfigureAwait(false);
+                if (_locator is not FileEngineLocator) return;
+                while (!ct.IsCancellationRequested)
+                {
+                    var now = Environment.TickCount64;
+                    while (_attempts.TryPeek(out var stamp) && now - stamp >= 120000) _attempts.Dequeue();
+                    if (_attempts.Count >= 3)
+                    {
+                        SetState(EngineConnectionState.Failed, "两分钟内已尝试恢复三次，请检查引擎后手动重连。");
+                        return;
+                    }
+                    var delay = 1 << _attempts.Count;
+                    _attempts.Enqueue(now);
+                    SetState(EngineConnectionState.Starting, $"引擎断开，{delay} 秒后尝试恢复。");
+                    await Task.Delay(TimeSpan.FromSeconds(delay), ct).ConfigureAwait(false);
+                    if (!await ConnectCoreAsync(null, ct).ConfigureAwait(false)) continue;
+                    if (AttachedSessionId is { Length: > 0 } id)
+                        await SendAsync(new OpenSessionCommand { RequestId = Guid.NewGuid().ToString("N"), SessionId = id }, ct).ConfigureAwait(false);
+                    await SendAsync(new ListSessionsCommand { RequestId = Guid.NewGuid().ToString("N") }, ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+            finally { _connect.Release(); }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { SetState(EngineConnectionState.Failed, $"恢复引擎失败：{ex.GetType().Name}"); }
+    }
 
     private void SetState(EngineConnectionState state, string? detail)
     {
         if (State == state && detail is null) return;
         State = state;
 
-        // 同样要回 UI 线程：订阅者会更新控件
-        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
-        {
-            StateChanged?.Invoke(state, detail);
-            return;
-        }
-
-        Avalonia.Threading.Dispatcher.UIThread.Post(() => StateChanged?.Invoke(state, detail));
+        _dispatch(() => StateChanged?.Invoke(state, detail));
     }
 
     public async ValueTask DisposeAsync()
     {
-        _readLoop?.Cancel();
-        _readLoop?.Dispose();
-
-        if (_connection is not null)
-            await _connection.DisposeAsync().ConfigureAwait(false);
-
-        _connection = null;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _lifetime.Cancel();
+        await _connect.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _readLoop?.Cancel();
+            _readLoop?.Dispose();
+            if (_connection is not null) await _connection.DisposeAsync().ConfigureAwait(false);
+            _connection = null;
+        }
+        finally { _connect.Release(); }
     }
 }
 
