@@ -1,5 +1,14 @@
 <Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/SampleAwAPlugin/SampleAwAPlugin.csproj" />
+  </Folder>
   <Folder Name="/src/">
+    <Project Path="src/DougongDesktop.AwA.Extensions/DougongDesktop.AwA.Extensions.csproj" />
+    <Project Path="src/DougongDesktop.Packages/DougongDesktop.Packages.csproj" />
+    <Project Path="src/DougongDesktop.Client/DougongDesktop.Client.csproj" />
+    <Project Path="src/DougongDesktop.Presentation/DougongDesktop.Presentation.csproj" />
+    <Project Path="src/DougongDesktop.AwA/DougongDesktop.AwA.csproj" />
+    <Project Path="src/DougongDesktop.AwA.Desktop/DougongDesktop.AwA.Desktop.csproj" />
     <Project Path="src/DougongDesktop.Ui.Core/DougongDesktop.Ui.Core.csproj" />
     <Project Path="src/DougongDesktop.Ipc/DougongDesktop.Ipc.csproj" />
     <Project Path="src/DougongDesktop.Framework/DougongDesktop.Framework.csproj" />
@@ -7,6 +16,8 @@
     <Project Path="src/DougongDesktop.App/DougongDesktop.App.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/DougongDesktop.AwA.Headless.Checks/DougongDesktop.AwA.Headless.Checks.csproj" />
+    <Project Path="tests/DougongDesktop.AwA.WebView.Checks/DougongDesktop.AwA.WebView.Checks.csproj" />
     <Project Path="tests/DougongDesktop.TaskContext.Checks/DougongDesktop.TaskContext.Checks.csproj" />
     <Project Path="tests/DougongDesktop.TaskHandoff.Checks/DougongDesktop.TaskHandoff.Checks.csproj" />
     <Project Path="tests/DougongDesktop.ProjectMemory.Checks/DougongDesktop.ProjectMemory.Checks.csproj" />

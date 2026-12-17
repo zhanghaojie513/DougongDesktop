@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../DougongDesktop.Ui.Core/Columns.cs" Link="Columns.cs" />
+    <Compile Include="../DougongDesktop.Ui.Core/WorkspaceCatalog.cs" Link="WorkspaceCatalog.cs" />
+    <ProjectReference Include="../DougongDesktop.Ipc/DougongDesktop.Ipc.csproj" />
+  </ItemGroup>
+</Project>

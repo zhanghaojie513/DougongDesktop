@@ -17,6 +17,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../DougongDesktop.Client/DougongDesktop.Client.csproj" />
+    <ProjectReference Include="../DougongDesktop.Presentation/DougongDesktop.Presentation.csproj" />
     <ProjectReference Include="..\DougongDesktop.Ipc\DougongDesktop.Ipc.csproj" />
     <ProjectReference Include="..\DougongDesktop.Ui.Core\DougongDesktop.Ui.Core.csproj" />
   </ItemGroup>

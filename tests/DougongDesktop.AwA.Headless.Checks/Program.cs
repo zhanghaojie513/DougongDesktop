@@ -1,0 +1,2075 @@
+using AwA.Arc;
+using AwAUI;
+using AwAUI.Headless;
+using AwAUI.Platform;
+using AwAUI.Render;
+using AwAUI.Text.Testing;
+using AwAUI.UI;
+using DougongDesktop.AwAFrontend;
+using DougongDesktop.Presentation;
+
+var platform = new HeadlessPlatform();
+var options = new WindowOptions { Size = new Size(1320, 900) };
+var window = (HeadlessWindow)platform.CreateWindow(options);
+using var host = new UIHost(window, new SoftwareRenderBackend(), new TestTextEngine(),
+    platform.Dispatcher, platform.HeadlessSettings, options);
+var retries = 0;
+using var sandbox = new PackageSandbox();
+TestVoiceRecorder? microphone = null;
+var app = new AwAApplication { CreateRecorder = () => microphone = new TestVoiceRecorder(), Preferences = new DesktopPreferences(sandbox.Settings), Reconnect = () => retries++ };
+app.Initialize();
+void CheckWindowRestore()
+{
+    var path = Path.Combine(Path.GetDirectoryName(sandbox.Settings)!, "layout.json");
+    File.WriteAllText(path, """{"windowWidth":550,"windowHeight":"bad","windowX":15999,"windowY":15000,"sidebarWidth":-1,"rightbarWidth":370,"other":42}""");
+    var settings = new DesktopPreferences(path);
+    Check(settings.WindowWidth == 1380 && settings.WindowHeight == 860 && settings.SidebarWidth == null &&
+        settings.RightbarWidth == 370, "Invalid layout fields affected valid settings");
+    for (var pass = 0; pass < 3; pass++)
+    {
+        var opts = WorkspaceWindow.Options(settings);
+        var native = (HeadlessWindow)platform.CreateWindow(opts);
+        using var layoutHost = new UIHost(native, new SoftwareRenderBackend(), new TestTextEngine(),
+            platform.Dispatcher, platform.HeadlessSettings, opts);
+        native.Show();
+        WorkspaceWindow.Track(layoutHost, settings);
+        var area = native.Screens.Primary.WorkingArea;
+        Check(area.Contains(native.Position) && native.ClientSize.Width <= area.Width, "Offscreen position not corrected");
+        if (pass == 0)
+        {
+            native.SendPositionChanged(new Point(42, 55));
+            native.Resize(new Size(850, 550), 1);
+            Frame();
+            Thread.Sleep(270);
+            // AppKit zoom sends intermediate frames while still reporting Normal.
+            native.Resize(new Size(1100, 700), 1);
+            native.SendPositionChanged(new Point(18, 30));
+            Frame();
+            native.SendStateChanged(WindowState.Maximized);
+            native.Resize(new Size(1800, 1100), 1);
+            native.SendPositionChanged(new Point(0, 0));
+            Frame();
+        }
+        else
+        {
+            Check(opts.Size == new Size(850, 550) && opts.Position == new Point(42, 55) &&
+                native.WindowState == WindowState.Maximized, "Maximized window lost its normal placement");
+            if (pass == 1) native.SendStateChanged(WindowState.Minimized);
+            else native.SendStateChanged(WindowState.Normal);
+        }
+        native.Close();
+        settings = new DesktopPreferences(path);
+        Check(settings.WindowMaximized == (pass != 2) && settings.RightbarWidth == 370 &&
+            File.ReadAllText(path).Contains("other"), "Closing overwrote unrelated settings or persisted minimized state");
+    }
+}
+CheckWindowRestore();
+var appMenu = platform.AppMenuBar;
+app.ConfigureHost(host, platform.AppearancePreference);
+var highlighter = MarkdownCodeHighlighter.Shared;
+Check(ArcHighlighting.IsEnabled && highlighter.SupportsLanguage("csharp") &&
+    !highlighter.SupportsLanguage("dougong-unknown"), "Monarch language registration failed");
+using (var plain = highlighter.CreateSession("dougong-unknown", StreamMark.Core.Highlighting.HighlightThemeKind.Light))
+    Check(plain.Update("unknown").Single().IsEmpty, "Unknown language did not fall back to plain text");
+using (var syntax = highlighter.CreateSession("csharp", StreamMark.Core.Highlighting.HighlightThemeKind.Dark))
+{
+    var firstLine = syntax.Update("int count = 1;")[0];
+    var appended = syntax.Update("int count = 1;\nreturn count;");
+    Check(!firstLine.IsEmpty && appended.Count == 2 && firstLine.SequenceEqual(appended[0]) &&
+        !appended[1].IsEmpty, "Incremental syntax highlighting lost prior tokens");
+}
+var errors = new List<string>();
+host.Root.UnhandledError += error => errors.Add(error.ToString());
+var model = app.Probe;
+host.Mount(new ArcProbePage { ViewModel = model });
+window.Show();
+Frame();
+
+foreach (var id in new[] { "arc-probe", "probe-input", "probe-switch", "probe-markdown", "probe-table",
+    "probe-agent-status", "probe-tool-call", "probe-agent-plan", "probe-context-window" })
+{
+    var rect = Find(element => element.Id == id).GetBoundingClientRect();
+    Check(rect.Width > 0 && rect.Height > 0, $"{id} has no layout");
+}
+Check(HasText("dougong.tools"), "Arc table did not render its typed rows");
+var markdown = Elements(Find(element => element.Id == "probe-markdown"))
+    .SelectMany(Owners).OfType<Markdown>().First();
+Check(markdown.IsDocumentReady && markdown.GetOutline().Count == 1, "Initial Markdown was not rendered");
+
+model.Enabled = false;
+model.Input = "model update";
+Frame();
+var input = Find(element => element.Id == "probe-input");
+var toggle = Find(element => element.Id == "probe-switch");
+Check(toggle.GetAttribute("aria-checked") == "false", $"Switch did not observe the model: {toggle.GetAttribute("aria-checked")} {toggle.GetAttribute("data-state")} {toggle} {string.Join(";", errors)}");
+Click(toggle);
+Check(model.Enabled, "Switch click did not update the model");
+
+Click(input);
+window.TypeKey(PhysicalKey.KeyA, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
+window.TypeText("headless typing");
+Frame();
+Check(model.Input == "headless typing", $"Input did not update the model: '{model.Input}'");
+
+Click(Find(element => element.HasClass("probe-start")));
+Check(model.IsStreaming && model.Markdown.StartsWith("# 流式验证"), "Start did not begin streaming");
+Check(markdown.Find("流式验证") > 0, "Markdown did not observe the first chunk");
+Click(Find(element => element.HasClass("probe-complete")));
+Check(!model.IsStreaming && markdown.Find("列表二") > 0, "Complete did not flush and render the remaining chunks");
+
+Click(Find(element => element.HasClass("probe-dark")));
+Check(ProbeBackground() == Color.Parse("#151517"), $"Dark CSS token did not resolve: {ProbeBackground()} {Theme()} {model.Appearance}");
+Check(model.Appearance == ProbeAppearance.Dark && Theme() == "dark", $"Dark theme button failed: {model.Appearance} {Theme()} {Find(e => e.HasClass("probe-dark")).GetBoundingClientRect()}");
+Click(Find(element => element.HasClass("probe-light")));
+Check(ProbeBackground() == Color.Parse("#ffffff"), "Light CSS token did not resolve");
+Check(model.Appearance == ProbeAppearance.Light && Theme() == "light", "Light theme button failed");
+platform.AppearancePreference.PrefersDark = true;
+Check(Theme() == "light", "Explicit light theme was overridden by the OS");
+Click(Find(element => element.HasClass("probe-system")));
+Check(Theme() == "dark", "System theme did not read the OS preference");
+platform.AppearancePreference.PrefersDark = false;
+Frame();
+Check(Theme() == "light", "System theme did not follow the OS preference change");
+
+host.Root.Unmount();
+model.Input = "after unmount";
+Frame();
+Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
+var context = new TaskContextViewModel();
+context.SetSession("headless-session", "/workspace");
+TaskContextCommand? command = null;
+context.Requested += sent => command = sent;
+host.Mount(new TaskContextPage { ViewModel = context });
+Frame();
+Click(Find(element => element.Id == "context-query"));
+window.TypeText("定位当前任务资料");
+Frame();
+context.Handoff = "review@2";
+Frame();
+Click(Find(element => element.HasClass("context-preview")));
+Check(command is { Query: "定位当前任务资料", Handoffs: [{ HandoffId: "review", Revision: 2 }] },
+    "Task context form did not emit the expected IPC command");
+var preview = new TaskContextEvent
+{
+    Sequence = 1,
+    RequestId = command!.RequestId,
+    SessionId = command.SessionId,
+    Workspace = command.Workspace,
+    Handoffs = command.Handoffs,
+    Items = [new("decision:transport@4", "decision", "transport", 4, "传输选择",
+        "采用现有 IPC", [new("session:original@17", "验证摘录")], "已复核", false)],
+    UsedChars = 41,
+    MaxChars = 8000,
+};
+context.Apply(preview);
+Frame();
+Check(HasText("传输选择") && HasText("session:original@17") && HasText("41/8000"),
+    "Evidence, provenance or budget did not render");
+Click(Find(element => element.HasClass("context-exclude")));
+Check(command is { ExcludedKeys: ["decision:transport@4"], Handoffs: [{ HandoffId: "review", Revision: 2 }] },
+    "Excluding evidence did not preserve the association and exact revision");
+context.SetRunning(true, "turn-2");
+context.Apply(preview with { RequestId = command!.RequestId });
+Frame();
+Check(!HasText("传输选择") && HasText("正在准备本轮资料"), "Late preview overwrote the active turn");
+context.Apply(preview with { TurnId = "turn-2", Sequence = 2, State = "used" });
+Frame();
+Check(HasText("传输选择") && HasText("turn-2"), "Current-turn evidence did not render");
+Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
+host.Root.Unmount();
+var workspace = new ConversationWorkspace("/workspace");
+var commands = new List<ClientCommand>();
+workspace.Requested += commands.Add;
+host.Mount(app.CreateWorkspaceView(workspace));
+Frame();
+app.AttachMenuBar(platform.GetService<NativeMenuBar>()!);
+Check(appMenu.FindItem("视图/命令面板")?.Gesture == "Meta+K" &&
+    appMenu.FindItem("文件/打开工作区…")?.Gesture == "Meta+O" && !appMenu.InvokeItem("文件/新会话"),
+    "Missing application menu or new session enabled while disconnected");
+void InvokeMenu(string path)
+{
+    Check(appMenu.InvokeItem(path), "Unavailable menu command " + path);
+    Frame();
+}
+workspace.ConfigureConnection(true, "已连接");
+workspace.Apply(new SessionListedEvent
+{
+    Sequence = 10, RequestId = commands.OfType<ListSessionsCommand>().Last().RequestId,
+    Sessions = [new("first", "第一会话", "/workspace", DateTimeOffset.Now.AddMinutes(1), 0, false),
+                new("second", "第二会话", "/second", DateTimeOffset.Now, 0, false)],
+});
+Frame();
+SelectSession("第一会话");
+var firstOpen = commands.OfType<OpenSessionCommand>().Last();
+workspace.Apply(OpenReply(firstOpen, "第一会话", "/workspace", 11));
+Frame();
+Check(workspace.Current?.Id == "first", "Clicking a session did not open the correct snapshot");
+var listing = commands.OfType<ListDirectoryCommand>().Last();
+workspace.Apply(new DirectoryListedEvent
+{
+    Sequence = 12, RequestId = listing.RequestId, Path = "", Entries = [new("README.md", false, 30)],
+});
+Frame();
+Click(Find(e => e.HasClass("dock-file-entry")));
+var read = commands.OfType<ReadFileCommand>().Last();
+workspace.Apply(new FileReadEvent
+{
+    Sequence = 13, RequestId = read.RequestId, Path = read.Path, TextContent = "# 测试文档",
+});
+Frame();
+Check(HasText("README.md") && Find(e => e.HasClass("dock-edit-file")).IsAttached, "Markdown preview did not open");
+var primary = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
+void Shortcut(PhysicalKey key, KeyModifiers modifiers)
+{
+    window.TypeKey(key, modifiers);
+    Frame();
+}
+workspace.Current!.Draft = "请查看";
+Press("dock-mention-file");
+Check(workspace.Current.Draft == "请查看 @README.md ", "File reference replaced existing text");
+window.TypeText("内容");
+Frame();
+Check(workspace.Current.Draft.Contains("内容"), "File reference did not focus input");
+Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First().SetText("");
+Frame();
+Press("dock-edit-file");
+workspace.FileDraft = "未保存";
+Frame();
+Press("dock-close-file");
+Check(workspace.FileDraft == "未保存" && HasText("此操作无法撤销"), "Dirty file closed without confirmation");
+Press("dock-keep-editing");
+Check(workspace.FileDraft == "未保存" && !HasText("此操作无法撤销"), "Cancel discard lost draft");
+Check(!appMenu.InvokeItem("文件/新会话") && !appMenu.InvokeItem("文件/打开工作区…"), "Menu bypassed dirty file guard");
+PaletteSearch("new chat");
+Check(HasText("没有匹配的命令"), "Palette offered new session with dirty file");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Check(workspace.FileDraft == "未保存" && workspace.File != null, "Palette Escape leaked to file editor");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Shortcut(PhysicalKey.KeyP, primary);
+Shortcut(PhysicalKey.KeyN, primary);
+Check(workspace.FileDraft == "未保存" && !workspace.Opening, "Shortcut discarded file edits");
+workspace.FileDraft = "# 测试文档";
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Check(workspace.File is null, "Escape did not close file preview");
+workspace.Apply(new FileReadEvent { Sequence = 14, RequestId = read.RequestId, Path = read.Path, TextContent = "旧响应" });
+Check(workspace.File is null, "A closed preview accepted a late response");
+
+var dropFolder = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(sandbox.Settings)!, "附件")).FullName;
+var dropFile = Path.Combine(dropFolder, "测试 文件.md");
+var pickedFile = Path.Combine(dropFolder, "pick.txt");
+File.WriteAllText(dropFile, "# input");
+File.WriteAllText(pickedFile, "picked");
+var sourceFile = HeadlessStorageFile.FromTempPath(dropFile);
+var transfer = new DataTransfer { Files = [sourceFile, sourceFile, HeadlessStorageFile.FromTempPath(dropFile + ".missing")] };
+var sidebarPoint = new Point(80, 55);
+var dockPoint = new Point(1150, 240);
+var middle = new Point(480, 350);
+Check(window.SendDragEnter(new DataTransfer { Text = dropFile }, sidebarPoint) == DragDropEffects.None,
+    "Plain text was accepted as a path");
+window.SendDragLeave();
+Check(window.SendDragEnter(transfer, sidebarPoint, DragDropEffects.Move) == DragDropEffects.None, "Accepted destructive move");
+window.SendDragLeave();
+Check(window.SendDragEnter(transfer, sidebarPoint) == DragDropEffects.Copy, "Sidebar did not accept file drag");
+Frame();
+Check(HasText("松开即可") && window.SendDragOver(transfer, dockPoint) == DragDropEffects.Copy, "Missing cross-column drag feedback");
+Frame();
+Check(HasText("松开即可"), "Dock lost drag prompt");
+window.SendDragLeave();
+Frame();
+Check(!HasText("松开即可") && workspace.Current!.DraftAttachments.Count == 0, "Cancelled drag changed draft");
+var x11Offer = new DataTransfer();
+x11Offer.Custom["text/uri-list"] = [];
+Check(window.SendDragEnter(x11Offer, middle) == DragDropEffects.Copy, "X11 format-only offer refused");
+Frame();
+var promptBounds = Find(e => e.HasClass("attachment-overlay")).GetBoundingClientRect();
+Check(promptBounds.Width >= options.Size.Width - 24 && promptBounds.Height >= options.Size.Height - 24,
+    $"Attachment overlay did not cover the window: {promptBounds}");
+Check(window.SendDrop(transfer, dockPoint) == DragDropEffects.Copy, "Dock drop rejected");
+Frame();
+Check(!HasText("松开即可") && HasText("跳过 1 个重复项") && HasText("1 个项目没有可用") &&
+    workspace.Current!.DraftAttachments.SequenceEqual([dropFile]), "Dropped paths not validated or deduplicated");
+window.TypeText("草稿");
+Frame();
+Check(workspace.Current!.Draft == "草稿", "Drop did not focus the composer");
+platform.HeadlessStorageProvider.EnqueueOpenFiles();
+Press("attachment-pick");
+Frame();
+Check(workspace.Current.Draft == "草稿" && workspace.Current.DraftAttachments.SequenceEqual([dropFile]),
+    "Cancelling the file picker changed the draft");
+platform.HeadlessStorageProvider.EnqueueOpenFiles(HeadlessStorageFile.FromTempPath(pickedFile), sourceFile,
+    new HeadlessStorageFile("memory.txt", "no path"));
+Press("attachment-pick");
+Frame();
+Check(HasText("1 个项目没有可用") && workspace.Current.DraftAttachments.SequenceEqual([dropFile, pickedFile]), "Multi-file picker lost or duplicated paths");
+Press("attachment-remove");
+Check(workspace.Current.DraftAttachments.SequenceEqual([pickedFile]), "Wrong attachment removed");
+var folderTransfer = new DataTransfer { Uris = [new Uri(dropFolder), new Uri("https://example.org")] };
+var waylandOffer = new DataTransfer { Uris = [new Uri("file:///")] };
+Check(window.SendDragEnter(waylandOffer, dockPoint) == DragDropEffects.Copy &&
+    window.SendDrop(waylandOffer, dockPoint) == DragDropEffects.None, "Wayland placeholder imported as root");
+Check(window.SendDragEnter(waylandOffer, dockPoint) == DragDropEffects.Copy, "Wayland format offer refused");
+Check(window.SendDrop(folderTransfer, middle) == DragDropEffects.Copy, "Local directory URI rejected");
+Frame();
+var composer = Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First();
+File.Delete(pickedFile);
+composer.SetText("保留草稿");
+Frame();
+composer.Send();
+Frame();
+Check(HasText("附件已移动") && workspace.Current.Draft == "保留草稿", "Missing attachment discarded draft");
+File.WriteAllText(pickedFile, "restored");
+composer.SetText("/compact");
+Frame();
+composer.Send();
+Frame();
+Check(workspace.Current.Draft == "/compact" && workspace.Current.DraftAttachments.Count == 2 &&
+    !commands.OfType<StartTurnCommand>().Any(), "Compact consumed attachments");
+Press("compact-dismiss");
+composer.SetText("检查计划和工作区");
+Frame();
+var composerRoot = Find(e => e.GetAttribute("data-slot") == "arc-chat-composer");
+Click(Elements(composerRoot).First(e => e.Tag == "button" && e.GetAttribute("aria-label") == "发送"));
+var start = commands.OfType<StartTurnCommand>().Single();
+Check(start.Input == "检查计划和工作区" && start.SessionId == "first", "Composer did not send the correct turn command");
+Check(start.Attachments?.SequenceEqual([pickedFile, dropFolder]) == true && workspace.Current.DraftAttachments.Count == 0,
+    "Composer did not send and clear attachments");
+Check(window.SendDragEnter(transfer, middle) == DragDropEffects.None, "Running turn accepted a file");
+Frame();
+Check(HasText("暂时无法添加附件") && window.SendDrop(transfer, middle) == DragDropEffects.None, "Running drag feedback missing");
+Frame();
+var now = DateTimeOffset.Now;
+workspace.Apply(new TurnStartedEvent { Sequence = 15, SessionId = "first", TurnId = "turn-1" });
+workspace.Apply(new ItemAddedEvent
+{
+    Sequence = 16, SessionId = "first", TurnId = "turn-1",
+    Item = new AssistantMessageItem { Id = "answer", At = now, Text = "第一段", IsStreaming = true },
+});
+workspace.Apply(new ItemUpdatedEvent
+{
+    Sequence = 17, SessionId = "first",
+    Item = new AssistantMessageItem { Id = "answer", At = now, Text = "第一段。第二段。", IsStreaming = false },
+});
+workspace.Apply(new ItemAddedEvent
+{
+    Sequence = 18, SessionId = "first", TurnId = "turn-1",
+    Item = new PlanItem { Id = "plan", At = now, Steps = [new("检查方案", "in_progress", "high")] },
+});
+Frame();
+var answerMarkdown = Elements(host.Root.RootElement).SelectMany(Owners).OfType<Markdown>()
+    .First(m => m.Text == "第一段。第二段。");
+Reply(new UsageReportedEvent { Sequence = 18, SessionId = "first", TurnId = "turn-1", InputTokens = 23,
+    OutputTokens = 10, CacheReadTokens = 5, EstimatedContextTokens = 80, ContextWindowTokens = 200,
+    WindowRatio = 0.4, CumulativeInputTokens = 150, CumulativeOutputTokens = 35 });
+Check(HasText("用量 33 tok"), "Turn usage fallback missing");
+Press("turn-usage");
+Check(HasText("缓存读取 5") && HasText("输入 23"), "Turn token breakdown missing");
+Press("turn-usage");
+Press("session-usage");
+Check(HasText("累计输入 150") && HasText("估算上下文 80"), "Context estimate confused with measured usage");
+Press("session-usage");
+Check(answerMarkdown.IsDocumentReady, "Assistant Markdown did not render the latest streaming payload");
+Check(!appMenu.InvokeItem("编辑/清空当前消息流"), "Menu allowed clearing while running");
+Check(!workspace.Compact(null), "Running turn allowed compaction");
+void QueueText(string value)
+{
+    composer.SetText(value);
+    Frame();
+    Click(Find(e => e.Tag == "button" && e.GetAttribute("aria-label") == "加入队列"));
+}
+void BeginQueued(string turn) => Reply(new TurnStartedEvent { Sequence = 19, SessionId = "first", TurnId = turn });
+void FinishQueued(string turn, TurnStatus status = TurnStatus.Completed) =>
+    Reply(new TurnCompletedEvent { Sequence = 19, SessionId = "first", TurnId = turn, Status = status });
+composer.FocusInput();
+window.TypeText("撤掉这条");
+Frame();
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Check(HasText("撤掉这条") && workspace.Current!.Queued.Count == 1, "Enter did not enqueue a follow-up");
+window.SendDragEnter(transfer, middle);
+Check(window.SendDrop(transfer, middle) == DragDropEffects.Copy, "Running composer refused attachment");
+Frame();
+QueueText("/settings");
+Check(workspace.Current!.Queued.Count == 1 && workspace.Current.Draft == "/settings" &&
+    HasText("队列清空后再执行"), "Local command was queued or discarded");
+QueueText("第一条追加");
+QueueText("第二条追加");
+Press("queue-cancel");
+Check(workspace.Current!.Queued.Select(q => q.Text).SequenceEqual(["第一条追加", "第二条追加"]) &&
+    !HasText("撤掉这条") && commands.OfType<StartTurnCommand>().Count() == 1 &&
+    !commands.OfType<CancelTurnCommand>().Any(), "Queue cancelled the wrong item or interrupted a turn");
+Click(Find(e => e.HasClass("conversation-stop")));
+Check(commands.OfType<CancelTurnCommand>().Single().SessionId == "first", "Stop targeted the wrong session");
+workspace.Apply(new TurnCompletedEvent { Sequence = 19, SessionId = "first", TurnId = "turn-1", Status = TurnStatus.Cancelled });
+Frame();
+Check(HasText("队列已暂停") && commands.OfType<StartTurnCommand>().Count() == 1, "Stop auto-ran the next item");
+Press("queue-resume");
+Check(commands.Last() is StartTurnCommand { Input: "第一条追加", Attachments: [var queuedPath] } &&
+    queuedPath == dropFile, "Queue lost attachment snapshot");
+BeginQueued("queue-a");
+QueueText("第三条追加");
+composer.SetText("尚未发送的编辑");
+Frame();
+FinishQueued("turn-1");
+Check(workspace.Current.Running && workspace.Current.Queued.Count == 2, "Stale completion drained the queue");
+FinishQueued("queue-a");
+var secondQueued = commands.OfType<StartTurnCommand>().Last();
+Check(secondQueued.Input == "第二条追加" && secondQueued.Attachments == null && workspace.Current.Queued.Count == 1,
+    "FIFO dispatch failed");
+workspace.TransportFailed(secondQueued, "队列发送失败");
+Frame();
+Check(HasText("队列发送失败") && workspace.Current.Queued.Count == 2 && workspace.Current.Draft == "尚未发送的编辑",
+    "Failed dispatch overwrote another draft");
+Press("queue-resume");
+Check(commands.Last() is StartTurnCommand { Input: "第二条追加" }, "Retry skipped rejected message");
+BeginQueued("queue-b");
+Press("queue-interrupt");
+Check(commands.Last() is CancelTurnCommand { SessionId: "first" } && workspace.Current.Queued.Count == 2,
+    "Interrupt sent before cancellation was acknowledged");
+FinishQueued("queue-b", TurnStatus.Cancelled);
+Check(commands.OfType<StartTurnCommand>().Last().Input == "尚未发送的编辑", "Interrupt did not take priority");
+BeginQueued("queue-c");
+FinishQueued("queue-c");
+Check(commands.OfType<StartTurnCommand>().Last().Input == "第三条追加", "Remaining queue order changed");
+BeginQueued("queue-d");
+QueueText("失败暂停检查");
+FinishQueued("queue-d", TurnStatus.Failed);
+Check(HasText("队列已暂停") && !workspace.Current.Running, "Failed turn auto-ran pending work");
+Press("queue-cancel");
+Check(workspace.Current.Queued.Count == 0 && !HasText("队列已暂停"), "Last cancellation left queue UI behind");
+Tab("plan");
+Check(HasText("检查方案"), "The native Dock plan pane did not show the active plan");
+workspace.Apply(new WorkspaceChangedEvent
+{
+    Sequence = 20, SessionId = "first", Diff = "改动摘要", HasChanges = true,
+    Files = [new("changes.txt", WorkspaceFileChangeKind.Modified, 1, 2, UnifiedDiff: "+hello")],
+});
+Frame();
+Press("session-deliverables");
+Click(Find(e => e.HasClass("dock-diff-file")));
+Check(HasText("+hello"), "The native Dock changes pane did not open the file diff");
+Press("preview-diff");
+Check(commands.Last() is ReadFileCommand { Path: "changes.txt", Workspace: "/workspace" }, $"Preview path mismatch {commands.Last()}");
+Reply(new FileReadEvent { Sequence = 20, RequestId = commands.Last().RequestId, Path = "changes.txt", TextContent = "hello" });
+Press("dock-edit-file");
+workspace.FileDraft = "保留草稿";
+Frame();
+var readCount = commands.OfType<ReadFileCommand>().Count();
+workspace.PreviewChange(workspace.Current!.Changes!.Files!.First());
+Check(commands.OfType<ReadFileCommand>().Count() == readCount && workspace.FileDraft == "保留草稿", "Jump overwrote dirty file");
+Press("dock-close-file");
+Press("dock-discard-file");
+Check(workspace.File == null && workspace.FileDraft == "", "Confirmed discard left stale text");
+Tab("plan");
+window.SendDragEnter(transfer, sidebarPoint);
+window.SendDrop(transfer, sidebarPoint);
+Frame();
+Press("attachment-send");
+Check(commands.Last() is StartTurnCommand { Input: "", Attachments: [var only] } && only == dropFile,
+    "Attachment-only turn was not submitted");
+workspace.TransportFailed(commands.Last(), "文件发送失败");
+Frame();
+Check(workspace.Current.DraftAttachments.SequenceEqual([dropFile]), "Rejected turn lost attachments");
+BeginQueued("queue-isolation");
+QueueText("仅第一会话排队");
+FinishQueued("queue-isolation", TurnStatus.Cancelled);
+window.SendDragEnter(transfer, middle);
+window.SendDrop(transfer, middle);
+Frame();
+var beforeClear = commands.Count;
+InvokeMenu("编辑/清空当前消息流");
+Check(workspace.Current!.Items.Count == 0 && commands.Count == beforeClear && !appMenu.InvokeItem("编辑/清空当前消息流"),
+    "Clear must only reset visible items");
+Check(workspace.Compact("仅限第一会话"), "Could not compact idle session");
+var backgroundCompact = (CompactSessionCommand)commands.Last();
+var opensBeforePalette = commands.OfType<OpenSessionCommand>().Count();
+PaletteSearch("第二会话");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Check(commands.OfType<OpenSessionCommand>().Count() == opensBeforePalette + 1 &&
+    commands.OfType<OpenSessionCommand>().Last().SessionId == "second", "Palette selected wrong session or executed twice");
+var secondOpen = commands.OfType<OpenSessionCommand>().Last();
+workspace.Apply(OpenReply(secondOpen, "第二会话", "/second", 21));
+Frame();
+Check(workspace.Current!.Queued.Count == 0 && !HasText("仅第一会话排队"), "Queue leaked across sessions");
+Check(workspace.Current!.DraftAttachments.Count == 0 && !HasText(dropFile), "Attachments leaked between sessions");
+Check(!HasText("会话用量") && !HasText("用量 33 tok"), "Usage leaked across sessions");
+Check(!HasText("检查方案") && workspace.Current?.Id == "second", "The second session inherited the first plan");
+Reply(new SessionCompactedEvent { Sequence = 21, RequestId = backgroundCompact.RequestId, SessionId = "first",
+    Diagnostic = "第一会话无需压缩" });
+Check(workspace.CanCompose && !HasText("第一会话无需压缩"), "Inactive compact leaked into the current session");
+Tab("context");
+SelectSession("第一会话");
+var reopen = commands.OfType<OpenSessionCommand>().Last();
+workspace.Apply(OpenReply(reopen, "第一会话", "/workspace", 22) with
+{
+    LatestUsage = new UsageReportedEvent { Sequence = 22, SessionId = "first", TurnId = "turn-1", OutputTokens = 3 },
+    TurnUsages = [new("turn-1", "test", 20, 9, TotalTokens: 35)],
+    Snapshot = new("first", "第一会话", "/workspace", 22,
+        [new("turn-1", now, TurnStatus.Cancelled, [new AssistantMessageItem { Id = "restored", At = now, Text = "回复" }, new PlanItem
+        {
+            Id = "plan", At = now, Steps = [new("检查方案", "in_progress", "high")],
+        }])], false, "Test"),
+});
+Frame();
+Check(HasText("用量 35 tok"), "Reopen failed to restore exact provider total");
+Check(Find(e => e.Id == "dock-plan").IsAttached && HasText("检查方案"), "Dock selection was lost on returning to the first session");
+Check(HasText("仅第一会话排队") && workspace.Current!.Queued.Count == 1, "Paused queue lost on return");
+File.Delete(dropFile);
+Press("queue-resume");
+Check(HasText("队首附件已移动") && !workspace.Current!.Running, "Missing queued file did not pause dispatch");
+File.WriteAllText(dropFile, "# restored");
+Press("queue-cancel");
+Check(workspace.Current!.DraftAttachments.SequenceEqual([dropFile]) && HasText(dropFile), "Attachments lost on session switch");
+Press("attachment-remove");
+Check(HasText("第一会话无需压缩"), "Inactive compact result did not return with its session");
+Press("compact-dismiss");
+Tab("terminal");
+Check(Find(e => e.Id == "dock-terminal").IsAttached && HasText("启动终端"), "Terminal tab did not mount");
+Click(Find(e => e.HasClass("workspace-toggle-dock")));
+Check(HasText("显示右栏"), "Dock did not collapse");
+Click(Find(e => e.HasClass("workspace-toggle-dock")));
+Check(HasText("隐藏右栏") && HasText("启动终端"), "Dock did not restore the terminal tab");
+Tab("browser");
+Click(Find(e => e.Id == "dock-browser-address"));
+window.TypeText("file:///private");
+Frame();
+Click(Find(e => e.HasClass("dock-browser-go")));
+Check(HasText("请输入完整的 HTTP 或 HTTPS 地址"), "Browser accepted a URL outside its supported schemes");
+Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
+void Press(string css) => Click(Find(e => e.HasClass(css)));
+void Fill(string id, string value)
+{
+    Click(Find(e => e.Id == id));
+    window.TypeKey(PhysicalKey.KeyA, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
+    window.TypeText(value);
+    Frame();
+}
+void Reply(ServerEvent message) { workspace.Apply(message); Frame(); }
+Press("open-settings");
+var getProvider = commands.OfType<GetProviderConfigCommand>().Last();
+var config = new ProviderConfigSnapshot("https://example.test", "test-model", "openai", true, true,
+    "local", 8, null, null, 128000, 8192, 1, 4, "test", [new("test", "https://example.test",
+        "openai", "test-model", true, "local", null, "测试服务")]);
+Reply(new ProviderConfigEvent { Sequence = 23, RequestId = getProvider.RequestId, Config = config });
+Check(HasText("测试服务"), "Saved providers missing");
+Fill("provider-model", "model-next");
+Press("provider-save");
+var save = commands.OfType<UpdateProviderConfigCommand>().Single();
+Check(save.Model == "model-next" && save.ProviderId == "test" && save.ApiKey is null && !save.ClearApiKey,
+    "Editing a provider changed the stored key or lost the model");
+Reply(new ProviderConfigEvent { Sequence = 24, RequestId = save.RequestId, Config = config, Error = "地址不可用" });
+Check(HasText("地址不可用"), "Provider error missing");
+Press("provider-save");
+var retrySave = commands.OfType<UpdateProviderConfigCommand>().Last();
+Check(retrySave.Model == "model-next", "Failed save lost edits");
+Reply(new ProviderConfigEvent { Sequence = 25, RequestId = retrySave.RequestId, Saved = true, Config = config });
+Check(HasText("已保存"), "Provider update was not acknowledged");
+Press("admin-Appearance");
+Press("theme-Dark");
+Check(Theme() == "dark", "Management theme did not apply");
+Click(Find(e => e.Id == "reduce-motion"));
+Check(new DesktopPreferences(sandbox.Settings).Reduced && ArcThemeManager.Peek().MotionLevel == ArcMotionLevel.Reduced,
+    "Motion setting was not applied or persisted");
+Press("admin-Permissions");
+Reply(new PermissionPresetListedEvent { Sequence = 26, RequestId = commands.Last().RequestId,
+    State = new("default", "默认", [new("readonly", "只读", null, true)]) });
+Press("admin-confirm");
+Check(commands.Last() is ListPermissionPresetsCommand, "Permission change skipped confirmation");
+Press("admin-confirm");
+Check(commands.Last() is SwitchPermissionPresetCommand { Key: "readonly" }, "Wrong permission target");
+var permissionId = commands.Last().RequestId;
+Press("admin-Presets");
+Reply(new AgentPresetsListedEvent { Sequence = 27, RequestId = commands.Last().RequestId, Presets = [] });
+Fill("preset-name", "Reviewer");
+Fill("preset-prompt", "Review changes");
+Press("save-preset");
+Check(commands.Last() is SaveAgentPresetCommand { Preset: { Name: "Reviewer", SystemPrompt: "Review changes" } }, "Preset form failed");
+Press("admin-Memories");
+Reply(new MemoriesListedEvent { Sequence = 28, RequestId = commands.Last().RequestId, Items = [] });
+Fill("memory-key", "style");
+Fill("memory-value", "concise");
+Press("save-memory");
+Check(commands.Last() is SaveMemoryCommand { Scope: "user", Key: "style", Value: "concise" }, "Memory form failed");
+Press("admin-back");
+Check(workspace.Current?.Id == "first" && Find(e => e.Id == "dock-browser-address").IsAttached, "Settings lost workspace");
+Press("open-plugins");
+Reply(new PermissionPresetListedEvent { Sequence = 26, RequestId = permissionId, State = new("test", "旧权限", []) });
+Check(!HasText("旧权限"), "Late settings reply replaced plugins");
+var listBundles = commands.OfType<ListDshBundlesCommand>().Last();
+var environment = new DshEnvironmentStatus(true, "v22", true, "9", true, "/profile", "running", ClientHostUrl: "http://127.0.0.1:45678");
+var bundle = new DshBundleInfo("sample", "1.0", "测试组合包", null, null, null, true, true, "running", null, 1, 2, 0, [],
+    HasClientBundle: true, HasBundleConfig: true, ClientSlots: [
+        new("conversation.view", "gallery", "会话画廊"), new("sidebar.panellist", "gallery", "重复入口"),
+        new("sidebar.right.pane.tab", "tools", "工具面板")]);
+Reply(new DshBundlesListedEvent { Sequence = 27, RequestId = listBundles.RequestId, Environment = environment, Bundles = [bundle] });
+Check(HasText("测试组合包"), "DSH list did not render");
+bool HasSlot(string slot, string? session = null) => Elements(host.Root.RootElement).SelectMany(Owners).OfType<DshSlotView>()
+    .Any(view => view.CurrentUrl?.Contains($"bundle=sample&slot={slot}&theme=dark") == true &&
+        (session is null || view.CurrentUrl.Contains("sessionId=" + session)));
+Press("client-config");
+Check(HasSlot("plugins.bundle.config"), "Missing plugin configuration");
+Press("admin-back");
+Check(!HasText("重复入口"), "Duplicated DSH conversation launcher");
+Press("client-tab");
+Check(HasSlot("conversation.view", "first"), "Missing DSH conversation panel");
+Press("conversation-home");
+var insightBundle = bundle with { Name = "dsh-context", Title = "上下文洞察", ProjectionCount = 3, RouteCount = 15,
+    ClientSlots = [new("conversation.view", "context", "上下文标签"), new("sidebar.panellist", "overview", "上下文总览")] };
+var insightUpdate = new DshBundleChangedEvent { Sequence = 28, Stage = "toggle", Target = "dsh-context",
+    Application = "applied", Changed = true, Environment = environment, Bundles = [insightBundle] };
+Reply(insightUpdate);
+Press("client-tab");
+Check(commands.Last() is InvokeDshRouteCommand { RoutePath: "/api/dsh-context/snapshot", HttpMethod: "POST", BodyJson: "{}" }
+    && HasText("正在读取上下文快照"), "Context tab did not request the DSH snapshot");
+var routeReply = new DshRouteResponseEvent { Sequence = 28, RequestId = commands.Last().RequestId,
+    RoutePath = "/api/dsh-context/snapshot", Ok = true, Status = 200, BodyJson = """
+    {"value":{"first":{"contextTimeline":{"counts":{"turns":3,"steps":7},"current":{"total":90}}},
+              "second":{"contextTimeline":{"counts":{"turns":4,"steps":8},"current":{"total":70}}}}}
+    """ };
+Reply(routeReply);
+Check(HasText("3 轮 · 7 步 · 90 tokens") && !HasText("4 轮 · 8 步 · 70 tokens") &&
+    Elements(host.Root.RootElement).SelectMany(Owners).OfType<DshSlotView>().Any(v => v.Bundle == "dsh-context"),
+    "DSH context did not isolate the current session or lost the client view");
+Press("context-refresh");
+var reloadRoute = commands.Last().RequestId;
+Reply(routeReply with { Ok = false, Status = 500 });
+Check(HasText("正在读取上下文快照"), "Stale route response replaced a newer request");
+Reply(routeReply with { RequestId = reloadRoute, Ok = false, Status = 503 });
+Check(HasText("HTTP 503"), "Snapshot HTTP error missing");
+Press("context-refresh");
+Reply(routeReply with { RequestId = commands.Last().RequestId, BodyJson = "{bad" });
+Check(HasText("快照格式无效"), "Malformed snapshot was accepted");
+Press("context-refresh");
+Reply(routeReply with { RequestId = commands.Last().RequestId });
+Check(HasText("3 轮 · 7 步 · 90 tokens"), "Snapshot retry failed");
+Press("conversation-home");
+Press("extension-launch");
+Check(commands.Last() is InvokeDshRouteCommand && HasText("正在读取上下文快照"), "Overview request missing");
+Reply(routeReply with { RequestId = commands.Last().RequestId });
+Check(HasText("覆盖 2 个会话 · 累计 7 轮 · 160 tokens") && HasText("4 轮 · 8 步 · 70 tokens"), "Snapshot overview missing");
+Press("context-refresh");
+var removedRoute = commands.Last().RequestId;
+Reply(insightUpdate with { Bundles = [bundle] });
+Reply(routeReply with { RequestId = removedRoute });
+Check(!HasText("上下文洞察") && !Elements(host.Root.RootElement).Any(e => e.HasClass("context-refresh")),
+    "Disabled DSH route resurfaced on a late response");
+Reply(insightUpdate with { Bundles = [insightBundle with { HasClientBundle = false, ClientSlots = [] }] });
+Press("extension-launch");
+Reply(routeReply with { RequestId = commands.Last().RequestId, RoutePath = "/different" });
+Check(HasText("不同的路由") && !HasText("覆盖 2 个会话"), "A different route supplied the context snapshot");
+Press("context-refresh");
+workspace.TransportFailed(commands.Last(), "快照连接中断");
+Frame();
+Check(HasText("快照连接中断"), "Route transport failure was not surfaced");
+Press("context-refresh");
+Reply(routeReply with { RequestId = commands.Last().RequestId });
+Check(HasText("覆盖 2 个会话") && !Elements(host.Root.RootElement).SelectMany(Owners).OfType<DshSlotView>()
+    .Any(v => v.Bundle == "dsh-context"), "Native-only context view tried to load a client bundle");
+Click(Elements(host.Root.RootElement).Last(e => e.HasClass("snapshot-open")));
+Check(commands.Last() is OpenSessionCommand { SessionId: "second" }, "Snapshot row opened the wrong session");
+Reply(OpenReply((OpenSessionCommand)commands.Last(), "第二会话", "/second", 28));
+Check(HasText("当前会话 · 第二会话 · 4 轮"), "Snapshot did not follow the selected session");
+Press("snapshot-open");
+Reply(OpenReply((OpenSessionCommand)commands.Last(), "第一会话", "/workspace", 28));
+Press("conversation-home");
+Press("client-tab");
+Reply(routeReply with { RequestId = commands.Last().RequestId });
+Check(HasText("当前会话 · 第一会话 · 3 轮"), "Native context tab lost the current session");
+Press("conversation-home");
+Reply(insightUpdate with { Bundles = [bundle] });
+Tab("dsh:sidebar.right.pane.tab:sample:tools");
+Check(HasSlot("sidebar.right.pane.tab", "first"), "Missing DSH Dock panel");
+Press("open-plugins");
+Reply(new DshBundlesListedEvent { Sequence = 28, RequestId = commands.Last().RequestId, Environment = environment, Bundles = [bundle] });
+Press("bundle-versions");
+Reply(new DshBundleVersionsEvent { Sequence = 29, RequestId = commands.Last().RequestId, PackageName = "sample",
+    NewerVersions = [new("2.0.0", null, false, null, true, [])] });
+Check(HasText("更新到 2.0.0"), "No eligible upgrade shown");
+Press("bundle-toggle");
+var disable = commands.OfType<ToggleDshBundleCommand>().Single();
+Check(disable.Name == "sample" && !disable.Enabled, "Wrong bundle toggle");
+Reply(new DshBundleChangedEvent { Sequence = 28, RequestId = disable.RequestId, Stage = "toggle",
+    Target = "sample", Application = "applied", Changed = true });
+Check(commands.Last() is ListDshBundlesCommand, "No refresh after toggle");
+Reply(new DshBundlesListedEvent { Sequence = 29, RequestId = commands.Last().RequestId, Environment = environment, Bundles = [] });
+Check(!HasText("会话画廊") && !HasSlot("sidebar.right.pane.tab"), "Disabled DSH panel still mounted");
+Press("add-bundle");
+const string marketIndex = "https://example.test/index.json";
+Reply(new DshMarketIndexesListedEvent { Sequence = 30, RequestId = commands.Last().RequestId,
+    Indexes = [new(marketIndex, "示例索引", null, null, null, 1)] });
+Fill("market-query", "review");
+Press("search-index");
+Check(commands.Last() is SearchDshMarketCommand { IndexUrl: marketIndex, Text: "review" }, "Wrong market query");
+var reviewVersion = new DshMarketVersionInfo("1.1.0", 1790000000, new("npm"), ">=0.2.0", true, null,
+    new("dsh-plugin-review@1.1.0", "https://registry.example.test"));
+var reviewPlugin = new DshMarketPluginInfo("dsh-plugin-review", "代码评审", "评审说明", null, "示例作者", null,
+    null, "dev", [], [], null, "1.1.0", "available", null, [reviewVersion,
+        reviewVersion with { Version = "2.0.0", Compatible = false, CompatibilityReason = "需要新版宿主" }]);
+Reply(new DshMarketSearchResultEvent { Sequence = 30, RequestId = commands.Last().RequestId, IndexUrl = marketIndex,
+    Total = 1, Plugins = [reviewPlugin] });
+Press("market-detail");
+Check(commands.Last() is ReadDshMarketDetailCommand { Name: "dsh-plugin-review", Version: "1.1.0",
+    IndexUrl: marketIndex, Language: "zh", Refresh: false }, "Wrong market detail identity");
+var readme = new DshMarketDetailEvent { Sequence = 30, RequestId = commands.Last().RequestId,
+    Name = reviewPlugin.Name, Version = "1.1.0", Status = "ok", Origin = "repository", Markdown = "# 评审插件说明" };
+Press("market-back");
+Reply(readme);
+Check(HasText("找到 1 个插件") && !HasText("仓库 README"), "Late detail replaced search results");
+Press("market-detail");
+Reply(readme with { RequestId = commands.Last().RequestId, Version = "9.9.9" });
+Check(HasText("版本与请求不符"), "Wrong version accepted");
+Press("market-reload");
+Check(commands.Last() is ReadDshMarketDetailCommand { Refresh: true }, "Reload did not bypass cache");
+Reply(readme with { RequestId = commands.Last().RequestId, Error = "读取超时", Status = "error" });
+Check(HasText("读取超时"), "Detail failure missing");
+Press("market-reload");
+Reply(readme with { RequestId = commands.Last().RequestId });
+Check(HasText("仓库 README") && Elements(host.Root.RootElement).SelectMany(Owners).OfType<Markdown>()
+    .Any(m => m.Text == readme.Markdown && m.IsDocumentReady), "Market Markdown was not rendered");
+Click(Elements(host.Root.RootElement).Last(e => e.HasClass("market-version")));
+Check(commands.Last() is ReadDshMarketDetailCommand { Version: "2.0.0" }, "Version switch ignored");
+Reply(readme with { RequestId = commands.Last().RequestId, Version = "2.0.0", Status = "none", Markdown = null });
+Press("market-inspect");
+Check(HasText("未提供说明文档") && HasText("需要新版宿主") && commands.Last() is ReadDshMarketDetailCommand,
+    "Incompatible version allowed installation or showed stale docs");
+Press("market-version");
+Reply(readme with { RequestId = commands.Last().RequestId });
+Press("market-inspect");
+Check(commands.Last() is InspectDshBundleCommand { Spec: "dsh-plugin-review@1.1.0", Registry: "https://registry.example.test" },
+    "Market details did not use the exact installation target");
+Reply(new CommandFailedEvent { Sequence = 30, RequestId = commands.Last().RequestId,
+    Reason = CommandFailureReason.Failed, Message = "模拟检查失败" });
+Fill("bundle-spec", "test-package");
+var beforeBadRegistry = commands.Count;
+Fill("bundle-registry", "invalid");
+Press("inspect-bundle");
+Check(HasText("npm 安装源地址") && commands.Count == beforeBadRegistry, "Invalid registry submitted");
+foreach (var (preset, expected) in new[] { ("registry-npm", "https://registry.npmjs.org/"),
+    ("registry-mirror", "https://registry.npmmirror.com/"), ("registry-default", (string?)null) })
+{
+    Press(preset);
+    Press("inspect-bundle");
+    Check(commands.Last() is InspectDshBundleCommand inspected && inspected.Registry == expected, "Wrong registry preset");
+    Reply(new DshBundleInspectedEvent { Sequence = 31, RequestId = commands.Last().RequestId,
+        Inspection = new("test-package", "npm", "test-package", "2.0.0", null, true, expected, true, null, null, null) });
+}
+Fill("bundle-registry", "https://example.test/npm/");
+Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("install-bundle")), "Registry edit retained old inspection");
+Press("inspect-bundle");
+Check(commands.Last() is InspectDshBundleCommand { Spec: "test-package", Registry: "https://example.test/npm/" }, "Expected inspection before install");
+Reply(new DshBundleInspectedEvent { Sequence = 31, RequestId = commands.Last().RequestId,
+    Inspection = new("test-package", "npm", "test-package", "2.0.0", null, true, "https://example.test/npm/", true, null, null, null) });
+Press("install-bundle");
+Check(commands.Last() is InstallDshBundleCommand { Registry: "https://example.test/npm/", ExpectedName: "test-package", ExpectedVersion: "2.0.0" },
+    "Install lost the inspected identity");
+Reply(new CommandFailedEvent { Sequence = 32, RequestId = commands.Last().RequestId, Reason = CommandFailureReason.Failed, Message = "安装失败" });
+Check(HasText("安装失败"), "Plugin install failure missing");
+Press("admin-Mcp");
+Reply(new McpServersListedEvent { Sequence = 33, RequestId = commands.Last().RequestId, Servers = [new("m", "测试连接器", "stdio", "example")] });
+Press("mcp-toggle");
+Check(commands.Last() is SaveMcpServerCommand { Server: { Id: "m", Enabled: false } }, "Connector toggle failed");
+Press("admin-BuiltIns");
+Reply(new BuiltInPluginsConfigEvent { Sequence = 34, RequestId = commands.Last().RequestId, Config = new(new(), new(), new(), new()) });
+Check(HasText("子智能体") && HasText("终端执行器"), "Built-in plugin settings missing");
+Fill("depth", "0");
+Press("builtin-save");
+Check(commands.Last() is UpdateBuiltInPluginsConfigCommand { Subagent.MaxDepth: 0, WebSearch.SearchApiKey: null },
+    "Built-in update lost zero depth or replaced a stored key");
+Press("admin-Packages");
+void AwaitText(string text)
+{
+    var timer = System.Diagnostics.Stopwatch.StartNew();
+    while (!HasText(text) && timer.Elapsed < TimeSpan.FromSeconds(5))
+    {
+        Thread.Sleep(10);
+        Frame();
+    }
+    Check(HasText(text), $"Missing {text} · " + string.Join(", ", Elements(host.Root.RootElement)
+        .Where(e => e.TextContent?.Length > 0).Select(e => e.TextContent).TakeLast(20)));
+}
+AwaitText("已安装原生包 · 0");
+var localFeed = Path.GetDirectoryName(sandbox.Settings)!;
+var alternate = Directory.CreateDirectory(Path.Combine(localFeed, "other plugins")).FullName;
+var overridden = new DesktopPreferences(sandbox.Settings, alternate, "https://feed.example.test/index.json");
+Check(overridden.DirectoryOverridden && overridden.FeedOverridden && overridden.PluginDirectory == alternate &&
+    overridden.PluginFeed == "https://feed.example.test/index.json", "Environment overrides lost precedence");
+Fill("native-feed", "bad source");
+Press("feed-save");
+Check(HasText("索引文件绝对路径") && new DesktopPreferences(sandbox.Settings).PluginFeed == localFeed, "Invalid feed persisted");
+Fill("native-feed", "https://feed.example.test/index.json");
+Press("feed-save");
+Check(new DesktopPreferences(sandbox.Settings).PluginFeed == "https://feed.example.test/index.json", "Feed not persisted");
+Press("feed-reset");
+Check(new DesktopPreferences(sandbox.Settings).PluginFeed == null && HasText("https://api.nuget.org"), "Default feed not restored");
+Fill("native-feed", localFeed);
+Press("feed-save");
+Check(new DesktopPreferences(sandbox.Settings).PluginFeed == localFeed, "Local source not saved");
+Press("admin-refresh");
+AwaitText("已安装原生包 · 0");
+Fill("native-query", "Workspace.Sample");
+Press("native-search");
+AwaitText("找到 1 个原生包");
+Fill("native-feed", alternate);
+Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("admin-confirm")), "Stale package remained installable");
+Fill("native-feed", localFeed);
+Press("native-search");
+AwaitText("找到 1 个原生包");
+Press("admin-confirm");
+Check(!Directory.Exists(sandbox.Plugins), "Install ran before confirmation");
+Press("admin-confirm");
+AwaitText("已安装原生包 · 1");
+Check(Directory.EnumerateFiles(sandbox.Plugins, "SKILL.md", SearchOption.AllDirectories).Any(), "Local package was not installed");
+Check(app.Extensions.Loaded.Count == 1 && HasText("目标查看器"), "Installed UI extension did not activate");
+Press("directory-edit");
+Fill("native-directory", "missing-directory");
+Press("directory-save");
+Press("directory-save");
+Check(HasText("无法更改插件目录") && app.Extensions.Loaded.Count == 1, "Invalid directory replaced active extensions");
+Fill("native-directory", alternate);
+Press("directory-save");
+Check(app.Extensions.Loaded.Count == 1 && HasText("确认切换目录"), "Directory changed without confirmation");
+Press("directory-save");
+AwaitText("已切换插件目录");
+Check(new DesktopPreferences(sandbox.Settings).PluginDirectory == alternate && app.Extensions.Loaded.Count == 0 &&
+    HasText("已安装原生包 · 0") && Directory.Exists(sandbox.Plugins), "Custom directory did not isolate installed packages");
+Press("native-search");
+AwaitText("找到 1 个原生包");
+Press("admin-confirm");
+Press("admin-confirm");
+AwaitText("已安装原生包 · 1");
+Check(Directory.EnumerateFiles(alternate, "SKILL.md", SearchOption.AllDirectories).Any() &&
+    app.Extensions.Loaded.Count == 1, "Installation did not target the custom directory");
+Press("admin-confirm");
+Press("admin-confirm");
+AwaitText("已安装原生包 · 0");
+Check(!Directory.EnumerateFiles(alternate, "SKILL.md", SearchOption.AllDirectories).Any() &&
+    Directory.EnumerateFiles(sandbox.Plugins, "SKILL.md", SearchOption.AllDirectories).Any(),
+    "Uninstall crossed plugin directories");
+Press("directory-reset");
+Press("directory-reset");
+AwaitText("已恢复默认目录");
+Check(new DesktopPreferences(sandbox.Settings).PluginDirectory == sandbox.Plugins && app.Extensions.Loaded.Count == 1 &&
+    HasText("已安装原生包 · 1"), "Returning to default did not restore the extension");
+Press("extensions-reload");
+Check(app.Extensions.Loaded.Count == 1, "Reload duplicated the UI extension");
+using (var upgrade = sandbox.UpgradeWithoutUi())
+using (var installer = new DougongDesktop.Ui.Core.NuGetPluginInstaller())
+{
+    var failed = installer.InstallFromStream(upgrade, sandbox.Plugins, loader: app.Extensions);
+    Check(!failed.Succeeded && app.Extensions.Loaded.Count == 1 &&
+        DougongDesktop.Ui.Core.NuGetPluginInstaller.ListInstalled(sandbox.Plugins).Single().Version == "1.0.0",
+        "Failed upgrade did not restore the UI extension");
+}
+Frame();
+Press("admin-back");
+Check(HasText("右键选择文件"), "Missing bottom panel");
+Check(HasText("查看器已就绪"), "Sidebar panel missing");
+Click(Find(e => e.HasClass("extension-launch") && e.TextContent?.Contains("查看浮层") == true));
+Check(Find(e => e.HasClass("extension-overlay")).IsAttached, "Overlay not mounted");
+Press("extension-close");
+Press("extension-launch");
+Check(HasText("目标查看器"), "Missing main panel");
+Press("extension-close");
+Tab("sample.inspector/inspect");
+Check(HasText("目标查看器"), "Missing plugin dock panel");
+void ChooseContext(Element target, string label)
+{
+    Click(target, PointerButtons.Right);
+    var menu = Find(e => e.Role == Role.Menu && e.GetAttribute("data-state") == "open");
+    Click(Elements(menu).Single(e => e.Role == Role.MenuItem && e.TextContent?.Contains(label) == true));
+    var timer = System.Diagnostics.Stopwatch.StartNew();
+    while (menu.IsAttached && timer.Elapsed < TimeSpan.FromSeconds(2))
+    {
+        Thread.Sleep(10);
+        Frame();
+    }
+    Check(!menu.IsAttached, "Context menu did not finish closing");
+}
+void Mark(Element target, string expected)
+{
+    ChooseContext(target, "在查看器中标记");
+    Check(Find(e => e.HasClass("extension-bottom")).TextContent == "已选择 " + expected, "Incorrect context menu dispatch for " + expected + " actual " + Find(e => e.HasClass("extension-bottom")).TextContent);
+}
+Mark(Find(e => e.HasClass("workspace-path")), "sidebar.workspace · /workspace");
+Reply(new ItemAddedEvent { Sequence = 40, SessionId = "first", TurnId = "turn-1",
+    Item = new AssistantMessageItem { Id = "answer-2", At = now, Text = "插件消息", IsStreaming = true } });
+Reply(new ItemUpdatedEvent { Sequence = 41, SessionId = "first",
+    Item = new AssistantMessageItem { Id = "answer-2", At = now, Text = "插件消息已更新", IsStreaming = false } });
+Check(Elements(host.Root.RootElement).SelectMany(Owners).OfType<ExtensionMenu>()
+    .Any(menu => menu.Target?.DisplayText == "插件消息已更新"), "Message menu kept the previous streaming text");
+Mark(Find(e => e.HasClass("assistant")), "conversation.message · answer-2");
+Tab("files");
+workspace.Browse("docs");
+Reply(new DirectoryListedEvent { Sequence = 42, RequestId = commands.Last().RequestId, Path = "docs", Entries = [new("guide.md", false, 123)] });
+Mark(Find(e => e.HasClass("dock-file-entry")), "file-tree.item · docs/guide.md");
+Tab("sample.inspector/inspect");
+Mark(Find(e => e.HasClass("session-button") && e.TextContent?.Contains("第二会话") == true), "sidebar.session · second");
+Check(HasText("已选择 sidebar.session · second") && workspace.Current?.Id == "first", "Wrong context menu target");
+Press("open-plugins");
+Press("admin-Packages");
+AwaitText("已安装原生包 · 1");
+Press("admin-confirm");
+Press("admin-confirm");
+AwaitText("已安装原生包 · 0");
+Check(!Directory.EnumerateFiles(sandbox.Plugins, "SKILL.md", SearchOption.AllDirectories).Any(), "Package was not removed");
+Check(new DesktopPreferences(sandbox.Settings).Appearance == ProbeAppearance.Dark &&
+    File.ReadAllText(sandbox.Settings).Contains("unrelatedSetting"), "Theme save lost existing settings");
+Press("admin-back");
+Check(app.Extensions.Loaded.Count == 0 && !HasText("目标查看器") &&
+    !Elements(host.Root.RootElement).Any(e => e.HasClass("extension-launch") ||
+        e.GetAttribute("data-pane-id") == "sample.inspector/inspect"),
+    "Unloaded extension left UI or menu contributions");
+Element SecondRow() => Find(e => e.HasClass("session-button") && e.TextContent?.Contains("第二会话") == true);
+ChooseContext(SecondRow(), "置顶会话");
+Check(new DesktopPreferences(sandbox.Settings).Pinned.Contains("second") && HasText("已置顶") &&
+    Elements(host.Root.RootElement).First(e => e.HasClass("session-button")).TextContent!.Contains("第二会话"),
+    "Pinned session not persisted or sorted first");
+ChooseContext(SecondRow(), "取消置顶");
+Check(!new DesktopPreferences(sandbox.Settings).Pinned.Contains("second") && workspace.Current!.Id == "first",
+    "Unpin switched sessions or failed to persist");
+ChooseContext(SecondRow(), "上移会话");
+Check(Find(e => e.HasClass("session-button")) == SecondRow() &&
+    new DesktopPreferences(sandbox.Settings).ManualOrder.SequenceEqual(["second", "first"]), "Manual move failed");
+Press("session-order");
+Check(Find(e => e.HasClass("session-button")) != SecondRow(), "Updated order was not restored");
+Press("session-order");
+Check(Find(e => e.HasClass("session-button")) == SecondRow(), "Manual rank lost when switching order");
+ChooseContext(SecondRow(), "下移会话");
+Press("session-order");
+Tab("files");
+ChooseContext(Find(e => e.HasClass("dock-file-entry")), "复制相对路径");
+Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult() == "docs/guide.md", "Wrong copied path");
+ChooseContext(Find(e => e.HasClass("dock-file-entry")), "引用到输入框");
+Check(workspace.Current!.Draft.EndsWith("@docs/guide.md "), "Missing file reference");
+ChooseContext(Find(e => e.HasClass("assistant")), "引用到输入框");
+Check(workspace.Current.Draft.Contains("@docs/guide.md ") && workspace.Current.Draft.EndsWith("> 插件消息已更新\n\n"),
+    "Quote did not append to existing draft");
+Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First().SetText("");
+Frame();
+Click(Find(e => e.HasClass("assistant")), PointerButtons.Right);
+var copyMenu = Find(e => e.Role == Role.Menu && e.GetAttribute("data-state") == "open");
+Check(!Elements(copyMenu).Any(e => e.TextContent?.Contains("在查看器中标记") == true),
+    "Unloaded extension left menu items");
+Click(Elements(copyMenu).Single(e => e.Role == Role.MenuItem && e.TextContent?.Contains("复制消息") == true));
+Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult() == "插件消息已更新",
+    "Built-in copy was lost after removing the extension");
+var closeTimer = System.Diagnostics.Stopwatch.StartNew();
+while (copyMenu.IsAttached && closeTimer.Elapsed < TimeSpan.FromSeconds(2)) { Thread.Sleep(10); Frame(); }
+bool PaletteVisible() => Elements(host.Root.RootElement).Any(e => e.Id == "palette-query");
+void PaletteSearch(string query)
+{
+    Shortcut(PhysicalKey.KeyK, primary);
+    Check(PaletteVisible(), "Command palette did not open");
+    window.TypeText(query);
+    Frame();
+}
+Click(Find(e => e.Id == "session-query"));
+InvokeMenu("视图/切换右栏");
+Check(HasText("显示右栏"), "Menu failed to hide Dock");
+InvokeMenu("视图/切换右栏");
+InvokeMenu("视图/设置…");
+Check(HasText("模型提供商"), "Settings menu did not navigate");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+InvokeMenu("视图/命令面板");
+Check(PaletteVisible(), "Menu did not open palette");
+InvokeMenu("视图/切换侧边栏");
+Check(!HasText("显示侧栏"), "Menu leaked through modal");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+PaletteSearch("no-such-command");
+Check(HasText("没有匹配的命令"), "Palette search was not focused");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Shortcut(PhysicalKey.KeyN, primary);
+Check(!workspace.Opening && PaletteVisible(), "Empty palette leaked commands");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Check(PaletteVisible() && !HasText("没有匹配的命令"), "First Escape did not clear palette query");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Check(!PaletteVisible(), "Second Escape did not close palette");
+window.TypeText("focus-check");
+Frame();
+Check(workspace.Query == "focus-check", "Palette did not restore prior focus");
+Press("session-clear");
+Shortcut(PhysicalKey.KeyK, primary);
+Click(Find(e => e.HasClass("workspace-new")));
+Check(!PaletteVisible() && !workspace.Opening, "Outside click failed to dismiss or activated underlying action");
+PaletteSearch("theme");
+Shortcut(PhysicalKey.ArrowUp, KeyModifiers.None);
+Check(HasText("3/3"), "Up did not wrap to last result");
+Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+Check(HasText("2/3"), "Palette did not move selection");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Check(!PaletteVisible() && app.Preferences.Appearance == ProbeAppearance.Dark, "Keyboard command not executed");
+PaletteSearch("markdown");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult()?.Contains("插件消息已更新") == true,
+    "Copy session command failed");
+Press("open-palette");
+Fill("palette-query", "自动化");
+Press("palette-current");
+Check(commands.Last() is ListScheduledTasksCommand && !PaletteVisible(), "Palette did not open automation");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+PaletteSearch("导出");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Check(HasText("导出 ZIP"), "Export command did not open session export");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Shortcut(PhysicalKey.KeyB, primary);
+Check(HasText("显示侧栏"), "Sidebar shortcut did not collapse");
+Press("workspace-toggle-sidebar");
+Shortcut(PhysicalKey.Backslash, primary);
+Check(HasText("显示右栏"), "Dock shortcut did not collapse");
+Shortcut(PhysicalKey.KeyT, primary);
+Check(HasText("隐藏右栏") && Find(e => e.Id == "dock-browser").IsAttached, "Browser shortcut failed");
+Shortcut(PhysicalKey.Backquote, KeyModifiers.Control);
+Check(Find(e => e.Id == "dock-terminal").IsAttached, "Terminal shortcut failed");
+Shortcut(PhysicalKey.KeyP, primary);
+Check(Find(e => e.Id == "dock-files").IsAttached && commands.Last() is ListDirectoryCommand, "Files shortcut failed");
+Shortcut(PhysicalKey.Comma, primary);
+Check(Find(e => e.HasClass("admin-back")).IsAttached, "Settings shortcut failed");
+Shortcut(PhysicalKey.KeyN, primary);
+Shortcut(PhysicalKey.KeyK, primary);
+Check(!PaletteVisible() && !workspace.Opening, "Management page leaked a shortcut to the conversation");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Fill("session-query", "first-query");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+var stale = commands.OfType<SearchSessionsCommand>().Last();
+Fill("session-query", "new-query");
+Press("session-search");
+var fresh = commands.OfType<SearchSessionsCommand>().Last();
+Reply(new SessionsSearchedEvent { Sequence = 43, RequestId = stale.RequestId, Query = stale.Query, Hits = [new("second", "过期片段")] });
+Check(workspace.Searching && !HasText("过期片段"), "Stale search result replaced active query");
+Reply(new SessionsSearchedEvent { Sequence = 44, RequestId = fresh.RequestId, Query = fresh.Query, Hits = [new("first", "当前片段")] });
+Check(HasText("当前片段") && !HasText("第二会话"), "Body search did not filter session list");
+Click(Find(e => e.Id == "session-query"));
+Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+Check(host.Root.FocusManager.FocusedElement?.HasClass("session-button") == true, "Search did not focus a matching session");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Check(workspace.Query == "" && HasText("第二会话"), "Clear search did not restore sessions");
+Click(Find(e => e.Id == "session-query"));
+Shortcut(PhysicalKey.ArrowUp, KeyModifiers.None);
+Check(host.Root.FocusManager.FocusedElement == SecondRow(), "Up did not move to final session");
+Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Check(commands.Last() is OpenSessionCommand { SessionId: "first" }, "Enter did not open focused result");
+Reply(OpenReply((OpenSessionCommand)commands.Last(), "第一会话", "/workspace", 44));
+Shortcut(PhysicalKey.KeyG, primary | KeyModifiers.Alt);
+Fill("session-title", "不应提交");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Check(!commands.OfType<RenameSessionCommand>().Any(), "Escape submitted a rename");
+Press("session-rename");
+Fill("session-title", "  改名成功  ");
+Press("session-save");
+var rename = commands.OfType<RenameSessionCommand>().Single();
+Check(rename.SessionId == "first" && rename.Title == "改名成功" && workspace.Current!.Title != rename.Title, "Rename was premature");
+Reply(new SessionListedEvent { Sequence = 45, RequestId = rename.RequestId,
+    Sessions = workspace.Sessions.Select(s => s.Id == "first" ? s with { Title = rename.Title } : s).ToArray() });
+Check(workspace.Current?.Title == "改名成功" && HasText("改名成功"), "Rename acknowledgement missed the toolbar");
+Shortcut(PhysicalKey.KeyA, primary | KeyModifiers.Shift);
+Check(workspace.Current is null && new DesktopPreferences(sandbox.Settings).Archived.Contains("first"), "Archive was not persisted");
+Press("session-undo");
+Check(!new DesktopPreferences(sandbox.Settings).Archived.Contains("first"), "Undo did not restore session");
+SelectSession("改名成功");
+Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "改名成功", "/workspace", 46));
+Press("session-archive");
+Press("session-filter");
+Check(HasText("仅已归档") && HasText("改名成功"), "Archive filter did not select archived sessions");
+Press("session-restore");
+Press("session-filter");
+Press("session-filter");
+Check(!new DesktopPreferences(sandbox.Settings).Archived.Contains("first"), "Restore did not persist");
+SelectSession("改名成功");
+Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "改名成功", "/workspace", 46));
+Press("session-branch");
+workspace.TransportFailed(commands.OfType<BranchSessionCommand>().Single(), "分叉失败");
+Frame();
+Check(!workspace.Opening && workspace.Current?.Id == "first" && HasText("分叉失败"), "Branch failure lost active session");
+Shortcut(PhysicalKey.KeyF, primary | KeyModifiers.Alt);
+var branch = commands.OfType<BranchSessionCommand>().Last();
+Check(branch.SessionId == "first" && workspace.Opening, "Branch targeted wrong session");
+Reply(new SessionOpenedEvent { Sequence = 47, RequestId = branch.RequestId,
+    Snapshot = new("branched", "分叉结果", "/workspace", 47, [], false, "Test") });
+Check(workspace.Current?.Id == "branched", "Did not open branched session");
+// Exercise the composer through the rendered controls with a second provider sharing a model ID.
+workspace.RefreshComposer();
+var catalogQuery = commands.OfType<ListModelsCommand>().Last();
+var providerQuery = commands.OfType<GetProviderConfigCommand>().Last();
+var pluginQuery = commands.OfType<GetBuiltInPluginsConfigCommand>().Last();
+var presetQuery = commands.OfType<ListPermissionPresetsCommand>().Last();
+var skillQuery = commands.OfType<ListSkillsCommand>().Last();
+Reply(new ModelsListedEvent
+{
+    Sequence = 48, RequestId = catalogQuery.RequestId, Providers = ["test", "missing"],
+    Models = [new("missing", "reasoner", 12000, 1024, false),
+        new("test", "reasoner", 32000, 4096, true, "推理模型",
+            ReasoningEfforts: new Dictionary<string, string> { ["low"] = "low", ["xhigh"] = "xhigh" })]
+});
+Reply(new ProviderConfigEvent { Sequence = 49, RequestId = providerQuery.RequestId, Config = config });
+var builtIns = new BuiltInPluginsConfigSnapshot(new(), new(), new(), new(),
+    new Dictionary<string, bool> { ["cot-translation"] = true });
+Reply(new BuiltInPluginsConfigEvent { Sequence = 50, RequestId = pluginQuery.RequestId, Config = builtIns });
+var permissionState = new PermissionPresetState("default", "默认", [new("readonly", "只读", null, true), new("blocked", "不可选", null, false)]);
+Reply(new PermissionPresetListedEvent { Sequence = 51, RequestId = presetQuery.RequestId, State = permissionState });
+var agentQuery = commands.OfType<ListAgentPresetsCommand>().Last();
+var agentList = new AgentPresetsListedEvent { Sequence = 51, RequestId = agentQuery.RequestId,
+    Presets = [new("writer", "写作", "整理说明", "Write")] };
+Reply(agentList);
+Press("composer-agent");
+Check(HasText("整理说明"), "Missing agent description");
+Press("choose-agent");
+Check(commands.Last() is ActivateAgentPresetCommand { Id: "writer" } && !workspace.CanCompose && workspace.ActivePresetId == null,
+    "Preset applied before confirmation");
+Reply(agentList with { RequestId = commands.Last().RequestId, ActivePresetId = "writer" });
+Reply(agentList);
+Check(workspace.ActivePresetId == "writer" && HasText("默认预设 · 写作"), "Stale preset list changed selection");
+Press("composer-agent");
+Press("agent-default");
+Check(commands.Last() is ActivateAgentPresetCommand { Id: null }, "Reset preset failed");
+workspace.TransportFailed(commands.Last(), "预设失败");
+Frame();
+Check(workspace.ActivePresetId == "writer" && HasText("预设失败"), "Rejected preset replaced selection");
+Click(Find(e => e.Id == "composer-team"));
+Check(commands.Last() is UpdateBuiltInPluginsConfigCommand { AgentTeamEnabled: true, ReasoningEffort: null, ExperimentalFlags: null } &&
+    !workspace.TeamEnabled, "Team toggle changed unrelated configuration");
+Reply(new BuiltInPluginsConfigEvent { Sequence = 51, RequestId = commands.Last().RequestId, Saved = true,
+    Config = builtIns with { AgentTeamEnabled = true } });
+Reply(new BuiltInPluginsConfigEvent { Sequence = 51, RequestId = pluginQuery.RequestId, Config = builtIns with { AgentTeamEnabled = false } });
+Check(workspace.TeamEnabled && Find(e => e.Id == "composer-team").GetAttribute("aria-checked") == "true", "Team state lost");
+Click(Find(e => e.Id == "composer-team"));
+Check(commands.Last() is UpdateBuiltInPluginsConfigCommand { AgentTeamEnabled: false }, "Team toggle did not request disable");
+workspace.TransportFailed(commands.Last(), "团队切换失败");
+Frame();
+Check(workspace.TeamEnabled && Find(e => e.Id == "composer-team").GetAttribute("aria-checked") == "true", "Team rejection changed switch");
+SendSlash("/model");
+Check(HasText("切换全局模型"), "Slash model picker missing");
+Press("tools-close");
+Press("composer-model");
+Check(!HasText("missing ·") && HasText("推理模型"), "Unconfigured provider leaked into model picker");
+Fill("composer-model-query", "reasoner");
+Press("choose-model");
+var modelChange = commands.OfType<UpdateProviderConfigCommand>().Last();
+Check(modelChange is { ProviderId: "test", Model: "reasoner", ApiKey: null, ClearApiKey: false } &&
+    workspace.ModelName == "test-model" && !workspace.CanCompose, "Model switch lost provider or became optimistic");
+Reply(new ProviderConfigEvent { Sequence = 52, RequestId = modelChange.RequestId, Saved = true, Config = config with { Model = "reasoner" } });
+Reply(new ProviderConfigEvent { Sequence = 53, RequestId = providerQuery.RequestId, Config = config });
+Check(workspace.ModelName == "reasoner" && workspace.CanCompose, "Stale provider reply undid selection");
+Press("composer-effort");
+Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("effort-medium")), "Unsupported effort offered");
+Press("effort-xhigh");
+var effortChange = commands.OfType<UpdateBuiltInPluginsConfigCommand>().Last();
+Check(effortChange is { ReasoningEffort: "xhigh", ExperimentalFlags: null, Subagent: null }, "Effort changed unrelated settings");
+Reply(new BuiltInPluginsConfigEvent { Sequence = 54, RequestId = effortChange.RequestId, Saved = true, Config = builtIns with { ReasoningEffort = "xhigh" } });
+Check(HasText("推理 · 极高"), "Effort receipt not rendered");
+SendSlash("/permission readonly");
+Check(HasText("确认切换到只读"), "Permission command skipped confirmation");
+Press("tools-close");
+Press("composer-permissions");
+var beforePreset = commands.Count;
+workspace.SwitchPermission("blocked");
+Press("choose-permission");
+Check(commands.Count == beforePreset && HasText("确认切换到只读"), "Permission switch skipped eligibility or confirmation");
+Press("choose-permission");
+var presetChange = commands.OfType<SwitchPermissionPresetCommand>().Last();
+Check(presetChange is { SessionId: null, Key: "readonly" }, "Permission switch had wrong scope");
+Reply(new PermissionPresetListedEvent { Sequence = 55, RequestId = presetChange.RequestId, State = permissionState with { CurrentKey = "readonly", CurrentName = "只读" } });
+Check(workspace.Permissions?.CurrentKey == "readonly", "Permission reply not applied");
+
+InvokeMenu("编辑/设置会话目标…");
+Fill("composer-objective", "完成回归");
+Press("goal-save");
+var createGoal = commands.OfType<UpdateGoalCommand>().Last();
+Check(createGoal is { SessionId: "branched", Action: GoalCommandAction.Create, Objective: "完成回归" }, "Incorrect goal creation");
+var goalSnapshot = new SessionGoalSnapshot("g", 1, "完成回归", GoalPhaseKind.Active, 1, 8);
+void GoalReply(SessionGoalSnapshot? goal, string? error = null) => Reply(new GoalUpdatedEvent
+{
+    Sequence = 56, RequestId = commands.OfType<UpdateGoalCommand>().Last().RequestId,
+    SessionId = "branched", Goal = goal, Error = error
+});
+GoalReply(goalSnapshot);
+Check(HasText("完成回归") && HasText("第 1/8 轮"), "Goal strip missing");
+Press("composer-goal");
+Fill("composer-objective", "回归并复查");
+Press("goal-save");
+Check(commands.Last() is UpdateGoalCommand { Action: GoalCommandAction.Edit, Objective: "回归并复查" }, "Goal edit missing");
+goalSnapshot = goalSnapshot with { Objective = "回归并复查", Revision = 2 };
+GoalReply(goalSnapshot);
+void ChangePhase(string css, GoalCommandAction action, GoalPhaseKind phase)
+{
+    Press("composer-goal");
+    Press(css);
+    Check(commands.Last() is UpdateGoalCommand cmd && cmd.Action == action, "Incorrect goal action " + action);
+    goalSnapshot = goalSnapshot with { Phase = phase, Revision = goalSnapshot.Revision + 1 };
+    GoalReply(goalSnapshot);
+}
+ChangePhase("goal-pause", GoalCommandAction.Pause, GoalPhaseKind.Paused);
+ChangePhase("goal-resume", GoalCommandAction.Resume, GoalPhaseKind.Active);
+ChangePhase("goal-complete", GoalCommandAction.Complete, GoalPhaseKind.Complete);
+Press("composer-goal");
+Press("goal-clear");
+Check(!workspace.GoalPending("branched"), "Clear skipped confirmation");
+Press("goal-clear");
+Check(commands.Last() is UpdateGoalCommand { Action: GoalCommandAction.Clear }, "Clear was not sent");
+GoalReply(null);
+Check(!HasText("回归并复查"), "Goal remained after clear");
+
+Reply(new SkillsListedEvent { Sequence = 57, RequestId = skillQuery.RequestId,
+    Skills = [new("review", "检查变更", null, "local", true, true),
+              new("REVIEW", "重复项", null, "local", true, true),
+              new("private", "内部技能", null, "local", false, true)] });
+Press("composer-skills");
+Check(workspace.Skills.Count == 1 && HasText("检查变更") && !HasText("内部技能"), "Wrong skill list");
+Press("choose-skill");
+Check(workspace.Current!.Draft == "/review ", "Skill selection did not insert slash command");
+var skillComposer = Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First();
+skillComposer.SetText("/rev");
+Frame();
+Press("skill-suggestion");
+skillComposer.SetText("/review 检查本轮");
+Frame();
+Click(Elements(Find(e => e.GetAttribute("data-slot") == "arc-chat-composer"))
+    .First(e => e.Tag == "button" && e.GetAttribute("aria-label") == "发送"));
+Check(commands.Last() is StartTurnCommand { SessionId: "branched", Input: "请调用 skill「review」并按其说明处理：检查本轮" }, "Skill prompt lost its arguments");
+Reply(new TurnStartedEvent { Sequence = 58, SessionId = "branched", TurnId = "run" });
+Reply(new ItemAddedEvent { Sequence = 59, SessionId = "branched", TurnId = "run",
+    Item = new ToolCallItem { Id = "skill-result", At = now, ToolName = "skill", InvocationId = "invocation",
+        Status = ToolCallStatus.Succeeded, ArgumentsJson = """{"name":"review","arguments":"检查本轮"}""",
+        ResultText = "第一行摘要\n技能详情正文" } });
+Check(HasText("已加载") && HasText("第一行摘要") && !HasText("技能详情正文"), "Skill summary missing");
+Press("skill-details");
+Check(HasText("技能详情正文") && HasText("检查本轮"), "Skill card lost its output");
+Reply(new ItemAddedEvent { Sequence = 59, SessionId = "branched", TurnId = "run",
+    Item = new AssistantMessageItem { Id = "reply", At = now, Text = "结果" } });
+Press("feedback-up");
+var vote = commands.OfType<SubmitFeedbackCommand>().Single();
+Check(vote is { Rating: FeedbackRating.Up, SessionId: "branched", ItemId: "reply" }, "Wrong feedback target");
+workspace.Delivered(vote);
+Frame();
+Check(HasText("撤销有用"), "Feedback delivery not reflected");
+Press("feedback-down");
+Fill("feedback-reply", "缺少依据");
+Press("feedback-submit");
+var negative = commands.OfType<SubmitFeedbackCommand>().Last();
+Check(negative is { Rating: FeedbackRating.Down, Reason: "缺少依据" }, "Negative feedback omitted reason");
+workspace.Delivered(negative);
+Frame();
+Press("feedback-down");
+Check(commands.Last() is SubmitFeedbackCommand { Rating: FeedbackRating.None }, "Feedback withdrawal failed");
+workspace.Delivered(commands.Last());
+Reply(new ItemAddedEvent { Sequence = 60, SessionId = "branched", TurnId = "run",
+    Item = new ReasoningItem { Id = "think", At = now, Text = "Inspect the output" } });
+Press("reasoning-toggle");
+Press("reasoning-translate");
+var translation = commands.OfType<TranslateTextCommand>().Single();
+Check(translation is { SessionId: "branched", ItemId: "think", Text: "Inspect the output", TargetLanguage: "zh-Hans", Provider: "auto" }, "Wrong translation command");
+Reply(new TextTranslatedEvent { Sequence = 61, RequestId = translation.RequestId, ItemId = "think", SessionId = "branched", Error = "稍后重试" });
+Check(HasText("稍后重试"), "Translation failure not rendered");
+Press("reasoning-translate");
+var translated = new TextTranslatedEvent { Sequence = 62, RequestId = commands.Last().RequestId,
+    ItemId = "think", SessionId = "branched", TranslatedText = "核对输出" };
+Reply(translated);
+Check(HasText("核对输出"), "Missing translated text");
+Reply(new TurnCompletedEvent { Sequence = 63, SessionId = "branched", TurnId = "run", Status = TurnStatus.Completed });
+// Request IDs, item IDs and the original reasoning text must all agree.
+Press("reasoning-translate");
+var originalTranslation = commands.Last().RequestId;
+Reply(new ItemUpdatedEvent { Sequence = 64, SessionId = "branched",
+    Item = new ReasoningItem { Id = "think", At = now, Text = "Different reasoning" } });
+Reply(translated with { RequestId = originalTranslation, Sequence = 65, TranslatedText = "旧文本翻译" });
+Check(!HasText("旧文本翻译") && !HasText("核对输出"), "A stale translation survived a source edit");
+Press("reasoning-translate");
+var pendingTranslation = commands.Last().RequestId;
+workspace.RefreshSkills();
+var previousSkills = commands.OfType<ListSkillsCommand>().Last();
+workspace.Open("second");
+Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "第二会话", "/second", 66));
+var nextSkills = commands.OfType<ListSkillsCommand>().Last();
+Check(nextSkills.Workspace == "/second", "Skills were not scoped to the new workspace");
+Reply(new ItemAddedEvent { Sequence = 67, SessionId = "second", TurnId = "run2",
+    Item = new ReasoningItem { Id = "think", At = now, Text = "Different reasoning" } });
+Reply(translated with { RequestId = pendingTranslation, Sequence = 68, TranslatedText = "其他会话翻译" });
+Press("reasoning-toggle");
+Check(!HasText("其他会话翻译") && workspace.Current!.Translations.Count == 0, "Late translation crossed sessions");
+Reply(new SkillsListedEvent { Sequence = 69, RequestId = previousSkills.RequestId,
+    Skills = [new("old-skill", "旧技能", null, "local", true, true)] });
+Check(workspace.Skills.Count == 0, "Late skill result leaked into new workspace");
+Reply(new SkillsListedEvent { Sequence = 70, RequestId = nextSkills.RequestId,
+    Skills = [new("manual", "用户触发", null, "local", true, false)] });
+Check(workspace.Submit("/manual execute", ["guide.md"]) && commands.Last() is StartTurnCommand
+    { UserSkill: "manual", Input: "/manual execute", Attachments: ["guide.md"] }, "Manual skill was incorrectly expanded");
+workspace.TransportFailed(commands.Last(), "模拟失败");
+Frame();
+Check(workspace.Current?.Draft == "/manual execute" && workspace.CanCompose, "Skill retry lost the original draft");
+workspace.SwitchEffort("");
+Check(commands.Last() is UpdateBuiltInPluginsConfigCommand { ReasoningEffort: "" }, "Default effort reset missing");
+workspace.TransportFailed(commands.Last(), "强度更新失败");
+Frame();
+Check(workspace.Effort == "xhigh" && workspace.CanCompose && HasText("强度更新失败"), "Rejected setting changed the effective effort");
+workspace.ChangeGoal(GoalCommandAction.Create, "失败演练");
+Reply(new GoalUpdatedEvent { Sequence = 71, SessionId = "second",
+    RequestId = commands.Last().RequestId, Error = "目标更新失败" });
+Check(workspace.Current?.Goal == null && HasText("目标更新失败") && !workspace.GoalPending("second"), "Failed goal remained pending");
+// Toolbar compaction must not consume the chat draft or become a normal turn.
+Reply(new UsageReportedEvent { Sequence = 71, SessionId = "second", EstimatedContextTokens = 800,
+    ContextWindowTokens = 1000, CumulativeInputTokens = 3000 });
+var turnsBeforeCompact = commands.OfType<StartTurnCommand>().Count();
+Press("composer-compact");
+Fill("compact-instruction", "  保留接口契约  ");
+Press("compact-start");
+Check(commands.Last() is CompactSessionCommand { SessionId: "second", Instruction: "保留接口契约" }
+    && HasText("正在发送压缩请求") && !workspace.CanCompose && workspace.Current?.Draft == "/manual execute",
+    "Toolbar compaction lost its instruction or overwrote the chat draft");
+var firstCompact = (CompactSessionCommand)commands.Last();
+Press("composer-compact");
+Check(!workspace.Compact(null) && !workspace.Submit("duplicate", null) && commands.Last() == firstCompact,
+    "Duplicate compact or concurrent turn allowed");
+workspace.Delivered(firstCompact);
+Frame();
+Check(HasText("正在等待压缩结果") && Find(e => e.HasClass("composer-compact")).GetAttribute("aria-busy") == "true",
+    "Missing in-flight compact status");
+var compactReply = new SessionCompactedEvent { Sequence = 71, RequestId = firstCompact.RequestId,
+    SessionId = "second", Applied = true, RemovedMessages = 5, EstimatedTokensBefore = 800, EstimatedTokensAfter = 200 };
+Reply(compactReply with { Applied = false, Error = "摘要生成失败" });
+Check(HasText("摘要生成失败") && workspace.CanCompose && workspace.Current?.Usage?.EstimatedContextTokens == 800,
+    "Failure changed usage or left composer locked");
+Press("compact-retry");
+var retryCompact = (CompactSessionCommand)commands.Last();
+Check(retryCompact.RequestId != firstCompact.RequestId && retryCompact.Instruction == firstCompact.Instruction,
+    "Retry lost focus or reused the old request ID");
+Reply(compactReply);
+Check(!workspace.CanCompose && workspace.Current?.Usage?.EstimatedContextTokens == 800, "Old reply completed a retry");
+Reply(compactReply with { RequestId = retryCompact.RequestId });
+workspace.Delivered(retryCompact);
+Frame();
+Check(workspace.CanCompose && HasText("合并 5 条") && HasText("800 → 200") &&
+    workspace.Current?.Usage is { EstimatedContextTokens: 200, MessageTokens: 200, WindowRatio: 0.2, CumulativeInputTokens: 3000 }
+    && workspace.Current.Draft == "/manual execute", "Compaction did not preserve usage and chat draft");
+Press("compact-dismiss");
+void SendSlash(string text)
+{
+    Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First().SetText(text);
+    Frame();
+    Click(Elements(Find(e => e.GetAttribute("data-slot") == "arc-chat-composer"))
+        .First(e => e.Tag == "button" && e.GetAttribute("aria-label") == "发送"));
+}
+Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First().SetText("/comp");
+Frame();
+Press("compact-suggestion");
+Check(workspace.Current?.Draft == "/compact ", "Compact autocomplete failed");
+SendSlash("/compact  保留未完成事项");
+Check(commands.Last() is CompactSessionCommand { Instruction: "保留未完成事项" }, "Slash focus missing");
+workspace.TransportFailed(commands.Last(), "连接中断");
+Frame();
+Check(HasText("连接中断") && workspace.CanCompose, "Transport failure left compact pending");
+Press("compact-retry");
+Check(commands.Last() is CompactSessionCommand { Instruction: "保留未完成事项" }, "Transport retry lost instruction");
+Reply(compactReply with { RequestId = commands.Last().RequestId, Applied = false, Diagnostic = "历史太短，无需压缩" });
+Check(HasText("历史太短") && !Elements(host.Root.RootElement).Any(e => e.HasClass("compact-retry"))
+    && workspace.Current?.Usage?.EstimatedContextTokens == 200, "No-op was reported as failure or changed usage");
+SendSlash("/compact");
+Check(commands.Last() is CompactSessionCommand { Instruction: null } && workspace.Current?.Draft == ""
+    && commands.OfType<StartTurnCommand>().Count() == turnsBeforeCompact, "Default compact became a chat message");
+Reply(new CommandFailedEvent { Sequence = 71, RequestId = commands.Last().RequestId, Reason = CommandFailureReason.Failed,
+    Message = "压缩不可用" });
+Check(HasText("压缩不可用") && workspace.CanCompose, "Command failure did not release compact");
+Press("compact-dismiss");
+Press("open-plugins");
+Press("admin-Voice");
+Check(commands.Last() is GetVoiceStatusCommand, "Voice settings did not request status");
+var voiceState = new VoiceStatusEvent { Sequence = 100, RequestId = commands.Last().RequestId, Language = "auto",
+    Provider = "apple-speech", ModelOrigin = "auto", MicPermission = "authorized", SpeechPermission = "not-determined",
+    HasCloudApiKey = true, CloudModel = "whisper-1", CloudEndpoint = "https://example.test/audio/transcriptions" };
+Reply(voiceState);
+Check(HasText("麦克风 已授权") && HasText("系统语音 尚未请求"), "Missing voice permissions");
+Press("voice-toggle");
+Check(commands.Last() is UpdateBuiltInPluginsConfigCommand flags && flags.ExperimentalFlags?["voice-input"] == true,
+    "Voice toggle did not target the voice experiment");
+var voiceEnabled = builtIns with { ExperimentalFlags = new Dictionary<string,bool> { ["voice-input"] = true, ["cot-translation"] = true } };
+Reply(new BuiltInPluginsConfigEvent { Sequence = 101, RequestId = commands.Last().RequestId, Saved = true, Config = voiceEnabled });
+Press("voice-provider-cloud-whisper");
+Press("voice-language-zh");
+Press("voice-save");
+Check(commands.Last() is UpdateVoiceConfigCommand { Provider: "cloud-whisper", Language: "zh", CloudModel: "whisper-1",
+    CloudApiKey: null, CloudEndpoint: "https://example.test/audio/transcriptions" }, "Cloud save lost settings or replaced secret");
+voiceState = voiceState with { Sequence = 102, Provider = "cloud-whisper", Language = "zh", Ready = true };
+Reply(voiceState with { RequestId = commands.Last().RequestId });
+Press("voice-provider-sensevoice-local");
+Press("voice-origin-mirror");
+Press("voice-save");
+Check(commands.Last() is UpdateVoiceConfigCommand { Provider: "sensevoice-local", ModelOrigin: "https://hf-mirror.com",
+    CloudApiKey: null, CloudEndpoint: null }, "Local save modified cloud settings");
+voiceState = voiceState with { Sequence = 103, Provider = "sensevoice-local", ModelOrigin = "https://hf-mirror.com", Ready = false };
+Reply(voiceState with { RequestId = commands.Last().RequestId });
+Press("voice-prepare");
+Check(commands.Last() is PrepareVoiceModelCommand { ModelOrigin: "https://hf-mirror.com" }, "Preparation lost model origin");
+var progress = voiceState with { Sequence = 104, RequestId = commands.Last().RequestId, Preparing = true,
+    PrepareProgress = .15, PrepareMessage = "正在下载模型" };
+Reply(progress);
+Reply(progress with { Sequence = 105, PrepareProgress = .45 });
+Reply(progress);
+Check(HasText("正在下载模型") && Find(e => e.GetAttribute("aria-label") == "模型准备进度").GetAttribute("aria-valuenow") == "0.45",
+    "Voice progress regressed or did not update");
+Press("voice-cancel-prepare");
+Check(commands.Last() is CancelVoicePrepareCommand && workspace.CancellingVoice, "Cancel command missing");
+Reply(progress with { Sequence = 106, RequestId = commands.Last().RequestId });
+Check(workspace.PreparingVoice && workspace.CancellingVoice, "Cancel acknowledgement ended preparation early");
+Reply(voiceState with { Sequence = 107, RequestId = progress.RequestId, PrepareMessage = "已取消模型下载" });
+Reply(progress with { Sequence = 108 });
+Check(!workspace.PreparingVoice && HasText("已取消模型下载"), "Late progress resumed a cancelled preparation");
+Press("voice-prepare");
+Reply(voiceState with { Sequence = 109, RequestId = commands.Last().RequestId, Error = "校验失败" });
+Check(HasText("校验失败") && !workspace.PreparingVoice, "Model failure blocked retry");
+Press("voice-prepare");
+var preparingId = commands.Last().RequestId;
+Press("admin-back");
+Reply(voiceState with { Sequence = 110, RequestId = preparingId, SenseVoiceModelsCached = true, Ready = true });
+Check(workspace.Voice?.Ready == true && workspace.VoiceEnabled, "Leaving settings lost model readiness");
+var turnsBeforeVoice = commands.OfType<StartTurnCommand>().Count();
+Press("voice-record");
+AwaitText("录音中");
+Check(Find(e => e.GetAttribute("aria-label") == "麦克风电平").GetAttribute("aria-valuenow") == "0.4", "Mic level absent");
+Press("voice-cancel");
+Check(microphone is { Cancelled: true, Disposed: true } && !commands.OfType<TranscribeVoiceCommand>().Any(),
+    "Cancelled audio was submitted");
+Press("voice-record");
+microphone!.Deny();
+AwaitText("麦克风权限被拒绝");
+Check(microphone.Disposed, "Recorder not released on error");
+Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First().SetText("已有草稿");
+Frame();
+TranscribeVoiceCommand RecordVoice()
+{
+    Press("voice-record");
+    Press("voice-stop");
+    AwaitText("正在转写语音");
+    return (TranscribeVoiceCommand)commands.Last();
+}
+var speech = RecordVoice();
+Check(speech is { SessionId: "second", Provider: "sensevoice-local", Language: "zh" } &&
+    Convert.FromBase64String(speech.AudioBase64).Length == 364, "Wrong voice transport");
+var transcript = new VoiceTranscribedEvent { Sequence = 111, RequestId = speech.RequestId, SessionId = "second", Text = "语音内容" };
+Reply(transcript with { Error = "转写异常" });
+Check(HasText("转写异常") && workspace.Current?.Draft == "已有草稿", "Failed transcription changed draft");
+var retrySpeech = RecordVoice();
+Reply(transcript);
+Check(workspace.Transcribing("second"), "Stale speech result consumed retry");
+Reply(transcript with { RequestId = retrySpeech.RequestId });
+Check(workspace.Current?.Draft == "已有草稿 语音内容" && commands.OfType<StartTurnCommand>().Count() == turnsBeforeVoice,
+    "Voice did not append to draft or auto-submitted it");
+Check(Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First().Text == "已有草稿 语音内容",
+    "Transcript did not reach the displayed composer");
+var foreignSpeech = RecordVoice();
+Reply(transcript with { RequestId = foreignSpeech.RequestId, SessionId = "other" });
+Check(HasText("转写结果与会话不匹配") && workspace.Current?.Draft == "已有草稿 语音内容", "Wrong voice session accepted");
+var awaySpeech = RecordVoice();
+workspace.Open("first");
+Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "第一会话", "/workspace", 111));
+Reply(transcript with { RequestId = awaySpeech.RequestId, Text = "后台转写" });
+Check(!workspace.Current!.Draft.Contains("后台转写"), "Speech leaked into a different session");
+workspace.Open("second");
+Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "第二会话", "/second", 111));
+Check(workspace.Current?.Draft == "已有草稿 语音内容 后台转写", "Inactive session lost speech");
+var wrongRate = Convert.FromBase64String(speech.AudioBase64);
+System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(wrongRate.AsSpan(24), 44100);
+Check(!workspace.Transcribe("second", new byte[64]) && !workspace.Transcribe("second", wrongRate), "Invalid WAV was sent");
+Frame();
+Check(HasText("16 kHz PCM WAV"), "Missing WAV validation notice");
+Press("voice-record");
+Press("open-plugins");
+Check(microphone!.Disposed, "Leaving the composer kept the microphone open");
+Press("admin-Voice");
+Reply(voiceState with { Sequence = 112, RequestId = commands.Last().RequestId, Ready = true });
+Press("voice-toggle");
+Reply(new BuiltInPluginsConfigEvent { Sequence = 113, RequestId = commands.Last().RequestId, Saved = true, Config = builtIns });
+Press("admin-back");
+Check(!workspace.VoiceEnabled && !Elements(host.Root.RootElement).Any(e => e.HasClass("voice-record")), "Disabled microphone remained visible");
+Press("open-plugins");
+Press("admin-BuiltIns");
+Reply(new BuiltInPluginsConfigEvent { Sequence = 114, RequestId = commands.Last().RequestId, Config = builtIns });
+Press("cua-settings");
+Check(commands.Last() is GetCuaStatusCommand { IncludeRunningApps: false }, "CUA opened without a private status query");
+var cua = new CuaStatusEvent { Sequence = 115, RequestId = commands.Last().RequestId, Platform = "macos",
+    Supported = true, HelperReady = true, AccessibilityGranted = true, HelperBundlePath = "/test/DougongComputerUse.app" };
+Reply(cua);
+Check(HasText("辅助功能 · 已允许") && HasText("屏幕录制 · 未允许") && HasText("/test/DougongComputerUse.app"), "Missing permission detail");
+Press("cua-accessibility");
+Check(commands.Last() is OpenCuaPrivacySettingsCommand { Pane: "accessibility" }, "Wrong accessibility pane");
+Reply(new CommandFailedEvent { Sequence = 116, RequestId = commands.Last().RequestId, Message = "无法打开面板", Reason = CommandFailureReason.Failed });
+Check(HasText("无法打开面板"), "CUA open error was hidden");
+Press("cua-screen_recording");
+Check(commands.Last() is OpenCuaPrivacySettingsCommand { Pane: "screen_recording" }, "Wrong recording pane");
+Reply(cua with { RequestId = commands.Last().RequestId });
+Check(HasText("屏幕录制 · 未允许"), "Opening settings implicitly granted permission");
+Press("admin-refresh");
+Reply(cua with { RequestId = commands.Last().RequestId, ScreenRecordingGranted = true });
+Check(HasText("屏幕录制 · 已允许"), "CUA refresh failed");
+var beforeInvalid = commands.Count;
+Fill("cua-id", "bad id");
+Press("cua-grant");
+Press("cua-grant");
+Check(commands.Count == beforeInvalid && HasText("请输入有效的 Bundle ID"), "Invalid bundle identifier submitted");
+Press("cua-list");
+Check(commands.Last() is GetCuaStatusCommand { IncludeRunningApps: true }, "Missing explicit running app query");
+Reply(cua with { RequestId = commands.Last().RequestId, RunningApps = [new("com.example.notes", "Notes")] });
+Press("cua-select");
+var beforeGrant = commands.Count;
+Press("cua-grant");
+Fill("cua-name", "Notebook");
+Press("cua-grant");
+Check(commands.Count == beforeGrant && HasText("确认长期授权"), "App edit reused an earlier confirmation");
+Press("cua-grant");
+Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: true, BundleId: "com.example.notes", AppName: "Notebook" }
+    && HasText("暂无已授权应用"), "Invalid or optimistic grant");
+Reply(cua with { RequestId = commands.Last().RequestId });
+Check(HasText("授权状态未按预期更新"), "Unacknowledged grant reported success");
+Press("cua-grant");
+Press("cua-grant");
+var cuaGranted = cua with { RequestId = commands.Last().RequestId, AuthorizedApps = [new("com.example.notes", "Notebook", "always", now)] };
+Reply(cuaGranted);
+Check(HasText("Notebook · com.example.notes · 长期"), "Grant missing");
+Press("cua-revoke");
+Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: true }, "Revoke bypassed confirmation");
+Press("cua-revoke");
+Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: false, BundleId: "com.example.notes" }, "Wrong revoke target");
+Reply(cua with { RequestId = commands.Last().RequestId });
+Check(HasText("已撤销 com.example.notes") && HasText("暂无已授权应用"), "Grant still present");
+Press("admin-refresh");
+var lateCua = commands.Last().RequestId;
+Press("admin-Appearance");
+Press("admin-ComputerUse");
+Reply(cuaGranted with { RequestId = lateCua });
+Check(!HasText("Notebook"), "Stale CUA reply applied");
+Reply(cua with { RequestId = commands.Last().RequestId, Supported = false, HelperReady = false, Platform = "Linux", Error = "仅支持 macOS",
+    AuthorizedApps = [new("com.example.notes", "Notebook", "session", now)] });
+Check(HasText("仅支持 macOS") && HasText("Notebook · com.example.notes · 会话") &&
+    !Elements(host.Root.RootElement).Any(e => e.HasClass("cua-grant") || e.HasClass("cua-accessibility")), "Unsupported CUA controls");
+Press("cua-revoke");
+Press("cua-revoke");
+Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: false, BundleId: "com.example.notes" },
+    "Existing authorizations cannot be cleared on an unsupported host");
+Reply(new CommandFailedEvent { Sequence = 117, RequestId = commands.Last().RequestId, Message = "无法写入授权文件", Reason = CommandFailureReason.Failed });
+Check(HasText("无法写入授权文件") && HasText("Notebook · com.example.notes · 会话"), "Failed revoke removed authorization");
+Press("admin-back");
+var dataDir = Path.GetDirectoryName(sandbox.Settings)!;
+var importPath = Path.Combine(dataDir, "conversations.zip");
+using (var archive = System.IO.Compression.ZipFile.Open(importPath, System.IO.Compression.ZipArchiveMode.Create))
+using (var writer = new StreamWriter(archive.CreateEntry("conversations.json").Open()))
+    writer.Write("""[{"title":"Example","messages":[{"role":"user","content":"hello"}]}]""");
+Press("open-session-data");
+Press("export-zip");
+Check(HasText("有效的保存目录"), "Export accepted a missing directory");
+Fill("export-dir", dataDir);
+Press("export-zip");
+Check(commands.Last() is ExportSessionLogCommand { SessionId: "second", Format: "zip" }
+    && HasText("正在读取会话日志"), "Wrong ZIP export scope");
+var exported = new SessionLogExportedEvent { Sequence = 71, RequestId = commands.Last().RequestId, SessionId = "second",
+    FileName = "../untrusted.zip", ZipBase64 = Convert.ToBase64String(File.ReadAllBytes(importPath)), ArchiveEntryCount = 1 };
+Reply(exported);
+AwaitText("日志已保存到");
+var zipPath = Path.Combine(dataDir, "session-second.zip");
+Check(File.ReadAllBytes(zipPath).SequenceEqual(File.ReadAllBytes(importPath)), "ZIP content changed");
+Press("export-zip");
+Check(HasText("同名文件已存在") && !workspace.ManagingSession, "Export would overwrite existing log");
+Press("export-jsonl");
+Check(commands.Last() is ExportSessionLogCommand { Format: "jsonl" }, "Missing raw JSONL export");
+Reply(exported with { RequestId = commands.Last().RequestId, Error = "日志不可用" });
+Check(HasText("日志不可用") && !workspace.ManagingSession, "Export error left session management blocked");
+Press("export-jsonl");
+const string rawLog = "{\"text\":\"日志\"}\n";
+Reply(exported with { RequestId = commands.Last().RequestId, Content = rawLog, ZipBase64 = null });
+AwaitText("second.jsonl");
+Check(File.ReadAllText(Path.Combine(dataDir, "second.jsonl")) == rawLog, "Export altered JSONL");
+Fill("import-file", importPath);
+Fill("import-dir", dataDir);
+Press("import-start");
+Check(commands.Last() is ImportSessionsCommand importing && importing.ZipPath == importPath && importing.Workspace == dataDir,
+    "Import target or ZIP missing");
+Reply(new SessionsImportedEvent { Sequence = 71, RequestId = commands.Last().RequestId,
+    ImportedCount = 1, SessionIds = ["imp-1"], Error = "后续条目损坏" });
+Check(HasText("已导入 1 个会话") && HasText("后续条目损坏") && commands.Last() is ListSessionsCommand,
+    "Partial import hid errors or did not refresh");
+var refreshed = new SessionListedEvent { Sequence = 71, RequestId = commands.Last().RequestId,
+    Sessions = [new("second", "第二会话", "/second", now, 1, false), new("imp-1", "Example", dataDir, now, 1, false)] };
+Reply(refreshed);
+Press("session-delete");
+Check(HasText("确认永久删除") && commands.Last() is ListSessionsCommand, "Session deleted without confirmation");
+Press("delete-cancel");
+Press("session-delete");
+Press("session-delete");
+Check(commands.Last() is DeleteSessionCommand { SessionId: "second" } && !workspace.CanCompose, "Delete target or lock incorrect");
+Reply(new CommandFailedEvent { Sequence = 71, RequestId = commands.Last().RequestId, Reason = CommandFailureReason.Failed,
+    Message = "删除失败" });
+Check(HasText("删除失败") && workspace.Current?.Id == "second" && workspace.CanCompose, "Delete failure discarded conversation");
+Press("admin-Automation");
+Check(commands.Last() is ListScheduledTasksCommand, "Missing scheduled task list");
+var schedules = new ScheduledTasksListedEvent { Sequence = 71, RequestId = commands.Last().RequestId, Tasks = [] };
+Reply(schedules);
+Press("schedule-new");
+Fill("schedule-name", "Daily review");
+Fill("schedule-prompt", "Check new changes");
+Fill("schedule-dir", dataDir);
+Fill("schedule-interval", "0");
+Press("schedule-save");
+Check(HasText("10080"), "Invalid interval accepted");
+Fill("schedule-interval", "30");
+Fill("schedule-first", "2031-12-01 10:30");
+Press("schedule-enabled");
+Press("schedule-save");
+Check(commands.Last() is SaveScheduledTaskCommand { Task: { Id: "", Name: "Daily review", Enabled: true,
+    Prompt: "Check new changes", IntervalMinutes: 30, FirstRunAt.Hour: 10 } }, "Incomplete schedule creation");
+var scheduled = ((SaveScheduledTaskCommand)commands.Last()).Task with { Id = "daily" };
+Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled] });
+Press("schedule-toggle");
+Check(commands.Last() is SaveScheduledTaskCommand { Task: { Id: "daily", Enabled: false } }, "Pause failed");
+scheduled = scheduled with { Enabled = false };
+Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled] });
+Press("schedule-edit");
+Fill("schedule-name", "Updated");
+scheduled = scheduled with { LastStatus = "已完成", LastRunAt = now, LastRunSessionId = "imp-1" };
+Reply(schedules with { RequestId = null, Tasks = [scheduled] });
+Press("schedule-save");
+Check(commands.Last() is SaveScheduledTaskCommand { Task: { Name: "Updated", LastRunSessionId: "imp-1", Enabled: false } },
+    "A push clobbered schedule edits or save lost execution metadata");
+Reply(schedules with { RequestId = commands.Last().RequestId, Error = "保存失败" });
+Check(HasText("保存失败"), "Schedule save error missing");
+Press("schedule-save");
+scheduled = ((SaveScheduledTaskCommand)commands.Last()).Task;
+Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled] });
+Press("admin-confirm");
+Press("admin-confirm");
+Check(commands.Last() is RunScheduledTaskCommand { Id: "daily" }, "Missing task run");
+Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled] });
+Check(HasText("已提交执行请求"), "Task submission incorrectly presented as completion");
+Reply(schedules with { RequestId = null, Tasks = [scheduled with { LastStatus = "失败 · 模拟执行失败" }] });
+Check(HasText("模拟执行失败"), "Execution push missing");
+Press("schedule-open");
+Check(commands.Last() is OpenSessionCommand { SessionId: "imp-1" }, "Execution session not opened");
+Reply(OpenReply((OpenSessionCommand)commands.Last(), "Example", dataDir, 71));
+Press("open-session-data");
+Press("session-delete");
+Press("session-delete");
+var deleteRequest = commands.Last().RequestId;
+Reply(refreshed with { RequestId = null, Sessions = [refreshed.Sessions[0]] });
+Check(workspace.Current?.Id == "imp-1" && workspace.ManagingSession, "Unrelated list acknowledged deletion");
+Reply(refreshed with { RequestId = deleteRequest, Sessions = [refreshed.Sessions[0]] });
+Check(workspace.Current == null && !workspace.ManagingSession && workspace.Sessions.Count == 1, "Delete did not clear selection");
+SelectSession("第二会话");
+Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "第二会话", "/second", 71));
+Press("open-session-data");
+Press("admin-Automation");
+Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled] });
+void DeleteSchedule() => Click(Elements(host.Root.RootElement).Where(e => e.HasClass("admin-confirm")).Last());
+DeleteSchedule();
+DeleteSchedule();
+Check(commands.Last() is DeleteScheduledTaskCommand { Id: "daily" }, "Missing scheduled task delete");
+Reply(schedules with { RequestId = commands.Last().RequestId });
+Check(HasText("暂无自动化任务"), "Deleted task still present");
+Press("admin-back");
+Press("open-tasks");
+Check(commands.Last() is TaskHandoffCommand { Operation: "list", Workspace: "/second" }, "Unexpected handoff scope");
+var handoffs = new TaskHandoffsEvent { Sequence = 72, RequestId = commands.Last().RequestId, Workspace = "/second", Items = [] };
+Reply(handoffs);
+Press("handoff-prepare");
+Check(commands.Last() is TaskHandoffCommand { Operation: "prepare", SourceSessionId: "second" }, "Wrong handoff source");
+var evidence = new HandoffSourceInfo("turn-1", "checks passed", now);
+var prepared = new HandoffEntryInfo("handoff-1", 1, "/second", "draft",
+    new("second", "goal", ["criteria"], "progress", [new("check", "passed", evidence)], [], [], "next",
+        [new("d1", 2)], [evidence], ["test.cs"]), "abcd", "main", now, [], now);
+Reply(handoffs with { RequestId = commands.Last().RequestId, Selected = prepared, Items = [prepared] });
+Fill("handoff-goal", "updated");
+Press("handoff-save");
+Check(commands.Last() is TaskHandoffCommand { Operation: "save-draft", Revision: 1,
+    Content: { Goal: "updated", Checks: [{ Evidence.Excerpt: "checks passed" }], Decisions: [{ Revision: 2 }] } },
+    "Draft lost evidence, links or edits");
+var updatedDraft = prepared with { Revision = 2, Content = ((TaskHandoffCommand)commands.Last()).Content! };
+Reply(handoffs with { RequestId = commands.Last().RequestId, Selected = updatedDraft, Items = [updatedDraft] });
+Press("admin-confirm");
+Press("admin-confirm");
+Check(commands.Last() is TaskHandoffCommand { Operation: "commit", Revision: 2 }, "Commit ignored draft revision");
+var committed = updatedDraft with { Revision = 3, State = "committed" };
+handoffs = handoffs with { RequestId = commands.Last().RequestId, Items = [committed] };
+Reply(handoffs with { Selected = committed });
+Press("admin-Decisions");
+Check(commands.Last() is ProjectMemoryCommand { Operation: "list", Workspace: "/second" }, "Decision list scope");
+var memoryList = new ProjectMemoriesEvent { Sequence = 73, Workspace = "/second", RequestId = commands.Last().RequestId, Items = [] };
+Reply(memoryList);
+Press("decision-new");
+Press("decision-save");
+Check(HasText("请填写完整"), "Missing decision evidence accepted");
+Fill("decision-title", "Title");
+Fill("decision-text", "Choice");
+Fill("decision-reason", "Reason");
+Fill("decision-source", "source.md");
+Fill("decision-excerpt", "Excerpt");
+Press("decision-save");
+Check(commands.Last() is ProjectMemoryCommand { Operation: "save", ExpectedRevision: 0, Draft.SourceExcerpt: "Excerpt" },
+    "Candidate save missing source");
+var candidateCommand = (ProjectMemoryCommand)commands.Last();
+var candidate = new ProjectDecisionInfo(candidateCommand.DecisionId!, 1, "/second", candidateCommand.Draft!, "candidate", now, null, null);
+Reply(memoryList with { RequestId = candidateCommand.RequestId, Items = [candidate] });
+Press("decision-history");
+Check(commands.Last() is ProjectMemoryCommand { Operation: "history" }, "Decision history missing");
+Reply(memoryList with { RequestId = commands.Last().RequestId, History = [candidate], Items = [candidate] });
+Press("decision-save");
+Check(commands.Last() is ProjectMemoryCommand { Operation: "save", ExpectedRevision: 1 }, "Revision not checked");
+Reply(memoryList with { RequestId = commands.Last().RequestId, Error = "修订冲突" });
+Check(HasText("修订冲突"), "Revision conflict not surfaced");
+Press("decision-close");
+Press("admin-confirm");
+Press("admin-confirm");
+Check(commands.Last() is ProjectMemoryCommand { Operation: "approve", ExpectedRevision: 1 }, "Approval revision missing");
+Reply(memoryList with { RequestId = commands.Last().RequestId, Items = [candidate with { State = "enabled", Revision = 2 }] });
+Press("admin-confirm");
+Press("admin-confirm");
+Check(commands.Last() is ProjectMemoryCommand { Operation: "revoke", ExpectedRevision: 2 }, "Revoke revision missing");
+Reply(memoryList with { RequestId = commands.Last().RequestId });
+Press("admin-Jobs");
+Check(commands.Last() is ListJobsCommand { SessionId: "second" }, "Wrong jobs scope");
+var jobInfo = new BackgroundJobInfo("job", "owner", "build", BackgroundJobState.Running, now, NextCursor: 3);
+var jobsReply = new JobsListedEvent { Sequence = 74, RequestId = commands.Last().RequestId, SessionId = "second", Jobs = [jobInfo] };
+Reply(jobsReply);
+Press("job-expand");
+Check(commands.Last() is ReadJobOutputCommand { JobId: "job", Cursor: 0 }, "First output cursor missing");
+Reply(new CommandFailedEvent { Sequence = 75, RequestId = commands.Last().RequestId,
+    Reason = CommandFailureReason.Invalid, Message = "会话不存在" });
+Check(HasText("会话不存在") && !workspace.Current!.Tasks.Reading("job"), "Failed read remained pending");
+Press("job-read");
+Check(commands.Last() is ReadJobOutputCommand { Cursor: 0 } && !HasText("会话不存在"), "Read retry lost its cursor");
+var outputReply = new JobOutputEvent { Sequence = 75, RequestId = commands.Last().RequestId, SessionId = "second",
+    Job = jobInfo, OutputDelta = "abc" };
+Reply(outputReply);
+Press("job-read");
+Check(commands.Last() is ReadJobOutputCommand { Cursor: 3 }, "Output did not advance");
+Reply(outputReply with { RequestId = commands.Last().RequestId, Job = jobInfo with { NextCursor = 6 }, OutputDelta = "def" });
+Reply(outputReply);
+Check(HasText("abcdef") && workspace.Current!.Tasks.Jobs.Find("job")?.Output == "abcdef", "Duplicated job output");
+Press("admin-confirm");
+Check(commands.Last() is ReadJobOutputCommand, "Stopped without confirmation");
+Press("admin-confirm");
+Check(commands.Last() is StopJobCommand { SessionId: "second", JobId: "job" }, "Stop job missing");
+Reply(jobsReply with { RequestId = commands.Last().RequestId, Jobs = [jobInfo with { State = BackgroundJobState.Finished, NextCursor = 6 }] });
+Check(workspace.Current!.Tasks.Jobs.RunningCount == 0, "Stopped job still running");
+Press("admin-Agents");
+Check(commands.Last() is ListSubagentsCommand { SessionId: "second" }, "Wrong agent list scope");
+var childAgent = new SubagentInfo("child", "reviewer", SubagentRunState.Running, now, "turn", 1);
+var fleet = new SubagentsListedEvent { Sequence = 76, RequestId = commands.Last().RequestId, SessionId = "second", Agents = [childAgent] };
+Reply(fleet with { SessionId = "other" });
+Check(workspace.Current.Tasks.Agents.Count == 0 && workspace.Current.Tasks.AgentRequest == null, "Foreign result entered this session");
+Press("admin-refresh");
+Reply(fleet with { RequestId = commands.Last().RequestId });
+Press("admin-confirm");
+Press("admin-confirm");
+Check(commands.Last() is CancelSubagentCommand { SubagentId: "child" }, "Missing agent cancellation");
+Reply(fleet with { RequestId = commands.Last().RequestId });
+var finishedAgent = new SubagentUpdatedEvent { Sequence = 77, SessionId = "second", Agent = childAgent with { State = SubagentRunState.Completed } };
+Reply(finishedAgent);
+Press("admin-confirm");
+Check(commands.Last() is CancelSubagentCommand, "Result taken without confirmation");
+Press("admin-confirm");
+Check(commands.Last() is TakeSubagentResultCommand { SubagentId: "child" }, "Missing result request");
+Reply(fleet with { RequestId = commands.Last().RequestId, Agents = [finishedAgent.Agent],
+    Outcome = new("child", SubagentRunState.Completed, "已领取内容", null, 2) });
+Reply(finishedAgent);
+Check(HasText("已领取内容") && workspace.Current.Tasks.Agents.Count == 0, "Taken agent reappeared");
+Press("admin-Handoffs");
+Reply(handoffs with { RequestId = commands.Last().RequestId });
+Press("handoff-link");
+var linked = commands.OfType<TaskContextCommand>().Last();
+Check(linked is { SessionId: "second", Handoffs: [{ HandoffId: "handoff-1", Revision: 3 }] }, "Wrong context link");
+Reply(preview with { RequestId = linked.RequestId, SessionId = "second", Workspace = "/second", Handoffs = linked.Handoffs });
+Press("open-tasks");
+for (var attempt = 0; attempt < 2; attempt++)
+{
+    Reply(handoffs with { RequestId = commands.Last().RequestId });
+    Press("handoff-inspect");
+    Check(commands.Last() is TaskHandoffCommand { Operation: "inspect", Revision: 3 }, "Inspection revision missing");
+    Reply(handoffs with { RequestId = commands.Last().RequestId, Selected = committed,
+        Inspection = new(["文件发生变化"], ["待核实检查"], "token-" + attempt) });
+    Press("handoff-resume");
+    Check(!workspace.Opening && HasText("待核实检查"), "Unconfirmed resume allowed");
+    Press("handoff-accept");
+    Press("handoff-resume");
+    Check(workspace.Opening && commands.Last() is TaskHandoffCommand { Operation: "resume", Revision: 3, AcceptDifferences: true } resume
+        && resume.ReviewToken == "token-" + attempt, "Wrong review token");
+    if (attempt == 0)
+    {
+        Reply(handoffs with { RequestId = commands.Last().RequestId, Error = "请重新检查" });
+        Check(!workspace.Opening && HasText("请重新检查") && !Elements(host.Root.RootElement).Any(e => e.HasClass("handoff-resume")),
+            "Old review survived rejection");
+        Press("admin-refresh");
+    }
+}
+var resumed = new SessionOpenedEvent { Sequence = 78, RequestId = commands.Last().RequestId,
+    Snapshot = new("continued", "继续任务", "/second", 78, [], false, "Test"), HandoffInput = "从交接继续" };
+Reply(resumed);
+Reply(preview with { RequestId = resumed.RequestId, SessionId = "continued", Workspace = "/second", Handoffs = linked.Handoffs });
+Check(workspace.Current?.Id == "continued" && workspace.Current.Tasks.Results.Count == 0 && workspace.Current.Tasks.Jobs.TotalCount == 0
+    && workspace.Current.Context.Current?.Handoffs.Single().Revision == 3, "Resume lost context or inherited another session's tasks");
+var resumedTurn = commands.OfType<StartTurnCommand>().Single(c => c.SessionId == "continued");
+Check(resumedTurn.Input == "从交接继续", "Missing resume prompt");
+workspace.TransportFailed(resumedTurn, "模拟失败");
+Frame();
+var beforeSlash = commands.OfType<StartTurnCommand>().Count();
+SendSlash("/feedback 需要改进");
+Press("feedback-category");
+Press("send-session-feedback");
+Check(commands.Last() is SubmitFeedbackCommand { ItemId: "session:continued", Reason: "[task-result] 需要改进" }, "Wrong feedback target");
+workspace.Delivered(commands.Last());
+Frame();
+Check(HasText("反馈已提交"), "Missing feedback receipt");
+Press("tools-close");
+SendSlash("/goal 测试目标");
+Check(commands.Last() is UpdateGoalCommand { Objective: "测试目标" }, "Goal arguments lost");
+workspace.TransportFailed(commands.Last(), "测试失败");
+Frame();
+SendSlash("/browser file:///private");
+Frame();
+Check(HasText("请输入完整的 HTTP"), "Browser slash bypassed URL validation");
+foreach (var route in new[] { "export", "plugins", "settings" })
+{
+    SendSlash("/" + route);
+    Check(Find(e => e.HasClass("admin-back")).IsAttached, "Failed slash route " + route);
+    Press("admin-back");
+}
+SendSlash("/clear");
+Check(workspace.Current!.Items.Count == 0 && commands.OfType<StartTurnCommand>().Count() == beforeSlash, "Local commands reached engine chat");
+SendSlash("/plan 设计测试");
+Check(commands.Last() is StartTurnCommand planTurn && planTurn.Input.Contains("enter_plan_mode") &&
+    planTurn.Input.Contains("设计测试"), "Plan prompt lost task");
+workspace.TransportFailed(commands.Last(), "计划失败");
+Frame();
+void AddReviewItem(ConversationItem item) => Reply(new ItemAddedEvent
+{
+    Sequence = 80, SessionId = "continued", TurnId = "review-turn", Item = item
+});
+AddReviewItem(new UserMessageItem { At = now, Id = "question", Text = "先做计划" });
+AddReviewItem(new AssistantMessageItem { At = now, Id = "proposal", Text = "已制定方案" });
+Press("branch-user");
+Check(commands.Last() is BranchMessageCommand { SessionId: "continued", TurnId: "review-turn", ItemId: "question" },
+    "User branch lost item boundary");
+workspace.TransportFailed(commands.Last(), "分叉失败");
+Frame();
+Press("branch-assistant");
+var atMessage = (BranchMessageCommand)commands.Last();
+Check(atMessage.ItemId == "proposal" && workspace.Opening, "Assistant branch lost boundary");
+Reply(OpenReply(new OpenSessionCommand { SessionId = "stale", RequestId = "late" }, "迟到", "/second", 80));
+Check(workspace.Current!.Id == "continued" && workspace.Opening, "Late open replaced branch");
+Reply(new SessionOpenedEvent { Sequence = 81, RequestId = atMessage.RequestId,
+    Snapshot = new("fork-message", "消息分支", "/second", 81, [], false, "test") });
+Check(workspace.Current!.Id == "fork-message" && workspace.Current.Draft == "", "Branch did not isolate drafts");
+workspace.Open("continued");
+Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "继续任务", "/second", 82));
+workspace.Current!.Draft = "我的草稿";
+var draftPlan = new PlanItem { Id = "steps", At = now, Steps = [new("核对需求", "pending", "high")] };
+AddReviewItem(draftPlan);
+var nativePlan = Elements(host.Root.RootElement).SelectMany(Owners).OfType<AwA.Arc.Special.Ai.AgentPlan>().First();
+nativePlan.RenameStep(nativePlan.CurrentSteps.Single().Id, "核对接口");
+Frame();
+var approveElement = Find(e => e.GetAttribute("data-slot") == "arc-agent-plan-approve");
+Check(approveElement.GetBoundingClientRect().Right <= Find(e => e.Id == "workspace-center").GetBoundingClientRect().Right,
+    "Approval action overlaps the Dock");
+Click(approveElement);
+Check(commands.Last() is StartTurnCommand steps && steps.Input.Contains("核对接口") && !steps.Input.Contains("核对需求"),
+    "Approval lost edited steps");
+workspace.TransportFailed(commands.Last(), "提交计划失败");
+Frame();
+Check(workspace.Current.Draft == "我的草稿" && HasText("提交计划失败"), "Review failure replaced draft");
+Check(Elements(host.Root.RootElement).SelectMany(Owners).OfType<AwA.Arc.Special.Ai.AgentPlan>().First()
+    .CurrentSteps.Single().Title == "核对接口", "Failed approval lost edits");
+var planTool = new ToolCallItem { Id = "markdown-plan", At = now, ToolName = "exit_plan_mode", InvocationId = "exit",
+    Status = ToolCallStatus.Succeeded, ArgumentsJson = """{"plan":"过期输入"}""", ResultText = """{"ok":true,"plan":"# 正式方案"}""" };
+AddReviewItem(planTool);
+Check(!workspace.CanReview(workspace.Current, draftPlan) && ConversationWorkspace.ReviewText(planTool with
+    { ResultText = """{"ok":false}""" }) == null, "Old or failed plan remained approvable");
+Press("review-revise");
+Check(workspace.Current.Draft.StartsWith("我的草稿") && workspace.Current.Draft.Contains("请调整") && HasText("待修改"),
+    "Revision request lost existing draft");
+var revisionDraft = workspace.Current.Draft;
+Press("review-approve");
+Check(commands.Last() is StartTurnCommand approvalTurn && approvalTurn.Input.EndsWith("# 正式方案") &&
+    approvalTurn.SessionId == "continued" && approvalTurn.Attachments == null && workspace.Current.Draft == revisionDraft,
+    "Review sent wrong plan, draft or attachments");
+Reply(new TurnStartedEvent { Sequence = 84, SessionId = "continued", TurnId = "execution" });
+Reply(new TurnCompletedEvent { Sequence = 85, SessionId = "continued", TurnId = "execution", Status = TurnStatus.Completed });
+Check(HasText("已批准") && !workspace.CanReview(workspace.Current, planTool), "Plan was approved twice");
+SendSlash("/new");
+Check(commands.Last() is CreateSessionCommand, "New session command failed");
+workspace.TransportFailed(commands.Last(), "新建失败");
+Frame();
+Check(workspace.Compact("断线后保留"), "Compact before disconnect failed");
+Shortcut(PhysicalKey.KeyN, primary);
+Check(workspace.Opening && commands.Last() is CreateSessionCommand, "New session shortcut failed");
+workspace.ConfigureConnection(false, "连接已断开");
+Frame();
+Check(workspace.Current?.Compaction is { Failed: true, Pending: false, Instruction: "断线后保留" }, "Disconnect lost compact retry state");
+Click(Find(e => e.HasClass("workspace-reconnect")));
+Check(retries == 1 && !workspace.CanCompose && !workspace.Opening && workspace.Current?.Id == "continued", "Disconnected conversation could not reconnect");
+app.Preferences.RememberWorkspace(alternate);
+app.Preferences.RememberWorkspace(localFeed);
+PaletteSearch("dougong-headless-");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Check(workspace.Current == null && workspace.Workspace == localFeed &&
+    new DesktopPreferences(sandbox.Settings).RecentWorkspaces.First() == localFeed, "Recent workspace command failed");
+Press("recent-workspaces");
+Press("recent-folder");
+Check(workspace.Workspace == alternate && new DesktopPreferences(sandbox.Settings).RecentWorkspaces.First() == alternate,
+    "Recent sidebar selection did not update workspace and order");
+Reply(new SessionListedEvent { Sequence = 201, Sessions = [
+    new("parent", "父目录会话", localFeed, DateTimeOffset.Now, 0, false),
+    new("child", "子目录会话", alternate, DateTimeOffset.Now, 0, false)] });
+Element GroupNamed(string title) => Find(e => e.HasClass("workspace-group") && e.TextContent?.Contains(title) == true);
+var parentName = Path.GetFileName(localFeed);
+Press("session-mode");
+Click(GroupNamed(parentName));
+Check(!HasText("父目录会话") && HasText("子目录会话"), "Grouped collapse hid sibling");
+Press("session-mode");
+Check(!HasText("子目录会话"), "Tree collapse failed to hide descendant");
+Click(GroupNamed(parentName));
+Check(GroupNamed("other plugins").GetBoundingClientRect().X > GroupNamed(parentName).GetBoundingClientRect().X,
+    "Nested workspace indentation missing");
+ChooseContext(GroupNamed(parentName), "重命名工作区");
+Fill("workspace-title", "other plugins");
+Press("folder-confirm");
+Check(HasText("已有同名工作区"), "Duplicate workspace title accepted");
+Fill("workspace-title", "  测试别名  ");
+Press("folder-confirm");
+var sidebarPrefs = new DesktopPreferences(sandbox.Settings);
+Check(sidebarPrefs.WorkspaceTitles[localFeed] == "测试别名" &&
+    sidebarPrefs.ListMode == DougongDesktop.Ui.Core.SessionListMode.WorkspaceTree, "Workspace alias or tree mode lost");
+Click(GroupNamed("测试别名"));
+Fill("session-query", "测试别名");
+Check(HasText("父目录会话") && !HasText("子目录会话"), "Alias search failed inside collapsed tree");
+Press("session-clear");
+Click(GroupNamed("测试别名"));
+ChooseContext(GroupNamed("测试别名"), "从侧栏移除");
+Press("folder-cancel");
+Check(HasText("测试别名") && !app.Preferences.DeletedWorkspaces.Contains(localFeed), "Cancel removed workspace");
+ChooseContext(GroupNamed("测试别名"), "从侧栏移除");
+Press("folder-confirm");
+sidebarPrefs = new DesktopPreferences(sandbox.Settings);
+Check(sidebarPrefs.DeletedWorkspaces.Contains(localFeed) && !sidebarPrefs.WorkspaceTitles.ContainsKey(localFeed) &&
+    !sidebarPrefs.RecentWorkspaces.Contains(localFeed) && HasText("未分组") && HasText("父目录会话") &&
+    HasText("子目录会话") && Directory.Exists(alternate) && File.ReadAllText(sandbox.Settings).Contains("unrelatedSetting"),
+    "Workspace removal lost sessions, descendants, files or preferences");
+app.Preferences.RememberWorkspace(localFeed);
+Press("session-mode");
+Check(!new DesktopPreferences(sandbox.Settings).DeletedWorkspaces.Contains(localFeed), "Reopening did not restore workspace");
+double PaneWidth(string id) => Find(e => e.Id == id).GetBoundingClientRect().Width;
+double LeftWidth() => PaneWidth("workspace-sidebar");
+double RightWidth() => PaneWidth("workspace-right-dock");
+double CenterWidth() => PaneWidth("workspace-center");
+Element Grip(int i) => Elements(host.Root.RootElement).Where(e => e.GetAttribute("data-slot") == "arc-resizable-handle").ElementAt(i);
+void DragGrip(int index, float delta)
+{
+    var rect = Grip(index).GetBoundingClientRect();
+    void Pointer(RawPointerEventType type, float move, int ms) =>
+        window.SendPointer(new RawPointerEvent(type, PointerType.Mouse, 1,
+            new Point(rect.X + rect.Width / 2 + move, rect.Y + rect.Height / 2),
+            type == RawPointerEventType.Move ? PointerButtons.None : PointerButtons.Left,
+            type == RawPointerEventType.Up ? PointerButtons.None : PointerButtons.Left,
+            KeyModifiers.None, TimeSpan.FromMilliseconds(ms)));
+    Pointer(RawPointerEventType.Down, 0, 1000);
+    Pointer(RawPointerEventType.Move, delta, 1030);
+    Frame();
+    Pointer(RawPointerEventType.Up, delta, 1060);
+    Frame();
+}
+string Widths() => $"left={LeftWidth()} center={CenterWidth()} dock={RightWidth()}";
+Check(Math.Abs(LeftWidth() - 280) < 2 && RightWidth() >= 300, Widths());
+var initialDock = RightWidth();
+Grip(0).Focus();
+Shortcut(PhysicalKey.ArrowRight, KeyModifiers.None);
+Check(LeftWidth() > 300, "Keyboard resize failed " + Widths());
+Shortcut(PhysicalKey.ArrowLeft, KeyModifiers.None);
+DragGrip(0, 32);
+Check(Math.Abs(LeftWidth() - 312) < 2, "Sidebar resize failed " + Widths());
+DragGrip(1, 90);
+Check(Math.Abs(RightWidth() - initialDock + 90) < 2, "Dock resize failed " + Widths());
+var savedRight = RightWidth();
+Press("dock-maximize");
+Check(RightWidth() > savedRight + 50 && CenterWidth() >= 399 && HasText("还原右栏"), "Maximize failed " + Widths());
+Press("dock-maximize");
+Check(Math.Abs(RightWidth() - savedRight) < 2, "Restore failed " + Widths());
+Press("dock-maximize");
+Press("workspace-toggle-dock");
+Check(CenterWidth() > 990, "Hidden dock still takes space " + Widths());
+Press("workspace-toggle-dock");
+Check(Math.Abs(RightWidth() - savedRight) < 2 && HasText("最大化右栏"), "Hide lost prior size " + Widths());
+window.Resize(new Size(900, 720), 1);
+Frame();
+Check(CenterWidth() > 570 && RightWidth() < 2, "Narrow window did not release dock " + Widths());
+window.Resize(options.Size, 1);
+Frame();
+Check(Math.Abs(RightWidth() - savedRight) < 2, "Window resize overwrote preferred width " + Widths());
+host.Mount(new ArcProbePage { ViewModel = model });
+Frame();
+var storedLayout = new DesktopPreferences(sandbox.Settings);
+Check(storedLayout.SidebarWidth == 312 && Math.Abs(storedLayout.RightbarWidth.GetValueOrDefault() - savedRight) < 2,
+    "Layout not flushed on unmount");
+Check(appMenu.Menu == null, "Workspace menu survived unmount");
+host.Mount(app.CreateWorkspaceView(workspace));
+Frame();
+Check(Math.Abs(LeftWidth() - 312) < 2 && Math.Abs(RightWidth() - savedRight) < 2, "Remount failed " + Widths());
+Check(appMenu.FindItem("视图/命令面板") != null, "Preconfigured menu bar failed on remount");
+Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
+window.Close();
+Console.WriteLine("AwAUI HEADLESS: workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+return;
+
+void SelectSession(string title) =>
+    Click(Find(e => e.HasClass("session-button") && e.TextContent?.Contains(title, StringComparison.Ordinal) == true));
+
+void Tab(string id) => Click(Find(e => e.Role == Role.Tab && e.GetAttribute("data-pane-id") == id));
+
+static SessionOpenedEvent OpenReply(OpenSessionCommand command, string title, string path, long sequence) =>
+    new() { Sequence = sequence, RequestId = command.RequestId, Snapshot = new(command.SessionId, title, path, sequence, [], false, "Test") };
+
+void Frame()
+{
+    platform.RunFrame();
+    platform.RunFrame();
+}
+
+void Click(Element element, PointerButtons button = PointerButtons.Left)
+{
+    var rect = element.GetBoundingClientRect();
+    if (element.GetScrollContainer() is { } scroll && (rect.Y < 0 || rect.Bottom > options.Size.Height))
+    {
+        _ = scroll.ScrollTo(0, scroll.OffsetY + rect.Y - scroll.ViewportSize.Height / 2, ScrollAnimation.Instant);
+        Frame();
+        rect = element.GetBoundingClientRect();
+    }
+    Check(rect.Y >= 0 && rect.Bottom <= options.Size.Height, $"Click target outside viewport: {rect} (viewport {host.Root.ViewportSize})");
+    var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+    window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, center,
+        button, button, KeyModifiers.None, TimeSpan.Zero));
+    window.SendPointer(new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1, center,
+        button, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(1)));
+    Frame();
+}
+
+Color ProbeBackground()
+{
+    var style = Find(element => element.Id == "arc-probe").ComputedStyle!;
+    return style.ResolveColor(style.BackgroundColor);
+}
+
+string? Theme() => host.Root.RootElement.GetAttribute("data-arc-theme");
+bool HasText(string value) => Elements(host.Root.RootElement)
+    .Any(element => element.TextContent?.Contains(value, StringComparison.Ordinal) == true);
+Element Find(Func<Element, bool> predicate) => Elements(host.Root.RootElement).First(predicate);
+
+static IEnumerable<Component> Owners(Element element)
+{
+    for (var owner = element.Owner; owner is not null; owner = owner.ParentComponent)
+        yield return owner;
+}
+
+static IEnumerable<Element> Elements(Element root)
+{
+    yield return root;
+    foreach (var child in root.Children)
+    foreach (var descendant in Elements(child))
+        yield return descendant;
+}
+
+static void Check(bool condition, string reason)
+{
+    if (!condition) throw new InvalidOperationException(reason);
+}

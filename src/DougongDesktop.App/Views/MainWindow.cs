@@ -53,7 +53,13 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
     /// <summary>外壳实例。构造后不为 null。</summary>
     private AppShell Shell { get; } = null!;
-    private readonly EngineClient _engine = new(log: msg => Console.Error.WriteLine($"[ui] {msg}"));
+    private readonly EngineClient _engine = new(
+        log: msg => Console.Error.WriteLine($"[ui] {msg}"),
+        dispatch: callback =>
+        {
+            if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) callback();
+            else Avalonia.Threading.Dispatcher.UIThread.Post(callback);
+        });
     private readonly Dictionary<string, IDisposable> _handles = new(StringComparer.Ordinal);
     private string? _connectionDetail;
 

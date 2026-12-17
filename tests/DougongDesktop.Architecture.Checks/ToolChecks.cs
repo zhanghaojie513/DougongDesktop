@@ -118,7 +118,13 @@ internal static class ToolChecks
             long sequence = 0;
             await using var session = new SessionRuntime("s", "回归", workspace.FullName, recorder, null, () => ++sequence);
             var events = new List<ServerEvent>();
-            Task Emit(ServerEvent evt) { events.Add(evt); return Task.CompletedTask; }
+            var completedWhileBusy = false;
+            Task Emit(ServerEvent evt)
+            {
+                if (evt is TurnCompletedEvent && session.IsRunning) completedWhileBusy = true;
+                events.Add(evt);
+                return Task.CompletedTask;
+            }
 
             await session.RunTurnAsync("/check-user-skill 检查发布", Emit, default, inject ? null : skill);
             if (recorder.Inputs.Count != 1 || !recorder.Inputs[0].Contains(body) || !recorder.Inputs[0].Contains("检查发布"))
@@ -128,6 +134,7 @@ internal static class ToolChecks
 
             await File.WriteAllTextAsync(file, content.Replace("user-invocable: true", "user-invocable: false"));
             await session.RunTurnAsync("/check-user-skill", Emit, default, skill);
+            if (completedWhileBusy) return "回合完成通知早于运行状态释放，队列无法立即启动下一轮";
             if (recorder.Inputs.Count != 1 || events.OfType<TurnCompletedEvent>().Last().Status != TurnStatus.Failed)
                 return "Skill 禁用用户调用后仍然进入模型回合";
 
@@ -2348,6 +2355,14 @@ internal static class ToolChecks
                 if (voiceSvc.AreAllSenseVoiceAssetsVerified())
                     return "下载前 SenseVoice 模型不应已校验通过";
                 long vSeq = 10;
+                var cancelled = await voiceSvc.PrepareSenseVoiceAsync(vPrefix.TrimEnd('/'), () => ++vSeq, progress =>
+                {
+                    if (progress is { RequestId: "vp-cancel", Preparing: true }) voiceSvc.CancelPrepare();
+                    return Task.CompletedTask;
+                }, "vp-cancel");
+                if (cancelled is not { RequestId: "vp-cancel", Preparing: false, SenseVoiceModelsCached: false, Error: null }
+                    || cancelled.PrepareMessage?.Contains("已取消", StringComparison.Ordinal) != true)
+                    return "语音模型准备取消后没有返回正确的终态";
                 var prepEvt = await voiceSvc.PrepareSenseVoiceAsync(vPrefix.TrimEnd('/'), () => ++vSeq, null, "vp-1");
                 if (!string.IsNullOrEmpty(prepEvt.Error) || !prepEvt.SenseVoiceModelsCached || !voiceSvc.AreAllSenseVoiceAssetsVerified())
                     return $"VoiceInputService SenseVoice 下载校验失败：cached={prepEvt.SenseVoiceModelsCached}, err={prepEvt.Error}";
@@ -2365,7 +2380,7 @@ internal static class ToolChecks
             // 18. 实验性插件 computer-use：IPC 往返 + 敏感应用硬拒绝 + 按应用授权/撤销 + macOS 真实 DougongComputerUse.app RPC + 多模态截图注入
             ClientCommand[] cuaCmds =
             [
-                new GetCuaStatusCommand { RequestId = "cua-1" },
+                new GetCuaStatusCommand { RequestId = "cua-1", IncludeRunningApps = true },
                 new OpenCuaPrivacySettingsCommand { RequestId = "cua-2", Pane = "accessibility" },
                 new SetCuaAppAuthorizationCommand { RequestId = "cua-3", BundleId = "com.apple.finder", AppName = "访达", Authorized = true },
             ];
@@ -2385,11 +2400,12 @@ internal static class ToolChecks
                 HelperReady = true,
                 AccessibilityGranted = false,
                 ScreenRecordingGranted = false,
+                RunningApps = [new("com.apple.finder", "访达")],
                 AuthorizedApps = [new CuaAppAuthorizationInfo("com.apple.finder", "访达", "always", DateTimeOffset.UtcNow)],
             };
             var cuaEvtWire = System.Text.Json.JsonSerializer.Serialize(cuaEvt, DesktopProtocol.Json);
             if (System.Text.Json.JsonSerializer.Deserialize<ServerEvent>(cuaEvtWire, DesktopProtocol.Json) is not CuaStatusEvent rtCuaEvt
-                || rtCuaEvt.AuthorizedApps.Count != 1)
+                || rtCuaEvt.AuthorizedApps.Count != 1 || rtCuaEvt.RunningApps.Single().BundleId != "com.apple.finder")
                 return "CuaStatusEvent IPC 往返失败";
 
             await using (var cuaSvc = new ComputerUseService(Path.Combine(tmpRoot, "cua-data")))
@@ -2398,12 +2414,46 @@ internal static class ToolChecks
                     || !ComputerUseService.IsBlockedBundleId("com.apple.keychainaccess"))
                     return "ComputerUseService 未拦截密码管理器敏感 BundleId";
 
+                var storeRoot = Path.Combine(tmpRoot, "cua-data");
+                const string appId = "com.example.notes";
+                cuaSvc.GrantAppAuthorization(null, appId, "Notes", persistent: true);
+                await using (var persisted = new ComputerUseService(storeRoot))
+                {
+                    if (!persisted.IsAppAuthorized("other", appId))
+                        return "长期授权未持久化";
+                }
+                cuaSvc.GrantAppAuthorization("s-cua", appId, "Notes", persistent: false);
+                cuaSvc.RevokeAppAuthorization(appId.ToUpperInvariant());
+                await using (var revoked = new ComputerUseService(storeRoot))
+                {
+                    if (revoked.IsAppAuthorized("other", appId) || cuaSvc.IsAppAuthorized("s-cua", appId))
+                        return "长期授权与会话授权未一起撤销";
+                }
+                var invalidStore = Path.Combine(tmpRoot, "cua-invalid");
+                File.WriteAllText(invalidStore, "file");
+                await using (var unavailable = new ComputerUseService(invalidStore))
+                {
+                    try
+                    {
+                        unavailable.GrantAppAuthorization(null, appId, "Notes", persistent: true);
+                        return "授权保存失败未报告";
+                    }
+                    catch (IOException) { }
+                    if (unavailable.IsAppAuthorized("s-cua", appId))
+                        return "保存失败的授权仍然生效";
+                }
+
                 var cuaToolDenied = new ComputerUseTool(cuaSvc, "s-cua", tmpRoot, askUserQuestion: null);
                 if (OperatingSystem.IsMacOS())
                 {
                     var cuaStatus = await cuaSvc.GetStatusAsync(1, "cua-s");
                     if (!cuaStatus.Supported || !cuaStatus.HelperReady)
                         return $"macOS DougongComputerUse.app 辅助应用未就绪：{cuaStatus.Error}";
+
+                    var choices = await cuaSvc.GetStatusAsync(2, "cua-apps", includeRunningApps: true);
+                    if (cuaStatus.RunningApps.Count != 0 || choices.RunningApps.Count == 0 ||
+                        choices.RunningApps.Any(app => ComputerUseService.IsBlockedBundleId(app.BundleId)))
+                        return $"电脑操作应用选择列表异常 {choices.Error}";
 
                     // 真实调用 Swift Helper 枚举运行中的应用
                     var listAppsRes = await cuaToolDenied.ExecuteAsync(Inv("computer_use", new { action = "list_apps" }), CancellationToken.None);

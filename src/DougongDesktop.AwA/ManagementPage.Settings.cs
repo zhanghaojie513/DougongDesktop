@@ -1,0 +1,150 @@
+using AwA.Arc;
+using AwAUI.UI;
+using DougongDesktop.Presentation;
+
+namespace DougongDesktop.AwAFrontend;
+
+public sealed partial class ManagementPage
+{
+    private string? _profile;
+    private bool _custom;
+    private IReadOnlyList<ProviderModelEntry> _models = [];
+
+    private void Appearance(List<Node> content)
+    {
+        void Save(ProbeAppearance appearance, bool reduced)
+        {
+            try { Preferences.Save(appearance, reduced); Status("已保存"); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            { Status("无法写入界面偏好，请检查 ui.json"); }
+        }
+        Node Theme(string title, ProbeAppearance value) =>
+            Btn(title, () => Save(value, Preferences.Reduced), "theme-" + value, Preferences.Appearance == value);
+        content.Add(Block("主题", Row(Theme("跟随系统", ProbeAppearance.System), Theme("浅色", ProbeAppearance.Light),
+            Theme("深色", ProbeAppearance.Dark)),
+            new Switch { Id = "reduce-motion", Label = "减少动态效果", Checked = Preferences.Reduced,
+                CheckedChanged = value => Save(Preferences.Appearance, value) }));
+    }
+
+    private void Settings(List<Node> content)
+    {
+        switch (_data)
+        {
+            case ProviderConfigEvent provider:
+                Providers(content, provider.Config);
+                break;
+            case PermissionPresetListedEvent permissions:
+                content.Add(Note("全局默认权限 · " + permissions.State.CurrentName));
+                foreach (var option in permissions.State.Options)
+                    content.Add(Block(option.Name, Note(option.Description ?? ""),
+                        Confirm(option.Key, "切换到" + option.Name, () =>
+                            Send(new SwitchPermissionPresetCommand { RequestId = Id(), Key = option.Key }), !option.Selectable || option.Key == permissions.State.CurrentKey)));
+                break;
+            case AgentPresetsListedEvent presets:
+                content.Add(Block("新建预设", Field("preset-name", "名称"), Field("preset-prompt", "系统提示", multiline: true),
+                    Btn("保存预设", () =>
+                    {
+                        if (Get("preset-name") == "" || Get("preset-prompt") == "") { Status("请填写名称和系统提示"); return; }
+                        Send(new SaveAgentPresetCommand { RequestId = Id(),
+                            Preset = new(Id(), Get("preset-name"), "", Get("preset-prompt")) });
+                    }, "save-preset", true, Busy)));
+                foreach (var preset in presets.Presets)
+                {
+                    bool active = preset.Id == presets.ActivePresetId || preset.IsActive;
+                    var actions = new List<Node> { Btn(active ? "取消激活" : "激活", () =>
+                        Send(new ActivateAgentPresetCommand { RequestId = Id(), Id = active ? null : preset.Id }), disabled: Busy) };
+                    if (!preset.IsBuiltIn) actions.Add(Confirm(preset.Id, "删除", () =>
+                        Send(new DeleteAgentPresetCommand { RequestId = Id(), Id = preset.Id })));
+                    content.Add(Block(preset.Name, Note(preset.Description), Row([.. actions])));
+                }
+                break;
+            case MemoriesListedEvent memory:
+                content.Add(Block("新增偏好记忆", Field("memory-key", "名称"), Field("memory-value", "内容", multiline: true),
+                    Row(Btn("保存为个人记忆", () => SaveMemory(false), "save-memory", true, Busy),
+                        Btn("保存到当前工作区", () => SaveMemory(true), disabled: Busy))));
+                foreach (var item in memory.Items.Where(x => x.IsActive))
+                    content.Add(Block(item.Key, Note(item.Scope), new Text(item.Value), Confirm(item.ArtifactId, "停用", () =>
+                        Send(new DeleteMemoryCommand { RequestId = Id(), ArtifactId = item.ArtifactId, Workspace = Model.Workspace }))));
+                break;
+        }
+    }
+
+    private void SaveMemory(bool local)
+    {
+        if (Get("memory-key") == "" || Get("memory-value") == "") { Status("请填写名称和内容"); return; }
+        Send(new SaveMemoryCommand { RequestId = Id(), Key = Get("memory-key"), Value = Get("memory-value"),
+            Scope = local ? "workspace" : "user", Workspace = Model.Workspace });
+    }
+
+    private void LoadProvider(ProviderConfigSnapshot config)
+    {
+        var active = config.Profiles?.FirstOrDefault(x => x.ProviderId == config.ActiveProviderId);
+        Edit(config.ActiveProviderId, active?.DisplayName ?? config.ActiveProviderId ?? "", config.BaseUrl,
+            config.Protocol, config.Model, active?.IsCustom == true, active?.CustomModels);
+    }
+
+    private void Edit(string? id, string name, string url, string protocol, string? model, bool custom,
+        IReadOnlyList<ProviderModelEntry>? models = null)
+    {
+        _fields.Clear();
+        _confirm = null;
+        _profile = id;
+        _custom = custom;
+        _models = models ?? [];
+        _fields["provider-name"] = name;
+        _fields["provider-url"] = url;
+        _fields["provider-model"] = model ?? "";
+        _fields["protocol"] = protocol;
+        Status("");
+    }
+
+    private void Providers(List<Node> content, ProviderConfigSnapshot config)
+    {
+        var profiles = config.Profiles ?? [];
+        var selected = profiles.FirstOrDefault(x => x.ProviderId == _profile);
+        content.Add(Note(config.IsConfigured ? $"当前使用 {config.ActiveProviderId} · {config.Model}" : "尚未配置模型服务"));
+        var choices = new List<Node>();
+        foreach (var profile in profiles)
+            choices.Add(Btn(profile.DisplayName ?? profile.ProviderId, () => Edit(profile.ProviderId,
+                profile.DisplayName ?? profile.ProviderId, profile.BaseUrl, profile.Protocol, profile.DefaultModel,
+                profile.IsCustom, profile.CustomModels), primary: profile.ProviderId == _profile, disabled: Busy));
+        choices.Add(Btn("新增自定义", () => Edit("custom-" + Id()[..12], "", "", "openai", null, true), "provider-new", disabled: Busy));
+        content.Add(Row([.. choices]));
+        Node Protocol(string name, string value) => Btn(name, () => { _fields["protocol"] = value; Refresh(); },
+            "protocol-" + value, Get("protocol") == value, Busy);
+        var fields = new List<Node>();
+        if (_custom) fields.Add(Field("provider-name", "显示名称"));
+        fields.Add(Row(Protocol("OpenAI", "openai"), Protocol("Anthropic", "anthropic"), Protocol("Responses", "responses")));
+        fields.Add(Field("provider-url", "服务地址"));
+        fields.Add(Field("provider-model", "默认模型"));
+        fields.Add(Field("provider-key", selected?.HasApiKey == true || (_profile == config.ActiveProviderId && config.HasApiKey)
+            ? "API Key（已配置，留空保留）" : "API Key", secret: true));
+        var actions = new List<Node> { Btn("保存并应用", () => SaveProvider(false), "provider-save", true, Busy),
+            Btn("获取模型", () => Send(new FetchProviderModelsCommand { RequestId = Id(), ProviderId = _profile,
+                Protocol = Get("protocol"), BaseUrl = Get("provider-url"), ApiKey = Optional("provider-key") }), "provider-fetch", disabled: Busy) };
+        if (selected is not null)
+        {
+            actions.Add(Confirm("clear", "清除密钥", () => SaveProvider(true)));
+            actions.Add(Confirm("delete", "删除档案", () => Send(new DeleteProviderProfileCommand
+                { RequestId = Id(), ProviderId = selected.ProviderId })));
+        }
+        fields.Add(Row([..actions]));
+        if (_models.Count > 0)
+            fields.Add(Row([.._models.Select(model => Btn(model.Id, () => { _fields["provider-model"] = model.Id; Refresh(); }, disabled: Busy))]));
+        content.Add(Block(_custom ? "自定义服务" : Get("provider-name") is { Length: > 0 } name ? name : "模型服务", [..fields]));
+        if (config.BuiltInProviders is { Count: > 0 } builtIns)
+            content.Add(Block("其他内置服务", Row([..builtIns.Where(x => profiles.All(p => p.ProviderId != x.ProviderId))
+                .Select(x => Btn(x.DisplayName ?? x.ProviderId, () => Edit(x.ProviderId, x.DisplayName ?? x.ProviderId,
+                    x.BaseUrl, x.Protocol, x.DefaultModel, false, x.DefaultModels), disabled: Busy))])));
+    }
+
+    private void SaveProvider(bool clear)
+    {
+        if (!Uri.TryCreate(Get("provider-url"), UriKind.Absolute, out var url) || url.Scheme is not ("https" or "http") ||
+            Get("provider-model") == "" || (_custom && Get("provider-name") == ""))
+        { Status("请填写有效的 HTTP 或 HTTPS 地址、模型和服务名称"); return; }
+        Send(new UpdateProviderConfigCommand { RequestId = Id(), ProviderId = _profile, DisplayName = Optional("provider-name"),
+            IsCustom = _custom, BaseUrl = Get("provider-url"), Protocol = Get("protocol"), Model = Get("provider-model"),
+            ApiKey = clear ? null : Optional("provider-key"), ClearApiKey = clear });
+    }
+}

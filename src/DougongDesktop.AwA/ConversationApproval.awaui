@@ -1,0 +1,24 @@
+<Card>
+    <CardHeader><CardTitle>审批 · @Request.ToolName</CardTitle></CardHeader>
+    <CardContent>
+        <text>@Request.Summary</text>
+        <text>@Request.ArgumentsJson</text>
+        <div class="approval-actions">
+            <Button @onclick="Allow">仅允许本次</Button>
+            <Button Variant="ButtonVariant.Secondary" @onclick="AllowSession">本会话允许</Button>
+            <Button Variant="ButtonVariant.Secondary" @onclick="Deny">拒绝</Button>
+            <Button Variant="ButtonVariant.Secondary" @onclick="DenyAndStop">拒绝并停止</Button>
+        </div>
+    </CardContent>
+</Card>
+<style>
+    .approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+</style>
+@code {
+    public ApprovalRequest Request { get; set; } = null!;
+    public ConversationWorkspace Workspace { get; set; } = null!;
+    private void Allow() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowOnce);
+    private void AllowSession() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowForSession);
+    private void Deny() => Workspace.Approve(Request.RequestId, ApprovalDecision.Deny);
+    private void DenyAndStop() => Workspace.Approve(Request.RequestId, ApprovalDecision.DenyAndStop);
+}

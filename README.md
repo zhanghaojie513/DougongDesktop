@@ -6,7 +6,7 @@
 
 **Dougong SDK 的原生桌面参考宿主 · 兼容 DSH 与原生 `.NET / NuGet` 双插件生态的 AI 工作台**
 
-<sub>基于 .NET 11 · Avalonia 12 · TKCode.Arc 构建的跨平台原生桌面客户端</sub>
+<sub>基于 .NET 11 · AwAUI · AwA.Arc 的跨平台原生桌面客户端</sub>
 
 <br>
 
@@ -45,7 +45,7 @@ Agent 运行时不应只停留在 CLI。
 
 一套桌面端同时承载两种插件体系：
 
-- **原生 `.NET / NuGet (.nupkg)` 全栈插件**：单包同时提供后端 C# AI 工具 / 提示词 / `SKILL.md` 技能，以及前端原生 Avalonia UI 面板与右键菜单，独立可回收 ALC 热加载；
+- **原生 `.NET / NuGet (.nupkg)` 全栈插件**：单包同时提供后端 C# AI 工具 / 提示词 / `SKILL.md` 技能，以及前端 AwA.Arc 面板与右键菜单，独立可回收 ALC 热加载；
 - **DSH 组合包插件**：通过内嵌 Node Cordis Sidecar 与离线 React 19 WebView，直接运行 DSH 社区插件与市场生态。
 
 </td>
@@ -76,7 +76,7 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 
 | 插件生态 | 技术栈 | 能力范围 | 热加载与隔离机制 |
 |---|---|---|---|
-| **斗拱原生 `.nupkg` 全栈插件** | C# (`net11.0`) + `DougongDesktop.Framework` + 可选 Avalonia (`DougongDesktop.Ui.Core`) | 后端 `IDesktopAgentExtension`（C# `IAgentTool`、`ISystemPromptSection`、随包 `skills/*/SKILL.md` 与 `/slash` 命令）+ 前端 `IDesktopUiExtension`（右栏 Tab / 主区面板 / 底条 / 浮层）+ `IContextMenuContributor` | 前后端各自在独立可回收 `AssemblyLoadContext` 中热加载与卸载，支持文件变更自动刷新与单插件故障隔离 |
+| **斗拱原生 `.nupkg` 全栈插件** | C# (`net11.0`) + `DougongDesktop.Framework` + 可选 AwAUI (`DougongDesktop.AwA.Extensions`) | 后端 `IDesktopAgentExtension`（C# `IAgentTool`、`ISystemPromptSection`、随包 `skills/*/SKILL.md` 与 `/slash` 命令）+ 前端 `IAwAUiExtension`（右栏 Tab / 主区面板 / 底条 / 浮层）+ `IContextMenuContributor` | 前后端各自在独立可回收 `AssemblyLoadContext` 中热加载与卸载，支持包安装、手动重载和卸载 |
 | **DSH 组合包插件** | Node ESM + Cordis 4 + 离线 React 19 WebView | 兼容 `dsh-context`、`dsh-image-gen` 等 DSH 插件包；内置 25+ 宿主服务（`tools` / `skills` / `systemPrompt` / `sessionProjections` / `sessions` / `sessionQuery` / `attachments` / `credentials` / `connection.fetch` / `webServer` / `storageDomain` 等）与全槽位 WebView 视图 | 独立 Node Sidecar 进程隔离；插件升级/卸载自动重启 Sidecar 清理模块图，支持插件市场搜索与一键安装 |
 
 ### 3. 高完成度桌面工作台体验
@@ -103,13 +103,13 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
-│  DougongDesktop.App                       Avalonia 12 + TKCode.Arc   │
-│  桌面 UI 进程 · JIT · 加载前端 IDesktopUiExtension / 右键菜单插件        │
+│  DougongDesktop.AwA.Desktop               AwAUI + AwA.Arc            │
+│  桌面 UI 进程 · JIT · 会话、Dock、设置与插件管理                      │
 └──────────────────┬─────────────────────────────┬─────────────────────┘
                    │                             │
                    ▼                             ▼
 ┌─────────────────────────────────┐   ┌────────────────────────────────┐
-│  DougongDesktop.Ui.Core         │   │  DougongDesktop.Ipc            │
+│  DougongDesktop.AwA.Extensions  │   │  DougongDesktop.Ipc            │
 │  纯 UI 扩展契约 · Slot · ALC     │   │  自持协议契约 · NDJSON over TCP │
 │  （零 SDK 依赖）                 │   │  （仅依赖 BCL，零外部包）        │
 └─────────────────────────────────┘   └────────────────▲───────────────┘
@@ -152,11 +152,18 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 ### 启动应用
 
 ```bash
-# 直接构建并运行桌面端（启动时自动拉起本地 AgentHost 引擎与 Sidecar）
-dotnet run --project src/DougongDesktop.App -c Release
+# macOS
+bash scripts/run-awaui-macos.sh
+
+# Windows / Linux
+dotnet run --project src/DougongDesktop.AwA.Desktop -c Release
 ```
 
-首次启动后，点击左下角 **「设置 → 提供商」** 添加任意兼容 `OpenAI` / `Anthropic` / `OpenAI Responses` 协议的模型服务（服务地址、模型名、API Key）即可开始对话；客户端不内置云端账号体系，所有配置与密钥均保存在本地。
+默认打开 AwA.Arc 会话工作台，自动连接本地 AgentHost。选择工作区后即可新建会话。右栏提供文件、改动、计划、参考资料、终端和浏览器。详见[迁移与验证说明](docs/awaui-migration.md)。
+
+首次使用时，在左下角「设置 → 模型提供商」中选择内置服务或新增自定义服务，填写地址、模型和 API Key，点击「保存并应用」。也可使用下方环境变量。
+
+「插件管理」可管理 DSH 组合包、内置与实验性插件、MCP 连接器和 NuGet 原生包。依赖 Avalonia 的插件自带界面仍需通过 `dotnet run --project src/DougongDesktop.App -c Release` 打开兼容宿主。
 
 <details>
 <summary><b>高级：使用环境变量覆盖引擎配置（可选）</b></summary>
@@ -182,7 +189,7 @@ dotnet run --project src/DougongDesktop.App -c Release
 # Release 构建（开启 TreatWarningsAsErrors，要求 0 警告 / 0 错误）
 dotnet build DougongDesktop.slnx -c Release
 
-# 运行全部 5 套确定性回归测试 + 正向/反证守卫（不联网、不依赖模型密钥）
+# 运行全部 6 套确定性回归测试 + 正向/反证守卫（不联网、不依赖模型密钥）
 bash scripts/all-checks.sh
 ```
 
@@ -190,10 +197,19 @@ bash scripts/all-checks.sh
 
 ```bash
 dotnet run --project tests/DougongDesktop.Architecture.Checks -c Release
+dotnet run --project tests/DougongDesktop.AwA.Headless.Checks -c Release
 dotnet run --project tests/DougongDesktop.Ui.Headless.Checks -c Release
 dotnet run --project tests/DougongDesktop.ProjectMemory.Checks -c Release
 dotnet run --project tests/DougongDesktop.TaskContext.Checks -c Release
 dotnet run --project tests/DougongDesktop.TaskHandoff.Checks -c Release
+
+# 插件原生窗口验证，按系统选择一条命令，需要 Node.js 20+
+# Windows 桌面，需安装 Microsoft Edge WebView2 Runtime
+node tests/DougongDesktop.AwA.WebView.Checks/check.mjs
+# Ubuntu 24.04，需安装 WebKitGTK 4.1 和 Xvfb，详见 docs/awaui-migration.md
+dbus-run-session -- xvfb-run -a node tests/DougongDesktop.AwA.WebView.Checks/check.mjs
+# macOS 图形桌面
+bash scripts/check-awaui-webview-macos.sh
 ```
 
 ### 调试工具（仅开发期）
@@ -214,8 +230,8 @@ dotnet run --project tests/DougongDesktop.TaskHandoff.Checks -c Release
    - `CreateTools(context)` → 注册 C# `IAgentTool`（自动接入审批与路径策略守卫）；
    - `CreatePromptSections(context)` → 注入 `ISystemPromptSection`；
    - 在 `.csproj` 中打包 `<None Include="skills/**" Pack="true" PackagePath="skills" />`，即可随包注入 `SKILL.md` 技能与 `/slash` 命令。
-2. **前端原生 UI 扩展（可选）**：引用 `DougongDesktop.Ui.Core.dll` 与 `Avalonia`（`ExcludeAssets="runtime"`），实现 `IDesktopUiExtension`（挂载至 `rightdock.tabs` / `main` / `shell.bottom` / `shell.overlay`）与可选 `IContextMenuContributor`。
-3. **打包与热安装**：执行 `dotnet pack -c Release` 生成 `.nupkg`，在 **「插件」页** 选择本地安装或在创造模式调用 `plugin_manager(action: "install_nupkg")`——无需重启，前后端均会立即热加载。
+2. **前端 UI 扩展（可选）**。参考[目标查看器示例](samples/SampleAwAPlugin/SampleExtension.cs)，实现 `IAwAUiExtension`，返回用 AwA.Arc 构建的面板。实现 `IContextMenuContributor` 后，可为文件、消息、会话和工作区提供右键操作。
+3. **打包与安装**。运行 `dotnet pack samples/SampleAwAPlugin -c Release`，在「插件管理 → NuGet 原生包 → 选择本地 .nupkg」中选择生成的包。确认安装后即可使用。手动替换 DLL 后点击「重新加载扩展」。插件在宿主进程中执行，请仅安装可信来源的包。
 
 > 完整的最小可编译模板与契约查询可在创造模式中调用 `skill("dsh-doc")` 与 `cordis_inspect` 直接获取。
 
@@ -228,8 +244,14 @@ src/
 ├── DougongDesktop.Ipc/             纯 IPC 协议契约（NDJSON over TCP，零外部依赖）
 ├── DougongDesktop.Framework/       SDK 装配层、内置插件工具、NativeAgentExtensionLoader
 ├── DougongDesktop.AgentHost/       独立引擎宿主进程 + dsh-sidecar (Node Cordis / React 19 WebView)
-├── DougongDesktop.Ui.Core/         UI 扩展契约、SlotRegistry、ContextMenuRegistry、NuGet 安装器
-└── DougongDesktop.App/             Avalonia 12 + TKCode.Arc 原生桌面应用
+├── DougongDesktop.Ui.Core/         Avalonia 兼容契约和旧版槽位
+├── DougongDesktop.Packages/        共享 NuGet 安装、市场检索与菜单注册表
+├── DougongDesktop.Client/          引擎客户端与 PTY
+├── DougongDesktop.Presentation/    会话与参考资料状态
+├── DougongDesktop.AwA.Extensions/  AwAUI 插件入口与面板契约
+├── DougongDesktop.AwA/             AwA.Arc 页面与 Dock
+├── DougongDesktop.AwA.Desktop/     默认桌面宿主
+└── DougongDesktop.App/             Avalonia 兼容宿主
 
 tests/
 ├── DougongDesktop.Architecture.Checks/   架构边界守卫、工具/插件/协议全链路验证（含 --break 反证）

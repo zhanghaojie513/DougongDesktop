@@ -1,0 +1,80 @@
+@using AwAUI.WebView
+<div id="dock-browser" class="browser">
+    <div class="actions">
+        <Button Variant="ButtonVariant.Ghost" Disabled="@(!CanBack)" @onclick="Back">后退</Button>
+        <Button Variant="ButtonVariant.Ghost" Disabled="@(!CanForward)" @onclick="Forward">前进</Button>
+        <Button Variant="ButtonVariant.Ghost" @onclick="Reload">刷新</Button>
+    </div>
+    <div class="actions">
+        <Input Id="dock-browser-address" Class="address" Value="@Address" ValueChanged="Edit" Placeholder="https://…" />
+        <Button Class="dock-browser-go" @onclick="Navigate">打开</Button>
+    </div>
+    @if (Status is { } status)
+    {
+        <text>@status</text>
+    }
+    @if (Controller is { } controller)
+    {
+        <WebView Controller="@controller" AutoFreezeOnOverlay="true" Class="surface" />
+    }
+</div>
+<style>
+    .browser { height: 100%; display: flex; flex-direction: column; gap: 6px; padding: 6px; }
+    .actions { display: flex; align-items: center; gap: 4px; }
+    .address { flex: 1; min-width: 0; }
+    .surface { flex: 1; min-height: 0; min-width: 0; }
+</style>
+@code {
+    private readonly State<WebViewController?> _controller = new((WebViewController?)null);
+    private readonly State<string> _address = new("");
+    private readonly State<string?> _status = new((string?)null);
+    private readonly State<int> _version = new(0);
+    private WebViewController? Controller => _controller.Value;
+    private string Address => _address.Value;
+    private string? Status => _status.Value;
+    private bool CanBack { get { _ = _version.Value; return Controller?.CanGoBack == true; } }
+    private bool CanForward { get { _ = _version.Value; return Controller?.CanGoForward == true; } }
+
+    private void Edit(string value) => _address.Value = value;
+
+    public Action<WorkspaceBrowser>? Mounted { get; set; }
+    protected override void OnMount() => Mounted?.Invoke(this);
+    public void Open(string address)
+    {
+        if (!IsMounted) return;
+        Edit(address);
+        Navigate();
+    }
+
+    private void Navigate()
+    {
+        var input = _address.Peek().Trim();
+        if (input.Length == 0) return;
+        if (!Uri.TryCreate(input, UriKind.Absolute, out var uri) || !Allowed(uri))
+        {
+            _status.Value = "请输入完整的 HTTP 或 HTTPS 地址";
+            return;
+        }
+        if (_controller.Peek() is not { } controller)
+        {
+            controller = new WebViewController();
+            controller.NavigationStarting += args => args.Cancel = !Allowed(args.Uri);
+            controller.NavigationCompleted += args =>
+            {
+                if (args.IsSuccess && controller.Source is { } source) _address.Value = source.AbsoluteUri;
+                _status.Value = args.IsSuccess ? null : "页面加载失败";
+                _version.Value = _version.Peek() + 1;
+            };
+            controller.InitializationFailed += _ => _status.Value = "当前平台无法启动内置浏览器";
+            _controller.Value = controller;
+        }
+        _status.Value = null;
+        controller.Navigate(uri);
+    }
+
+    protected override void OnUnmount() => _controller.Peek()?.Dispose();
+    private static bool Allowed(Uri uri) => uri.IsAbsoluteUri && uri.Scheme is "https" or "http" && uri.Host.Length > 0;
+    private void Back() => _controller.Peek()?.GoBack();
+    private void Forward() => _controller.Peek()?.GoForward();
+    private void Reload() => _controller.Peek()?.Reload();
+}

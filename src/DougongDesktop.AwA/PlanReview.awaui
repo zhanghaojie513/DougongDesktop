@@ -1,0 +1,65 @@
+<div class="review">
+    <div class="actions">
+        <text>计划评审</text>
+        <Badge>@Status</Badge>
+    </div>
+    @if (Item is PlanItem plan && Ready)
+    {
+        <AgentPlan Steps="@Steps(plan)" Status="@AgentPlanStatus.Draft" Labels="@Labels"
+                   OnApproved="ApproveSteps" OnKeepPlanningRequested="Revise" CanKeepPlanning="true" />
+    }
+    else
+    {
+        <Markdown Text="@Text" IsPaced="false" />
+        @if (Ready)
+        {
+            <div class="actions">
+                <Button Class="review-approve" @onclick="Approve">批准并开始实施</Button>
+                <Button Class="review-revise" Variant="ButtonVariant.Secondary" @onclick="Revise">提出修改意见</Button>
+            </div>
+        }
+    }
+</div>
+<style>
+    .review { min-width: 0; width: 100%; display: flex; flex-direction: column; padding: 12px; gap: 8px; background-color: var(--dg-surface); border: 1px solid var(--dg-border); border-radius: var(--arc-radius-surface); }
+    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+</style>
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    public ConversationSession Session { get; set; } = null!;
+    public ConversationItem Item { get; set; } = null!;
+    public string Text { get; set; } = "";
+    public int Revision { get; set; }
+    private bool Ready => Model.CanReview(Session, Item);
+    private string Status => Session.Reviews.GetValueOrDefault(Item.Id) ??
+        (Session.LatestPlan != Item ? "历史计划" :
+        Item is PlanItem p && p.Steps.All(s => s.Status == "completed") ? "已完成" :
+        Item is PlanItem active && active.Steps.Any(s => s.Status != "pending") ? "执行中" :
+        Ready ? "待确认" : "等待会话空闲");
+    private PlanItem? _source;
+    private AgentPlanStep[] _steps = [];
+    private AgentPlanStep[] Steps(PlanItem plan)
+    {
+        if (_source != plan)
+        {
+            _source = plan;
+            _steps = plan.Steps.Select((s, i) => new AgentPlanStep($"{plan.Id}-{i}", s.Content)).ToArray();
+        }
+        return _steps;
+    }
+    private static readonly AgentPlanLabels Labels = new()
+    {
+        Heading = "实施步骤", StepCount = count => $"{count} 步", StepsName = "计划步骤",
+        TitlePlaceholder = "填写步骤", TitleName = i => $"步骤 {i}", AddStep = "添加步骤",
+        KeepPlanning = "提出修改意见", Approve = "批准并开始实施", EditHint = "可编辑、删除或调整顺序",
+        EmptyPlan = "请添加步骤或提出修改意见", MoveName = (i, title) => $"移动步骤 {i} {title}",
+        RemoveName = (i, title) => $"移除步骤 {i} {title}"
+    };
+    private void Revise() => Model.RevisePlan(Session, Item);
+    private void Approve() => Model.ApprovePlan(Session, Item);
+    private void ApproveSteps(IReadOnlyList<AgentPlanStep> steps)
+    {
+        _steps = steps.ToArray();
+        Model.ApprovePlan(Session, Item, string.Join("\n", steps.Select((step, i) => $"{i + 1}. {step.Title}")));
+    }
+}

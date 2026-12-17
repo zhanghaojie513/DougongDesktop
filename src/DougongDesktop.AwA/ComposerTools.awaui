@@ -1,0 +1,287 @@
+@using DougongDesktop.Ui.Core
+<div class="tools">
+    @if (Model.ComposerError is { } error)
+    {
+        <text class="hint">@error</text>
+    }
+    @if (Session.GoalError is { } goalError)
+    {
+        <text class="hint">@goalError</text>
+    }
+    @if (Session.Compaction is { } operation)
+    {
+        <div class="row">
+            <text class="hint" aria-live="polite">@operation.Status</text>
+            @if (operation.Failed)
+            {
+                <Button Class="compact-retry" Disabled="@(!Model.CanCompose)" @onclick="RetryCompact">重试压缩</Button>
+            }
+            @if (!operation.Pending)
+            {
+                <Button Class="compact-dismiss" Variant="ButtonVariant.Ghost" @onclick="Model.DismissCompaction">关闭提示</Button>
+            }
+        </div>
+    }
+    @if (Menu != "")
+    {
+        <div class="choices">
+            <div class="row">
+                <text class="hint">@Caption</text>
+                <Button Class="tools-close" Variant="ButtonVariant.Ghost" @onclick="Close">收起</Button>
+            </div>
+            @if (Menu == "agents")
+            {
+                @if (Session.AgentPreset is { } currentAgent)
+                {
+                    <text class="hint">当前会话 · @currentAgent</text>
+                }
+                <Button Class="agent-default" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanCompose || Model.ActivePresetId == null)" @onclick="() => ChooseAgent(null)">恢复默认</Button>
+                @foreach (var agent in Model.AgentPresets)
+                {
+                    <div @key="agent.Id">
+                        <Button Class="choose-agent" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanCompose || agent.Id == Model.ActivePresetId)" @onclick="() => ChooseAgent(agent.Id)">@agent.Name</Button>
+                        <text class="hint">@agent.Description</text>
+                    </div>
+                }
+            }
+            @if (Menu == "feedback")
+            {
+                <Input Id="session-feedback" Placeholder="填写本次会话的反馈" Value="@Note" ValueChanged="EditNote" />
+                <Button Class="send-session-feedback" Disabled="@(!Ready || string.IsNullOrWhiteSpace(Payload) || Receipt?.Sending == true)" @onclick="SubmitNote">提交反馈</Button>
+                <div class="row">
+                    @foreach (var category in Categories)
+                    {
+                        <Button @key="category.Key" Class="feedback-category" Variant="@(Category == category.Key ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="() => SelectCategory(category.Key)">@category.Label</Button>
+                    }
+                </div>
+                @if (Receipt is { } receipt && _submitted == Payload)
+                {
+                    <text class="hint">@(receipt.Sending ? "提交中…" : receipt.Error ?? "反馈已提交")</text>
+                }
+            }
+            @if (Menu == "models")
+            {
+                <Input Id="composer-model-query" Placeholder="筛选服务商或模型" Value="@Filter" ValueChanged="FilterModels" />
+                @foreach (var model in Matches)
+                {
+                    <Button @key="ModelLabel(model)" Class="choose-model" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanCompose || model == Model.ActiveModel)" @onclick="() => PickModel(model)">@ModelLabel(model)</Button>
+                }
+                @if (!Matches.Any())
+                {
+                    <text class="hint">没有匹配模型，请检查筛选条件或设置中的模型提供商。</text>
+                }
+            }
+            @if (Menu == "effort")
+            {
+                <div class="row">
+                    <Button Class="effort-auto" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanCompose)" @onclick="ResetEffort">默认</Button>
+                    @foreach (var key in ComposerCatalog.Efforts(Model.ActiveModel))
+                    {
+                        <Button @key="key" Class="@EffortClass(key)" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanCompose || Model.Effort == key)" @onclick="() => PickEffort(key)">@EffortName(key)</Button>
+                    }
+                </div>
+            }
+            @if (Menu == "permissions" && Model.Permissions is { } state)
+            {
+                <text class="hint">当前权限 · @state.CurrentName</text>
+                @foreach (var option in state.Options)
+                {
+                    <div @key="option.Key">
+                        <Button Class="choose-permission" Variant="ButtonVariant.Secondary" Disabled="@(!option.Selectable || option.Key == state.CurrentKey || !Ready)" @onclick="() => PickPermission(option.Key)">@PermissionLabel(option)</Button>
+                        @if (!string.IsNullOrWhiteSpace(option.Description))
+                        {
+                            <text class="hint">@option.Description</text>
+                        }
+                    </div>
+                }
+            }
+            @if (Menu == "skills")
+            {
+                <Button Class="skills-refresh" Variant="ButtonVariant.Ghost" @onclick="Model.RefreshSkills">刷新工作区技能</Button>
+                @foreach (var skill in Model.Skills)
+                {
+                    <div @key="skill.Name">
+                        <Button Class="choose-skill" Variant="ButtonVariant.Ghost" @onclick="() => PickSkill(skill.Name)">/@skill.Name</Button>
+                        <text class="hint">@skill.Description</text>
+                    </div>
+                }
+                @if (Model.Skills.Count == 0)
+                {
+                    <text class="hint">当前工作区暂无可手动调用的技能</text>
+                }
+            }
+            @if (Menu == "compact")
+            {
+                <Input Id="compact-instruction" aria-label="压缩重点（可选）" Placeholder="例如，保留接口契约和未完成事项" Value="@FocusText" ValueChanged="EditFocus" />
+                <div class="row">
+                    <Button Class="compact-start" Disabled="@(!Model.CanCompose)" @onclick="StartCompact">开始压缩</Button>
+                    <text class="hint">留空使用默认摘要，也可发送 /compact 加保留重点。</text>
+                </div>
+            }
+            @if (Menu == "goal")
+            {
+                <Input Id="composer-objective" Placeholder="输入会话目标" Value="@Objective" ValueChanged="EditObjective" />
+                <div class="row">
+                    <Button Class="goal-save" Disabled="@(!GoalReady || string.IsNullOrWhiteSpace(Objective))" @onclick="SaveGoal">保存目标</Button>
+                    @if (Goal.CanPause)
+                    {
+                        <Button Class="goal-pause" Variant="ButtonVariant.Secondary" Disabled="@(!GoalReady)" @onclick="() => Change(GoalCommandAction.Pause)">暂停</Button>
+                    }
+                    @if (Goal.CanResume)
+                    {
+                        <Button Class="goal-resume" Variant="ButtonVariant.Secondary" Disabled="@(!GoalReady)" @onclick="() => Change(GoalCommandAction.Resume)">继续</Button>
+                    }
+                    @if (Goal.CanComplete)
+                    {
+                        <Button Class="goal-complete" Variant="ButtonVariant.Secondary" Disabled="@(!GoalReady)" @onclick="() => Change(GoalCommandAction.Complete)">完成</Button>
+                    }
+                    @if (Goal.CanClear)
+                    {
+                        <Button Class="goal-clear" Variant="ButtonVariant.Ghost" Disabled="@(!GoalReady)" @onclick="ClearGoal">@ClearLabel</Button>
+                    }
+                </div>
+            }
+        </div>
+    }
+    <div class="row">
+        <Button Class="composer-agent" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanCompose)" @onclick="Agents">默认预设 · @AgentName</Button>
+        <Switch Id="composer-team" Label="团队协作" Checked="@Model.TeamEnabled" Disabled="@(!Model.CanCompose)" CheckedChanged="ChangeTeam" />
+        <Button Class="composer-model" Variant="ButtonVariant.Ghost" Disabled="@(!Ready || Session.Running)" @onclick="Models">模型</Button>
+        <Button Class="composer-effort" Variant="ButtonVariant.Ghost" Disabled="@(!Ready || Session.Running || !CanSetEffort)" @onclick="Efforts">@EffortLabel</Button>
+        <Button Class="composer-permissions" Variant="ButtonVariant.Ghost" Disabled="@(!Ready || Model.Permissions == null)" @onclick="Permissions">权限</Button>
+        <Button Class="composer-skills" Variant="ButtonVariant.Ghost" Disabled="@(!Ready || Session.Running)" @onclick="Skills">技能</Button>
+        <Button Class="composer-goal" Variant="ButtonVariant.Ghost" Disabled="@(!GoalReady)" @onclick="EditGoal">目标</Button>
+        <Button Class="composer-compact" Variant="ButtonVariant.Ghost" IsLoading="@(Session.Compaction?.Pending == true)" Disabled="@(!Model.CanCompose)" @onclick="EditCompact">压缩</Button>
+    </div>
+</div>
+<style>
+    .tools { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .choices { display: flex; flex-direction: column; gap: 5px; max-height: 168px; overflow-y: auto; padding: 8px; background-color: var(--dg-surface); border: 1px solid var(--dg-border); border-radius: 10px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+    .hint { font-size: 12px; color: var(--dg-muted); overflow-wrap: anywhere; }
+</style>
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    public ConversationSession Session { get; set; } = null!;
+    public Action<string>? OnSkill { get; set; }
+    public int Revision { get; set; }
+    [State] private string _menu = "";
+    [State] private string _filter = "";
+    [State] private string _focusText = "";
+    [State] private string _objective = "";
+    [State] private string _confirm = "";
+    private bool Ready => Model.Connected && !Model.Opening && !Model.Configuring && Session.Compaction?.Pending != true;
+    private bool CanSetEffort => ComposerCatalog.Efforts(Model.ActiveModel).Count > 0 || Model.Effort != null;
+    private bool GoalReady => Ready && !Model.GoalPending(Session.Id);
+    private GoalStripView Goal => GoalStripProjection.Project(Session.Goal);
+    private string ClearLabel => Confirm == "clear" ? "确认清除" : "清除";
+    private string Caption => Menu switch
+    {
+        "agents" => "新会话默认预设 · 已有对话保持原模式", "feedback" => "提交会话反馈",
+        "models" => "切换全局模型 · " + Model.ModelName, "permissions" => "全局权限 · 再次点击确认",
+        "compact" => "压缩会话上下文 · 可选填保留重点",
+        "effort" => "全局推理强度", "skills" => "插入技能命令", _ => "当前会话目标"
+    };
+    private void Close() => Menu = "";
+    private void Toggle(string menu) { Confirm = ""; Menu = Menu == menu ? "" : menu; }
+    private void Models() { Filter = ""; Toggle("models"); }
+    private void Permissions() => Toggle("permissions");
+    private void Efforts() => Toggle("effort");
+    private void Skills() => Toggle("skills");
+    private void EditCompact() { FocusText = Session.Compaction?.Instruction ?? ""; Toggle("compact"); }
+    private void EditFocus(string value) => FocusText = value;
+    private void StartCompact() { if (Model.Compact(FocusText)) Close(); }
+    private void RetryCompact()
+    {
+        if (Session.Compaction is { Failed: true } failed && Model.Compact(failed.Instruction)) Close();
+    }
+    private string AgentName => Model.AgentPresets.FirstOrDefault(a => a.Id == Model.ActivePresetId)?.Name ?? "默认";
+    private void Agents() => Toggle("agents");
+    private void ChooseAgent(string? id) { Model.SelectAgent(id); Close(); }
+    private void ChangeTeam(bool enabled) { if (enabled != Model.TeamEnabled) Model.ToggleTeam(); }
+    [State] private string _note = "";
+    private string FeedbackId => "session:" + Session.Id;
+    private MessageFeedback? Receipt => Session.Feedback.GetValueOrDefault(FeedbackId);
+    private void EditNote(string text) => Note = text;
+    private static readonly (string Key, string Label)[] Categories =
+    [
+        ("task-result", "任务结果"), ("instruction-following", "指令理解与遵循"),
+        ("product-interaction", "产品功能与交互"), ("service-stability", "稳定性和速度"),
+        ("resource-cost", "资源使用与费用"), ("security-privacy-permission", "安全隐私与权限"),
+        ("other", "其他")
+    ];
+    [State] private string _category = "";
+    private string? _submitted;
+    private string Payload => Category == "" ? Note.Trim() : $"[{Category}] {Note.Trim()}".TrimEnd();
+    private void SelectCategory(string key) => Category = Category == key ? "" : key;
+    private void SubmitNote()
+    {
+        _submitted = Payload;
+        Model.Feedback(Session, FeedbackId, FeedbackRating.Down, _submitted);
+    }
+    protected override void OnMount()
+    {
+        Model.GoalEditorRequested += OpenGoalEditor;
+        Model.CommandRequested += Command;
+    }
+    protected override void OnUnmount()
+    {
+        Model.GoalEditorRequested -= OpenGoalEditor;
+        Model.CommandRequested -= Command;
+    }
+    private void Command(string name, string arg)
+    {
+        if (Model.Current != Session) return;
+        Close();
+        switch (name)
+        {
+            case "goal": OpenGoalEditor(); break;
+            case "feedback": Category = ""; _submitted = null; Note = arg; Toggle("feedback"); break;
+            case "permission": Permissions(); Confirm = arg; break;
+            case "model":
+                var matches = Model.Models.Where(m => m.Id == arg || m.ProviderId + "/" + m.Id == arg).ToArray();
+                if (matches.Length == 1) PickModel(matches[0]);
+                else { Models(); Filter = arg; }
+                break;
+        }
+    }
+
+    private void OpenGoalEditor()
+    {
+        if (GoalReady && Model.Current == Session && Menu != "goal") EditGoal();
+    }
+
+    private void EditGoal() { Objective = Session.Goal?.Objective ?? ""; Toggle("goal"); }
+    private void FilterModels(string value) => Filter = value;
+    private void EditObjective(string value) { Objective = value; Confirm = ""; }
+    private string PermissionLabel(PermissionPresetInfo option) => Confirm == option.Key ? "确认切换到" + option.Name : option.Name;
+    private void PickPermission(string key)
+    {
+        if (Confirm != key) { Confirm = key; return; }
+        Model.SwitchPermission(key);
+        Close();
+    }
+    private IEnumerable<ModelInfo> Matches => Model.Models.Where(m => ModelLabel(m).Contains(Filter.Trim(), StringComparison.OrdinalIgnoreCase));
+    private static string ModelLabel(ModelInfo m) => $"{m.ProviderId} · {m.DisplayName ?? m.Id}" + (m.DisplayName != null && m.Id != m.DisplayName ? $" ({m.Id})" : "");
+    private void PickModel(ModelInfo model) { Model.SwitchModel(model); Close(); }
+    private static string EffortClass(string key) => "effort-" + key;
+    private static string EffortName(string? key) => key switch
+    {
+        "low" => "低", "medium" => "中", "high" => "高", "xhigh" => "极高", "max" => "最高", _ => "默认"
+    };
+    private string EffortLabel => "推理 · " + EffortName(Model.Effort);
+    private void ResetEffort() => PickEffort("");
+    private void PickEffort(string key) { Model.SwitchEffort(key); Close(); }
+    private void PickSkill(string name) { OnSkill?.Invoke(name); Close(); }
+    private void SaveGoal()
+    {
+        Model.ChangeGoal(Session.Goal == null ? GoalCommandAction.Create : GoalCommandAction.Edit, Objective);
+        Close();
+    }
+    private void Change(GoalCommandAction action) { Model.ChangeGoal(action); Close(); }
+    private void ClearGoal()
+    {
+        if (Confirm != "clear") { Confirm = "clear"; return; }
+        Change(GoalCommandAction.Clear);
+    }
+}

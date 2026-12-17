@@ -1,0 +1,15 @@
+<Button Class="session-button" Disabled="@Disabled"
+        Variant="@(Selected ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="Select">@Title</Button>
+
+<style>
+    .session-button { width: 100%; justify-content: flex-start; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; }
+</style>
+
+@code {
+    public SessionSummary Session { get; set; } = null!;
+    public bool Disabled { get; set; }
+    public bool Selected { get; set; }
+    public Action<string>? OnSelect { get; set; }
+    private string Title => string.IsNullOrWhiteSpace(Session.Title) ? Session.Id : Session.Title;
+    private void Select() => OnSelect?.Invoke(Session.Id);
+}

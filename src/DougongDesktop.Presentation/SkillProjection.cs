@@ -8,7 +8,10 @@ public sealed record SkillSlashCommand(
     string CommandId,
     string Name,
     string Description,
-    string Source);
+    string Source)
+{
+    public bool ModelInvocable { get; init; }
+}
 
 /// <summary>消息流内一条 Skill 调用卡片的纯视图投影（P8d D7）。</summary>
 public sealed record SkillInvocationView(
@@ -52,7 +55,7 @@ public static class SkillProjection
                 CommandId: SlashCommandPrefix + name,
                 Name: name,
                 Description: desc,
-                Source: skill.Source));
+                Source: skill.Source) { ModelInvocable = skill.ModelInvocable });
         }
 
         return result;

@@ -324,6 +324,7 @@ public enum NoticeLevel
 [JsonDerivedType(typeof(SearchSessionsCommand), "session/search")]
 [JsonDerivedType(typeof(RenameSessionCommand), "session/rename")]
 [JsonDerivedType(typeof(DeleteSessionCommand), "session/delete")]
+[JsonDerivedType(typeof(BranchMessageCommand), "session/branch-message")]
 [JsonDerivedType(typeof(BranchSessionCommand), "session/branch")]
 [JsonDerivedType(typeof(TaskContextCommand), "context/configure")]
 [JsonDerivedType(typeof(TaskHandoffCommand), "handoff/command")]

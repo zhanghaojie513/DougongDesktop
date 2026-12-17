@@ -1,0 +1,41 @@
+<div class="usage">
+    <Button Class="session-usage" Variant="ButtonVariant.Ghost" @onclick="Toggle">@Summary</Button>
+    @if (Expanded)
+    {
+        <div class="details">
+            @foreach (var line in Details())
+            {
+                <text @key="line">@line</text>
+            }
+        </div>
+    }
+</div>
+<style>
+    .usage { display: flex; flex-direction: column; align-items: flex-start; padding: 0 12px; }
+    .details { display: flex; flex-direction: column; max-height: 132px; overflow-y: auto; gap: 4px; padding: 8px; background-color: var(--dg-surface); }
+</style>
+@code {
+    public UsageReportedEvent Report { get; set; } = null!;
+    [State] private bool _expanded = false;
+    private void Toggle() => Expanded = !Expanded;
+    private string Summary => Report.WindowRatio is { } ratio
+        ? $"上下文约 {ratio:P0} · 会话用量"
+        : "会话用量";
+    private IEnumerable<string> Details()
+    {
+        yield return $"累计输入 {Report.CumulativeInputTokens} · 输出 {Report.CumulativeOutputTokens} tok";
+        yield return $"缓存读取 {Report.CumulativeCacheReadTokens} · 写入 {Report.CumulativeCacheWriteTokens} tok";
+        if (Report.EstimatedContextTokens is { } estimate) yield return $"估算上下文 {estimate} tok";
+        if (Report.ContextWindowTokens is { } window) yield return $"窗口容量 {window} tok";
+        if (Report.VerifiedInputTokens is { } actual) yield return $"实测输入 {actual} tok";
+        if (Report.SystemPromptTokens is { } system) yield return $"系统提示约 {system} tok";
+        if (Report.ToolDefinitionTokens is { } tools) yield return $"工具定义约 {tools} tok";
+        if (Report.MessageTokens is { } messages) yield return $"消息约 {messages} tok";
+        if (Report.TurnCount is { } turns) yield return $"回合数 {turns}";
+        if (Report.StepCount is { } steps) yield return $"步骤数 {steps}";
+        if (Report.OutputTokensPerSecond is { } rate) yield return $"输出速度 {rate:0.##} tok/s";
+        if (Report.LastTtftMs is { } first) yield return $"首个 Token 耗时 {first} ms";
+        if (Report.TotalLlmMs is { } model) yield return $"模型耗时 {model} ms";
+        if (Report.TotalToolMs is { } tool) yield return $"工具耗时 {tool} ms";
+    }
+}

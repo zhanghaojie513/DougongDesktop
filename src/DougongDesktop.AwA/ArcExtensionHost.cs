@@ -1,0 +1,229 @@
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Runtime.Loader;
+using AwAUI.UI;
+using DougongDesktop.Presentation;
+using DougongDesktop.AwAFrontend.Extensions;
+using DougongDesktop.Ui.Core;
+
+namespace DougongDesktop.AwAFrontend;
+
+/// <summary>All activation, panel and menu changes are serialized on the window dispatcher.</summary>
+public sealed class ArcExtensionHost : IPackageActivation, IDisposable
+{
+    private sealed record Entry(string Id, string Name, string SourcePath, IAwAUiExtension Instance,
+        AssemblyLoadContext Context, Panel[] Panels, List<IDisposable> Menus) : IPackageExtension;
+
+    public sealed record Panel(string Id, ExtensionPanel Definition)
+    {
+        // The public ID survives upgrades. The mount key must change even when
+        // unload and rollback complete within the same render frame.
+        public string MountKey { get; } = Guid.NewGuid().ToString("N");
+        public string Title => Definition.Title;
+        public string Slot => Definition.Slot;
+    }
+
+    private readonly List<Entry> _entries = [];
+    private readonly State<int> _revision = new(0);
+    private bool _disposed;
+    public IReadOnlyList<IPackageExtension> Loaded => _entries;
+    public IReadOnlyList<ExtensionLoadResult> Diagnostics { get; private set; } = [];
+    internal ContextMenuRegistry Menus { get; } = new();
+    public IEnumerable<string> Names => _entries.Select(x => $"{x.Name} · {x.Id}");
+    public int Revision => _revision.Value;
+    public event Action? Changed;
+    public IEnumerable<Panel> Panels => _entries.SelectMany(x => x.Panels).Concat(_clientPanels).OrderBy(x => x.Definition.Order);
+    public IEnumerable<Panel> DockPanels => Panels.Where(p => p.Slot is ReservedSlots.RightBar or ReservedSlots.RightDockTabs);
+    public IEnumerable<Panel> At(string slot) => Panels.Where(p => p.Slot == slot);
+
+    private Panel[] _clientPanels = [];
+    private string? _listRequest;
+    private bool _connected;
+    private ConversationWorkspace? _workspace;
+
+    internal void Attach(ConversationWorkspace workspace)
+    {
+        Detach();
+        _workspace = workspace;
+        workspace.Changed += ConnectionChanged;
+        workspace.Requested += TrackList;
+        workspace.ManagementReply += ClientReply;
+        ConnectionChanged();
+    }
+
+    private void Detach()
+    {
+        if (_workspace is not { } workspace) return;
+        workspace.Changed -= ConnectionChanged;
+        workspace.Requested -= TrackList;
+        workspace.ManagementReply -= ClientReply;
+        _workspace = null;
+        _connected = false;
+        _listRequest = null;
+        _clientPanels = [];
+    }
+
+    private void ConnectionChanged()
+    {
+        if (_workspace is not { } workspace || _connected == workspace.Connected) return;
+        _connected = workspace.Connected;
+        if (_connected) workspace.RequestManagement(new ListDshBundlesCommand { RequestId = Guid.NewGuid().ToString("N") });
+        else
+        {
+            _listRequest = null;
+            SetClientPanels([], null);
+        }
+    }
+
+    private void TrackList(ClientCommand command)
+    {
+        if (command is ListDshBundlesCommand) _listRequest = command.RequestId;
+    }
+
+    private void ClientReply(ServerEvent message)
+    {
+        if (!_connected) return;
+        if (message is DshBundlesListedEvent { Error: null } list && _listRequest != null && list.RequestId == _listRequest)
+        {
+            _listRequest = null;
+            SetClientPanels(list.Bundles, list.Environment.ClientHostUrl);
+        }
+        else if (message is DshBundleChangedEvent { Changed: true, Bundles: { } bundles, Environment: { } env })
+            SetClientPanels(bundles, env.ClientHostUrl);
+    }
+
+    private void SetClientPanels(IReadOnlyList<DshBundleInfo> bundles, string? host)
+    {
+        if (_workspace is not { } workspace) return;
+        var panels = DshSlotView.Project(bundles, host, workspace).DistinctBy(p => p.Id).ToArray();
+        if (panels.Length == 0 && _clientPanels.Length == 0) return;
+        _clientPanels = panels;
+        Notify();
+    }
+
+    private void Notify()
+    {
+        _revision.Value = _revision.Peek() + 1;
+        Changed?.Invoke();
+    }
+
+    public void Reload(string? directory)
+    {
+        foreach (var entry in _entries.ToArray()) Unload(entry);
+        Diagnostics = directory is not null && Directory.Exists(directory) ? LoadFromDirectory(directory) : [];
+    }
+
+    public IReadOnlyList<ExtensionLoadResult> LoadFromDirectory(string directory)
+    {
+        var results = new List<ExtensionLoadResult>();
+        try
+        {
+            var folders = NuGetPluginInstaller.ListInstalled(directory).Select(p => p.InstallDirectory).Prepend(directory);
+            foreach (var path in folders.Distinct().SelectMany(dir => Directory.EnumerateFiles(dir, "*.dll"))
+                .Order(StringComparer.OrdinalIgnoreCase))
+            {
+                if (_entries.Any(x => x.SourcePath == Path.GetFullPath(path))) continue;
+                results.Add(LoadOne(path));
+            }
+        }
+        catch (Exception ex) { results.Add(ExtensionLoadResult.Failed(directory, ex.Message)); }
+        Diagnostics = results.Where(r => r.IsUserVisible).ToArray();
+        return results;
+    }
+
+    public ExtensionLoadResult LoadOne(string assemblyPath)
+    {
+        var file = Path.GetFileName(assemblyPath);
+        PluginContext? context = null;
+        IAwAUiExtension? instance = null;
+        var handles = new List<IDisposable>();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var path = Path.GetFullPath(assemblyPath);
+            using var stream = File.OpenRead(path);
+            using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+            if (!pe.HasMetadata) return ExtensionLoadResult.Skipped(file, "原生依赖");
+            var metadata = pe.GetMetadataReader();
+            var contract = typeof(IAwAUiExtension).Assembly.GetName().Name;
+            if (!metadata.AssemblyReferences.Any(h => metadata.GetString(metadata.GetAssemblyReference(h).Name) == contract))
+                return ExtensionLoadResult.Skipped(file, "未引用 AwAUI 扩展契约");
+
+            context = new PluginContext(path);
+            stream.Position = 0;
+            var types = context.LoadFromStream(stream).GetExportedTypes()
+                .Where(t => !t.IsAbstract && typeof(IAwAUiExtension).IsAssignableFrom(t)).ToArray();
+            if (types.Length == 0) return ExtensionLoadResult.Skipped(file, "无扩展入口");
+            if (types.Length > 1) return ExtensionLoadResult.Rejected(file, "每个程序集只能有一个 IAwAUiExtension 入口");
+            instance = (IAwAUiExtension)Activator.CreateInstance(types[0])!;
+            var id = instance.Id;
+            var name = instance.DisplayName;
+            if (string.IsNullOrWhiteSpace(id) || id.Contains('/') || id.StartsWith("dsh:", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(name) || _entries.Any(x => x.Id == id))
+                return ExtensionLoadResult.Rejected(file, "扩展标识或名称无效，或标识重复");
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            var panels = instance.GetPanels().Select(panel =>
+            {
+                if (string.IsNullOrWhiteSpace(panel.Key) || !keys.Add(panel.Key) || string.IsNullOrWhiteSpace(panel.Title)
+                    || panel.Build is null || panel.Slot is not (ReservedSlots.Main or ReservedSlots.Sidebar or
+                        ReservedSlots.RightBar or ReservedSlots.RightDockTabs or ReservedSlots.Bottom or ReservedSlots.Overlay)
+                    || (panel.Slot == ReservedSlots.Main && panel.Key == ReservedSlots.Conversation))
+                    throw new InvalidDataException($"无效、重复或保留的面板 {panel.Slot}/{panel.Key}");
+                return new Panel(id + "/" + panel.Key, panel);
+            }).ToArray();
+            if (instance is IContextMenuContributor contributor)
+                foreach (var item in contributor.GetContextMenuContributions())
+                    handles.Add(Menus.Register(item with { Origin = SlotOccupantOrigin.Installed }));
+            _entries.Add(new(id, name, path, instance, context, panels, handles));
+            context = null;
+            Notify();
+            return ExtensionLoadResult.Loaded(file, id, name);
+        }
+        catch (Exception ex) { return ExtensionLoadResult.Failed(file, ex.GetBaseException().Message); }
+        finally
+        {
+            if (context is not null) Release(instance, handles, context);
+        }
+    }
+
+    public void Unload(IPackageExtension extension)
+    {
+        if (extension is not Entry entry || !_entries.Remove(entry)) return;
+        foreach (var handle in entry.Menus) handle.Dispose();
+        Notify();
+        Release(entry.Instance, [], entry.Context);
+    }
+
+    private static void Release(IAwAUiExtension? instance, List<IDisposable> handles, AssemblyLoadContext context)
+    {
+        foreach (var handle in handles) handle.Dispose();
+        try { (instance as IDisposable)?.Dispose(); }
+        catch (Exception ex) { Report("dispose", ex); }
+        context.Unload();
+    }
+
+    internal static void Report(string id, Exception error) => Console.Error.WriteLine($"[AwAUI] {id} · {error.Message}");
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Detach();
+        foreach (var entry in _entries.ToArray()) Unload(entry);
+    }
+
+    private sealed class PluginContext(string path) : AssemblyLoadContext(isCollectible: true)
+    {
+        private readonly AssemblyDependencyResolver _resolver = new(path);
+        protected override Assembly? Load(AssemblyName name)
+        {
+            if (name.Name is null || name.Name.StartsWith("AwAUI.", StringComparison.Ordinal)
+                || name.Name.StartsWith("AwA.Arc", StringComparison.Ordinal)
+                || name.Name is "AwAUI" or "DougongDesktop.AwA.Extensions" or "DougongDesktop.Packages")
+                return null;
+            var dependency = _resolver.ResolveAssemblyToPath(name) ?? Path.Combine(Path.GetDirectoryName(path)!, name.Name + ".dll");
+            if (!File.Exists(dependency)) return null;
+            using var stream = File.OpenRead(dependency);
+            return LoadFromStream(stream);
+        }
+    }
+}

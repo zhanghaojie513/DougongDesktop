@@ -345,6 +345,58 @@ public sealed class SessionRuntime : IAsyncDisposable
         get { lock (_sync) return [.. _turns]; }
     }
 
+    // The live JsonlAgentStore holds an exclusive lease. Snapshot its committed records
+    // through the store, then let the SDK enforce tool-call pairing on this private copy.
+    internal async Task CopyCommittedAsync(Stream destination, CancellationToken ct)
+    {
+        if (_store == null) throw new InvalidOperationException("会话没有持久化日志。");
+        await using var writer = new StreamWriter(destination, new System.Text.UTF8Encoding(false), leaveOpen: true);
+        await foreach (var record in _store.ReadCommittedAsync(ct))
+        {
+            var line = JsonSerializer.Serialize(new { record.Sequence, Kind = record.Kind.ToString(), record.Payload });
+            await writer.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
+        }
+    }
+
+    // UI item IDs and event sequence numbers are not durable log offsets.
+    // Match the ordered message stream, including repeated text, before allowing a cut.
+    public async Task<MessageBoundary> ResolveBranchAsync(BranchMessageCommand command, CancellationToken ct)
+    {
+        var source = Snapshot();
+        var store = _store ?? throw new InvalidOperationException("会话没有持久化日志。");
+        if (source.IsRunning || source.Id != command.SessionId || string.IsNullOrWhiteSpace(command.ItemId))
+            throw new InvalidOperationException("请在原会话结束本轮后重新选择消息。");
+        var rows = source.Turns.SelectMany(turn => turn.Items.Select(item => (turn.Id, Item: item))).ToArray();
+        var target = Array.FindIndex(rows, row => row.Id == command.TurnId && row.Item.Id == command.ItemId);
+        if (target < 0 || rows[target].Item is not (UserMessageItem or AssistantMessageItem { IsStreaming: false }))
+            throw new InvalidOperationException("分叉消息不存在或尚未完成。");
+
+        long previous = 0;
+        int cursor = 0;
+        await foreach (var record in store.ReadCommittedAsync(ct))
+        {
+            if (record.Sequence != ++previous) break;
+            if (record.Kind is not (StoreRecordKind.UserInput or StoreRecordKind.ModelResponse)) continue;
+            var payload = record.Payload;
+            var text = payload.ValueKind == JsonValueKind.String ? payload.GetString() :
+                payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("text", out var value) &&
+                value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            if (record.Kind == StoreRecordKind.ModelResponse && string.IsNullOrEmpty(text)) continue;
+            while (cursor < target && rows[cursor].Item is not (UserMessageItem or AssistantMessageItem)) cursor++;
+            bool matches = rows[cursor].Item switch
+            {
+                UserMessageItem user => record.Kind == StoreRecordKind.UserInput &&
+                    (text == user.Text || text?.StartsWith(user.Text + "\n\n", StringComparison.Ordinal) == true),
+                AssistantMessageItem assistant => record.Kind == StoreRecordKind.ModelResponse && text == assistant.Text,
+                _ => false
+            };
+            if (!matches) break;
+            if (cursor == target) return new(record.Sequence, target + 1);
+            cursor++;
+        }
+        throw new InvalidOperationException("找不到与该消息一致的日志记录，请重新打开会话再试。");
+    }
+
     public SessionSnapshot Snapshot()
     {
         lock (_sync)
@@ -483,6 +535,7 @@ public sealed class SessionRuntime : IAsyncDisposable
             UpdatedAt = DateTimeOffset.Now;
         }
 
+        TurnCompletedEvent completion;
         _currentTurn = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _currentAssistantItemId = null;
         _currentReasoningItemId = null;
@@ -781,40 +834,40 @@ public sealed class SessionRuntime : IAsyncDisposable
             var finalized = CompleteTurn(turnId, status);
             await EmitFinalizedItemsAsync(finalized, emit).ConfigureAwait(false);
 
-            await emit(new TurnCompletedEvent
+            completion = new TurnCompletedEvent
             {
                 Sequence = NextSequence(),
                 SessionId = SessionId,
                 TurnId = turnId,
                 Status = status,
                 Diagnostic = diagnostic,
-            }).ConfigureAwait(false);
+            };
         }
         catch (OperationCanceledException)
         {
             var finalized = CompleteTurn(turnId, TurnStatus.Cancelled);
             await EmitFinalizedItemsAsync(finalized, emit).ConfigureAwait(false);
-            await emit(new TurnCompletedEvent
+            completion = new TurnCompletedEvent
             {
                 Sequence = NextSequence(),
                 SessionId = SessionId,
                 TurnId = turnId,
                 Status = TurnStatus.Cancelled,
                 Diagnostic = "已取消。",
-            }).ConfigureAwait(false);
+            };
         }
         catch (Exception ex)
         {
             var finalized = CompleteTurn(turnId, TurnStatus.Failed);
             await EmitFinalizedItemsAsync(finalized, emit).ConfigureAwait(false);
-            await emit(new TurnCompletedEvent
+            completion = new TurnCompletedEvent
             {
                 Sequence = NextSequence(),
                 SessionId = SessionId,
                 TurnId = turnId,
                 Status = TurnStatus.Failed,
                 Diagnostic = $"{ex.GetType().Name}: {ex.Message}",
-            }).ConfigureAwait(false);
+            };
         }
         finally
         {
@@ -824,6 +877,8 @@ public sealed class SessionRuntime : IAsyncDisposable
             UpdatedAt = DateTimeOffset.Now;
             _onMetadataChanged?.Invoke(this);
         }
+        // A listener may start the next queued turn as soon as it receives this event.
+        await emit(completion).ConfigureAwait(false);
     }
 
     public void Cancel()
@@ -1528,3 +1583,5 @@ public sealed class SessionRuntime : IAsyncDisposable
 
     private static string NextItemId() => $"item-{Guid.NewGuid():N}"[..13];
 }
+
+public sealed record MessageBoundary(long Sequence, int ItemCount);

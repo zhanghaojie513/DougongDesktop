@@ -1,0 +1,100 @@
+<div class="task-context">
+    <div class="context-layout">
+        <text class="heading">本轮参考资料</text>
+        <text class="muted">@StatusAdapter.Value</text>
+        <Card>
+            <CardContent Class="fields">
+                <text>任务预览</text>
+                <Input Id="context-query" Value="@QueryAdapter.Value" ValueChanged="SetQuery" />
+                <text class="muted">发送消息时按当轮输入重新检索。</text>
+                <text>显式关联交接（ID@@修订号）</text>
+                <Textarea Value="@HandoffAdapter.Value" ValueChanged="SetHandoff" />
+                <text class="muted">仅关联已确认的精确修订。留空移除关联。</text>
+                @if (ErrorAdapter.Value is { } error)
+                {
+                    <text class="error">@error</text>
+                }
+                <Button Class="context-preview" Variant="ButtonVariant.Secondary"
+                        Disabled="@(!CanPreviewAdapter.Value)" @onclick="ViewModel.Preview">更新关联并预览</Button>
+            </CardContent>
+        </Card>
+        @if (CurrentAdapter.Value is { } result)
+        {
+            @foreach (var item in result.Items)
+            {
+                <div @key="item.Key">
+                    <TaskContextMaterial Item="@item" CanExclude="@CanPreviewAdapter.Value" OnExclude="@ViewModel.Exclude" />
+                </div>
+            }
+            @if (result.Items.Count == 0 && result.State != "assembling")
+            {
+                <text>没有可用资料。请使用具体任务检索，或检查关联交接是否已确认。</text>
+            }
+            @foreach (var omission in result.Omissions)
+            {
+                <text @key="omission.Key">省略 @(omission.Key) · @(TaskContextViewModel.OmissionReason(omission.Reason))</text>
+            }
+            @if (result.ExcludedKeys.Count > 0)
+            {
+                <Button Variant="ButtonVariant.Ghost" Disabled="@(!CanPreviewAdapter.Value)"
+                        @onclick="ViewModel.ClearExclusions">清除排除项</Button>
+            }
+        }
+        else
+        {
+            <text>尚无本轮资料。每轮按当前任务重新检索，空查询不召回决策。</text>
+        }
+    </div>
+</div>
+
+<style>
+    .task-context { height: 100%; overflow-y: auto; background-color: var(--dg-background); color: var(--dg-foreground); }
+    .context-layout { display: flex; flex-direction: column; gap: 16px; padding: 20px; max-width: 720px; margin: 0 auto; }
+    .heading { font-size: 20px; font-weight: 600; }
+    .muted { color: var(--dg-muted); }
+    .error { color: var(--danger); }
+    .fields { display: flex; flex-direction: column; gap: 8px; }
+</style>
+
+@code {
+    public required TaskContextViewModel ViewModel { get; init; }
+
+    private ObservableStateAdapter<string>? _query;
+    private ObservableStateAdapter<string>? _handoff;
+    private ObservableStateAdapter<string>? _status;
+    private ObservableStateAdapter<string?>? _error;
+    private ObservableStateAdapter<bool>? _canPreview;
+    private ObservableStateAdapter<TaskContextEvent?>? _current;
+
+    private ObservableStateAdapter<string> QueryAdapter => _query ??=
+        ObservableStateAdapter.For(ViewModel, nameof(ViewModel.Query), model => model.Query, (model, value) => model.Query = value);
+    private ObservableStateAdapter<string> HandoffAdapter => _handoff ??=
+        ObservableStateAdapter.For(ViewModel, nameof(ViewModel.Handoff), model => model.Handoff, (model, value) => model.Handoff = value);
+    private ObservableStateAdapter<string> StatusAdapter => _status ??=
+        ObservableStateAdapter.For(ViewModel, nameof(ViewModel.Status), model => model.Status);
+    private ObservableStateAdapter<string?> ErrorAdapter => _error ??=
+        ObservableStateAdapter.For(ViewModel, nameof(ViewModel.HandoffError), model => model.HandoffError);
+    private ObservableStateAdapter<bool> CanPreviewAdapter => _canPreview ??=
+        ObservableStateAdapter.For(ViewModel, nameof(ViewModel.CanPreview), model => model.CanPreview);
+    private ObservableStateAdapter<TaskContextEvent?> CurrentAdapter => _current ??=
+        ObservableStateAdapter.For(ViewModel, nameof(ViewModel.Current), model => model.Current);
+
+    private void SetQuery(string value) => QueryAdapter.SetValue(value);
+    private void SetHandoff(string value) => HandoffAdapter.SetValue(value);
+
+    protected override void OnUnmount()
+    {
+        _query?.Dispose();
+        _handoff?.Dispose();
+        _status?.Dispose();
+        _error?.Dispose();
+        _canPreview?.Dispose();
+        _current?.Dispose();
+        _query = null;
+        _handoff = null;
+        _status = null;
+        _error = null;
+        _canPreview = null;
+        _current = null;
+    }
+}

@@ -1,0 +1,177 @@
+@using DougongDesktop.Ui.Core
+@if (Item is UserMessageItem user)
+{
+    <div class="user">
+        <text class="body">@user.Text</text>
+        <Button Class="branch-user" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanBranchMessage)" @onclick="BranchHere">从此消息分叉</Button>
+        @if (user.Attachments is { Count: > 0 })
+        {
+            <text class="muted">@string.Join(", ", user.Attachments.Select(Path.GetFileName))</text>
+        }
+    </div>
+}
+else if (Item is AssistantMessageItem assistant)
+{
+    <div class="assistant">
+        <Markdown Text="@assistant.Text" IsPaced="false" />
+        @if (!assistant.IsStreaming)
+        {
+            <div class="message-actions">
+                <Button Class="branch-assistant" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanBranchMessage)" @onclick="BranchHere">从此消息分叉</Button>
+                <Button Class="feedback-up" Variant="ButtonVariant.Ghost" Disabled="@(!CanRate)" @onclick="Up">@UpLabel</Button>
+                <Button Class="feedback-down" Variant="ButtonVariant.Ghost" Disabled="@(!CanRate)" @onclick="Down">@DownLabel</Button>
+                @if (Turn is { } turn)
+                {
+                    <Button Class="turn-usage" Variant="ButtonVariant.Ghost" @onclick="ToggleUsage">用量 @turn.EffectiveTotalTokens tok</Button>
+                }
+                @if (Feedback is { } feedback)
+                {
+                    <text class="muted">@FeedbackStatus(feedback)</text>
+                }
+            </div>
+            @if (ShowUsage && Turn is { } metrics)
+            {
+                <text class="muted">@TurnDetails(metrics)</text>
+            }
+            @if (Commenting)
+            {
+                <Input Id="@FeedbackId" Placeholder="哪里需要改进？（可选，仅写入本地诊断）" Value="@Comment" ValueChanged="EditComment" />
+                <div class="message-actions">
+                    <Button Class="feedback-submit" Disabled="@(!CanRate)" @onclick="SubmitComment">提交反馈</Button>
+                    <Button Variant="ButtonVariant.Ghost" @onclick="CancelComment">取消</Button>
+                </div>
+            }
+        }
+    </div>
+}
+else if (Item is ReasoningItem reasoning)
+{
+    <div class="detail">
+        <Button Class="reasoning-toggle" Variant="ButtonVariant.Ghost" @onclick="Toggle">@ReasoningLabel</Button>
+        @if (Expanded)
+        {
+            <Markdown Text="@reasoning.Text" IsPaced="false" />
+            @if (!reasoning.IsStreaming && !string.IsNullOrWhiteSpace(reasoning.Text))
+            {
+                @if (Model.TranslationEnabled)
+                {
+                    <Button Class="reasoning-translate" Variant="ButtonVariant.Secondary" Disabled="@(!Model.Connected || Model.Opening || Translation?.Loading == true)" @onclick="Translate">@TranslateLabel</Button>
+                    @if (Translation?.Error is { } error)
+                    {
+                        <text class="body">@error</text>
+                    }
+                    @if (Translation?.Text is { } translated)
+                    {
+                        <text class="body">@translated</text>
+                    }
+                }
+                else
+                {
+                    <text class="muted">可在插件管理中开启「思考过程机器翻译」</text>
+                }
+            }
+        }
+    </div>
+}
+else if (ConversationWorkspace.ReviewText(Item) is { } planText)
+{
+    <PlanReview Model="@Model" Session="@Session" Item="@Item" Revision="@Revision" Text="@planText" />
+}
+else if (Skill is { } skill)
+{
+    <div class="detail">
+        <Button Class="skill-details" Variant="ButtonVariant.Ghost" @onclick="Toggle">/@skill.SkillName · @skill.StatusLabel</Button>
+        @if (skill.SourceLabel is { } source)
+        {
+            <text class="muted">@source</text>
+        }
+        @if (Expanded)
+        {
+            <text class="body">@skill.Description</text>
+            <text class="body">@skill.Arguments</text>
+            <text class="body">@skill.ResultDetail</text>
+        }
+        else
+        {
+            <text class="body muted">@skill.ResultSummary</text>
+        }
+    </div>
+}
+else if (Item is DougongDesktop.Ipc.ToolCallItem tool)
+{
+    <div class="detail">
+        <Button Variant="ButtonVariant.Ghost" @onclick="Toggle">@ToolLabel</Button>
+        @if (Expanded)
+        {
+            <text class="body">@tool.ArgumentsJson</text>
+            <text class="body">@(tool.ResultText ?? tool.Diagnostic)</text>
+        }
+    </div>
+}
+else if (Item is NoticeItem notice)
+{
+    <text class="body muted">@notice.Text</text>
+}
+
+<style>
+    .user { display: flex; flex-direction: column; gap: 6px; margin-left: 12%; padding: 10px 14px; border: 1px solid var(--dg-border); border-radius: 10px; background-color: var(--dg-surface); }
+    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .assistant { display: flex; flex-direction: column; padding: 0 4px; }
+    .detail { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border: 1px solid var(--dg-border); border-radius: 8px; }
+    .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .muted { color: var(--dg-muted); font-size: 12px; }
+</style>
+
+@code {
+    public ConversationItem Item { get; set; } = null!;
+    public ConversationWorkspace Model { get; set; } = null!;
+    private void BranchHere() => Model.BranchMessage(Session, Item);
+    public TurnUsageInfo? Turn { get; set; }
+    [State] private bool _showUsage = false;
+    private void ToggleUsage() => ShowUsage = !ShowUsage;
+    private static string TurnDetails(TurnUsageInfo usage)
+    {
+        var parts = new List<string> { $"输入 {usage.InputTokens}", $"输出 {usage.OutputTokens}" };
+        if (usage.ModelName != null) parts.Add(usage.ModelName);
+        if (usage.CacheReadTokens is { } read) parts.Add($"缓存读取 {read}");
+        if (usage.CacheWriteTokens is { } write) parts.Add($"缓存写入 {write}");
+        return string.Join(" · ", parts);
+    }
+    public ConversationSession Session { get; set; } = null!;
+    public int Revision { get; set; }
+    [State] private bool _commenting;
+    [State] private string _comment = "";
+    private string FeedbackId => "feedback-" + Item.Id;
+    private MessageFeedback? Feedback => Session.Feedback.GetValueOrDefault(Item.Id);
+    private bool CanRate => Model.Connected && !Model.Opening && Feedback?.Sending != true;
+    private bool Rated(FeedbackRating rating) => Feedback is { Error: null, Sending: false } result && result.Rating == rating;
+    private string UpLabel => Rated(FeedbackRating.Up) ? "撤销有用" : "有用";
+    private string DownLabel => Rated(FeedbackRating.Down) ? "撤销无用" : "无用";
+    private static string FeedbackStatus(MessageFeedback result) => result.Error ?? (result.Sending ? "发送中…" : result.Rating == FeedbackRating.None ? "已撤销" : "已发送至本地诊断");
+    private void Up() => Rate(Rated(FeedbackRating.Up) ? FeedbackRating.None : FeedbackRating.Up);
+    private void Down()
+    {
+        if (Rated(FeedbackRating.Down)) Rate(FeedbackRating.None);
+        else Commenting = !Commenting;
+    }
+    private void EditComment(string value) => Comment = value;
+    private void CancelComment() => Commenting = false;
+    private void SubmitComment() => Rate(FeedbackRating.Down);
+    private void Rate(FeedbackRating rating)
+    {
+        Model.Feedback(Session, Item.Id, rating, rating == FeedbackRating.Down ? Comment : null);
+        Commenting = false;
+    }
+    private ReasoningTranslation? Translation => Session.Translations.GetValueOrDefault(Item.Id);
+    private string TranslateLabel => Translation?.Loading == true ? "翻译中…" : Translation == null ? "翻译为简体中文" : "重新翻译";
+    private void Translate()
+    {
+        if (Item is ReasoningItem reasoning) Model.Translate(Session, reasoning);
+    }
+    [State] private bool _expanded;
+    private string ReasoningLabel => Expanded ? "收起推理" : "查看推理";
+    private SkillInvocationView? Skill => Item is DougongDesktop.Ipc.ToolCallItem tool && SkillProjection.IsSkillToolCall(tool)
+        ? SkillProjection.ProjectInvocation(tool, Model.SkillCatalog) : null;
+    private string ToolLabel => Item is DougongDesktop.Ipc.ToolCallItem tool ? $"{tool.ToolName} · {tool.Status}" : "";
+    private void Toggle() => Expanded = !Expanded;
+}

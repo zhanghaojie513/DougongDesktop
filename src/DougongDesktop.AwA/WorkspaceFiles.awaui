@@ -1,0 +1,164 @@
+@using DougongDesktop.Ui.Core
+<div id="dock-files" class="panel">
+    <div class="actions">
+        <Button Class="dock-parent" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)" @onclick="Model.Parent">上一级</Button>
+        <Button Class="dock-refresh" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)" @onclick="Model.RefreshDirectory">刷新</Button>
+        @if (File is null)
+        {
+            <text class="path">@(Directory?.Path is { Length: > 0 } path ? path : "工作区根目录")</text>
+        }
+    </div>
+    @if (File is { } file)
+    {
+        <div class="actions">
+            <Button Class="dock-close-file" Variant="ButtonVariant.Secondary" Disabled="@Model.Saving" @onclick="RequestClose">返回文件列表</Button>
+            <Button Class="dock-mention-file" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.MentionFile(file.Path)">引用到输入框</Button>
+            <text class="path">@file.Path</text>
+        </div>
+        @if (_discard.Value is { } pending && Model.CanSave && pending.Text == Model.FileDraft)
+        {
+            <text>放弃对 @file.Path 的未保存修改？此操作无法撤销。</text>
+            <div class="actions">
+                <Button Class="dock-keep-editing" @onclick="CancelClose">继续编辑</Button>
+                <Button Class="dock-discard-file" Variant="ButtonVariant.Secondary" @onclick="ConfirmClose">放弃修改</Button>
+            </div>
+        }
+        @if (Image is { } image)
+        {
+            @image
+        }
+        else if (file.TextContent is { } text)
+        {
+            @if (Editing && file.Truncated is null)
+            {
+                <Textarea Class="dock-file-editor" Value="@Model.FileDraft" ValueChanged="Edit" Disabled="@Model.Saving" />
+                <Button Class="dock-save-file" Disabled="@(!CanSave)" @onclick="Model.SaveFile">保存文件</Button>
+            }
+            else
+            {
+                @if (file.Truncated is null)
+                {
+                    <Button Class="dock-edit-file" Variant="ButtonVariant.Secondary" @onclick="StartEditing">编辑</Button>
+                }
+                @if (IsMarkdown(file.Path))
+                {
+                    <Markdown Text="@text" IsPaced="false" />
+                }
+                else
+                {
+                    <text class="code">@text</text>
+                }
+            }
+        }
+        else if (file.IsBinary)
+        {
+            <text>二进制文件 · @file.SizeBytes 字节</text>
+        }
+    }
+    else if (Directory is { } directory)
+    {
+        @if (directory.Error is { } error)
+        {
+            <text>@error</text>
+        }
+        @if (directory.Truncated is { } truncated)
+        {
+            <text>@truncated</text>
+        }
+        @foreach (var entry in directory.Entries)
+        {
+            <div @key="entry.Name" class="actions">
+                <ExtensionMenu Extensions="@Extensions" Target="@FileTarget(entry)">
+                <Button Class="dock-file-entry" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected)"
+                        @onclick="() => Model.SelectFile(entry)">@(entry.IsDirectory ? entry.Name + "/" : entry.Name)</Button>
+                </ExtensionMenu>
+                @if (!entry.IsDirectory)
+                {
+                    <Button Class="dock-mention-entry" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.MentionFile(FileTarget(entry).TargetId)">引用</Button>
+                }
+            </div>
+        }
+        @if (directory.Entries.Count == 0 && directory.Error is null)
+        {
+            <text>目录为空</text>
+        }
+    }
+    else
+    {
+        <text>@(Model.Connected ? "正在读取目录…" : "连接引擎后查看文件")</text>
+    }
+    @if (FileStatus is { } status)
+    {
+        <text>@status</text>
+    }
+</div>
+
+<style>
+    .panel { height: 100%; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .path { overflow-wrap: anywhere; color: var(--dg-muted); }
+    .dock-file-entry { width: 100%; justify-content: flex-start; }
+    .dock-file-editor { min-height: 230px; }
+    .code { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+
+@code {
+    public ArcExtensionHost Extensions { get; set; } = null!;
+    private ContextMenuTarget FileTarget(DirectoryEntry entry) => new(ContextMenuSurfaces.FileTreeItem,
+        Directory?.Path is { Length: > 0 } path ? path.TrimEnd('/') + "/" + entry.Name : entry.Name, entry.Name, entry.IsDirectory);
+    public ConversationWorkspace Model { get; set; } = null!;
+    private readonly State<int> _version = new(0);
+    private readonly State<bool> _editing = new(false);
+    private FileReadEvent? _imageFile;
+    private AwAUI.UI.Image? _image;
+
+    private FileReadEvent? File { get { _ = _version.Value; return Model.File; } }
+    private DirectoryListedEvent? Directory { get { _ = _version.Value; return Model.Directory; } }
+    private string? FileStatus { get { _ = _version.Value; return Model.FileStatus; } }
+    private bool CanSave { get { _ = _version.Value; return Model.Connected && Model.CanSave; } }
+    private bool Editing => _editing.Value;
+    private AwAUI.UI.Image? Image => _image;
+
+    protected override void OnMount()
+    {
+        Model.Changed += Refresh;
+        Refresh();
+    }
+
+    protected override void OnUnmount() => Model.Changed -= Refresh;
+
+    private void Refresh()
+    {
+        if (!Model.CanSave) CancelClose();
+        if (Model.File is null || _imageFile?.Path != Model.File.Path) _editing.Value = Model.CanSave;
+        if (!ReferenceEquals(_imageFile, Model.File))
+        {
+            CancelClose();
+            _imageFile = Model.File;
+            _image = Model.File is { Base64Content: { } data }
+                ? new AwAUI.UI.Image { Source = ImageSource.FromBytes(Convert.FromBase64String(data)), Style = "width:100%;max-height:480px;object-fit:contain;" }
+                : null;
+        }
+        _version.Value = _version.Peek() + 1;
+    }
+    private sealed record PendingClose(FileReadEvent File, string Text);
+    private readonly State<PendingClose?> _discard = new((PendingClose?)null);
+    private void RequestClose()
+    {
+        if (Model.CanSave && File is { } file) _discard.Value = new PendingClose(file, Model.FileDraft);
+        else Model.CloseFile();
+    }
+    private void CancelClose() => _discard.Value = null;
+    private void ConfirmClose()
+    {
+        if (_discard.Peek() is { } pending) Model.DiscardFile(pending.File, pending.Text);
+        CancelClose();
+    }
+    private void Edit(string value)
+    {
+        CancelClose();
+        Model.FileDraft = value;
+    }
+    private void StartEditing() => _editing.Value = true;
+    private static bool IsMarkdown(string path) => Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase);
+}

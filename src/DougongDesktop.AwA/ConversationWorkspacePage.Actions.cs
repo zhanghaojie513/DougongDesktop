@@ -1,0 +1,204 @@
+using AwAUI.Platform;
+using AwAUI.UI;
+using DougongDesktop.Ui.Core;
+
+namespace DougongDesktop.AwAFrontend;
+
+public partial class ConversationWorkspacePage
+{
+    private WorkspaceDock? _dock;
+    private void MountDock(WorkspaceDock? dock) => _dock = dock;
+    private readonly State<bool> _sidebar = new(true);
+    private string SidebarClass => _sidebar.Value ? "sidebar" : "dock-hidden";
+    private string SidebarLabel => _sidebar.Value ? "收起侧栏" : "显示侧栏";
+    private void ToggleSidebar() => _sidebar.Value = !_sidebar.Value;
+
+    private string? _renaming;
+    private readonly State<string> _title = new("");
+    private string? _archiveError;
+    private string? _undoArchive;
+    private bool Archived(string id) => Preferences.Archived.Contains(id);
+    private string ArchiveLabel => Preferences.ArchiveFilter switch
+    {
+        "only" => "仅已归档", "show" => "全部会话", _ => "未归档"
+    };
+    private void CycleFilter() => SaveArchive(null, Preferences.ArchiveFilter switch
+    {
+        "default" => "only", "only" => "show", _ => "default"
+    });
+
+    private string? Hit(string id) => Model.SearchResults?.Hits.FirstOrDefault(h => h.SessionId == id)?.Snippet;
+
+    private bool SaveArchive(string? id, string filter)
+    {
+        try
+        {
+            Preferences.SaveArchive(id, filter);
+            _archiveError = null;
+            Refresh();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            _archiveError = "无法保存归档设置：" + ex.Message;
+            Refresh();
+            return false;
+        }
+    }
+
+    private void Archive()
+    {
+        if (Model.Current is not { } session || Model.Opening || Model.Saving || Model.CanSave || Archived(session.Id)) return;
+        if (!SaveArchive(session.Id, Preferences.ArchiveFilter)) return;
+        _undoArchive = session.Id;
+        _sidebar.Value = true;
+        Model.Deselect();
+        ClosePanel();
+    }
+
+    private void Restore(string id)
+    {
+        if (!Archived(id) || !SaveArchive(id, Preferences.ArchiveFilter)) return;
+        if (_undoArchive == id) _undoArchive = null;
+    }
+
+    private void StartRename()
+    {
+        if (!Model.CanRename || Model.Current is not { } current || Archived(current.Id)) return;
+        ClosePanel();
+        _renaming = current.Id;
+        _title.Value = current.Title;
+        Refresh();
+    }
+
+    private void EditTitle(string value) => _title.Value = value;
+    private void CancelRename() { _renaming = null; Refresh(); }
+    private void SaveTitle()
+    {
+        if (_renaming == null || _renaming != Model.Current?.Id || !Model.CanRename || string.IsNullOrWhiteSpace(_title.Value)) return;
+        Model.Rename(_title.Value);
+        CancelRename();
+    }
+
+    private void Branch()
+    {
+        if (!Model.CanStartSession || Model.Current is null) return;
+        ClosePanel();
+        Model.Branch();
+    }
+
+    private void ClearSearch() => Model.SetQuery("");
+
+    private void NewSession()
+    {
+        if (!Model.CanStartSession) return;
+        ClosePanel();
+        ClearSearch();
+        Model.Create();
+    }
+
+    private readonly State<bool> _recent = new(false);
+    private IEnumerable<string> RecentFolders => Preferences.RecentWorkspaces.Where(path => path != Model.Workspace);
+    private void ToggleRecent() => _recent.Value = !_recent.Peek();
+    private void Visit(string folder) { _recent.Value = false; SwitchWorkspace(folder); }
+
+    private readonly Ref<Element> _results = new();
+    private static IEnumerable<Element> SessionButtons(Element root)
+    {
+        if (root.HasClass("session-button")) yield return root;
+        else foreach (var child in root.Children)
+            foreach (var button in SessionButtons(child)) yield return button;
+    }
+
+    private bool NavigateResults(PhysicalKey key)
+    {
+        if (key is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown or PhysicalKey.Enter or PhysicalKey.Escape) ||
+            !_sidebar.Peek() || _results.Current is not { } list || Root?.FocusManager.FocusedElement is not { } focus)
+            return false;
+        var inQuery = focus.Id == "session-query";
+        if (!inQuery && !focus.HasClass("session-button")) return false;
+        if (key == PhysicalKey.Escape)
+        {
+            if (Model.Query.Length == 0) return false;
+            ClearSearch();
+            return true;
+        }
+        if (key == PhysicalKey.Enter)
+        {
+            if (!inQuery) return false; // Arc handles the focused button.
+            Model.SearchHistory();
+            return true;
+        }
+        if (!Model.CanStartSession) return false;
+        var buttons = SessionButtons(list).ToArray();
+        if (buttons.Length == 0) return false;
+        var index = Array.IndexOf(buttons, focus);
+        var next = key == PhysicalKey.ArrowDown ? (index + 1) % buttons.Length :
+            index <= 0 ? buttons.Length - 1 : index - 1;
+        buttons[next].Focus();
+        _ = list.ScrollController?.ScrollIntoView(buttons[next]);
+        return true;
+    }
+
+    private void SelectDock(string pane)
+    {
+        DockVisible = true;
+        _dock?.Select(pane);
+    }
+
+    private void OpenDock(string pane)
+    {
+        SelectDock(pane);
+        if (pane == "files" && Model.File is null) Model.RefreshDirectory();
+    }
+
+    private void OnShortcut(KeyEvent e)
+    {
+        if (_palette.Peek() || e.DefaultPrevented || e.IsRepeat || Root?.Overlay.Layers.Count > 0) return;
+        var key = e.PhysicalKey;
+        var primary = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
+        if (WorkspaceActionsAvailable && e.Modifiers == KeyModifiers.None && NavigateResults(key))
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+            return;
+        }
+        if (key == PhysicalKey.Escape && e.Modifiers == KeyModifiers.None)
+        {
+            if (Panel != 0) Back();
+            else if (Active?.Slot == ReservedSlots.Overlay) ClosePanel();
+            else if (_renaming != null) CancelRename();
+            else if (Active != null) ClosePanel();
+            else if (DockVisible && _dock?.Selected == "files" && Model.File != null && !Model.Saving && !Model.CanSave)
+                Model.CloseFile();
+            else return;
+        }
+        else if (!WorkspaceActionsAvailable) return;
+        else if (e.Modifiers == primary)
+        {
+            switch (key)
+            {
+                case PhysicalKey.KeyK: OpenPalette(); break;
+                case PhysicalKey.KeyN: NewSession(); break;
+                case PhysicalKey.KeyO when OperatingSystem.IsMacOS(): PickWorkspace(); break;
+                case PhysicalKey.Comma: Settings(); break;
+                case PhysicalKey.KeyB: ToggleSidebar(); break;
+                case PhysicalKey.Backslash or PhysicalKey.IntlBackslash: ToggleDock(); break;
+                case PhysicalKey.KeyP: OpenDock("files"); break;
+                case PhysicalKey.KeyT: OpenDock("browser"); break;
+                default: return;
+            }
+        }
+        else if (e.Modifiers == KeyModifiers.Control && key == PhysicalKey.Backquote) OpenDock("terminal");
+        else if (e.Modifiers == (primary | KeyModifiers.Alt) && Model.Current != null)
+        {
+            if (key == PhysicalKey.KeyG) StartRename();
+            else if (key == PhysicalKey.KeyF) Branch();
+            else return;
+        }
+        else if (e.Modifiers == (primary | KeyModifiers.Shift) && key == PhysicalKey.KeyA && Model.Current != null) Archive();
+        else return;
+        e.PreventDefault();
+        e.StopPropagation();
+    }
+}

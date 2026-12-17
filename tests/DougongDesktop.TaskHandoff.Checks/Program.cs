@@ -199,21 +199,23 @@ try
     // Exercise the production host handler without opening a listener or touching the user's endpoint/config.
     service.DisposeAsync().AsTask().GetAwaiter().GetResult();
     decisions.DisposeAsync().AsTask().GetAwaiter().GetResult();
-    var options = new EngineOptions { BaseUrl = "https://invalid.invalid", Model = "(未配置)", SessionDirectory = sessions, Workspace = workspace };
+    var options = new EngineOptions { BaseUrl = "https://offline.invalid", Model = "offline-test", ApiKey = "offline-test", SessionDirectory = sessions, Workspace = workspace };
     using var composer = new SessionComposer(options, memoryPath, handoffPath);
     var host = new DougongDesktop.AgentHost.IpcServer(composer, options, workspace);
-    var handler = typeof(DougongDesktop.AgentHost.IpcServer).GetMethod("HandleTaskHandoffAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+    var handler = typeof(DougongDesktop.AgentHost.IpcServer).GetMethod("HandleAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
     var activeSessions = (System.Collections.Concurrent.ConcurrentDictionary<string, SessionRuntime>)typeof(DougongDesktop.AgentHost.IpcServer)
         .GetField("_sessions", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(host)!;
     var hostDecisions = (ProjectDecisionService)typeof(SessionComposer).GetField("_projectDecisions", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(composer)!;
     var hostHandoffs = (TaskHandoffService)typeof(SessionComposer).GetField("_handoffs", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(composer)!;
-    ServerEvent[] Dispatch(TaskHandoffCommand command)
+    ServerEvent[] Dispatch(ClientCommand command)
     {
         using var output = new MemoryStream();
         var connection = IpcConnection.FromStream(output);
         try
         {
-            ((Task)handler.Invoke(host, [command, connection, CancellationToken.None])!).GetAwaiter().GetResult();
+            // The real host dispatch runs without Avalonia's UI synchronization context.
+            Task.Run(() => (Task)handler.Invoke(host, [JsonSerializer.SerializeToElement(command, DesktopProtocol.Json),
+                connection, CancellationToken.None])!).WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
             return System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(line => JsonSerializer.Deserialize<ServerEvent>(line, DesktopProtocol.Json)!).ToArray();
         }
@@ -226,6 +228,59 @@ try
     }
     try
     {
+        var sourcePath = SessionIndexStore.JsonlPath(sessions, "branch-source");
+        using (var log = new LogScope(JsonlAgentStore.OpenAsync(sourcePath, "branch-source").GetAwaiter().GetResult()))
+        {
+            void Write(StoreRecordKind kind, object payload) =>
+                log.Log.CommitAsync(new StoreRecord(0, kind, JsonSerializer.SerializeToElement(payload))).GetAwaiter().GetResult();
+            Write(StoreRecordKind.UserInput, "首问");
+            Write(StoreRecordKind.ModelResponse, new { text = "重复回复", calls = new[] { new { id = "lookup", tool = "read" } } });
+            Write(StoreRecordKind.ToolCallStarted, new { id = "lookup", tool = "read", arguments = "{}" });
+            Write(StoreRecordKind.ToolCallCompleted, new { id = "lookup", tool = "read", outcome = "Succeeded", content = "内容" });
+            Write(StoreRecordKind.UserInput, "次问");
+            Write(StoreRecordKind.ModelResponse, new { text = "重复回复" });
+            Write(StoreRecordKind.UserInput, "不应出现在分支");
+            Write(StoreRecordKind.ModelResponse, new { text = "后续回答" });
+        }
+        var originalBytes = File.ReadAllBytes(sourcePath);
+        var source = Dispatch(new OpenSessionCommand { SessionId = "branch-source", RequestId = "read-source" })
+            .OfType<SessionOpenedEvent>().Single().Snapshot;
+        var point = new BranchMessageCommand { SessionId = source.Id, RequestId = "at-reply",
+            TurnId = source.Turns[1].Id, ItemId = source.Turns[1].Items[1].Id };
+        var events = Dispatch(point);
+        var fork = events.OfType<SessionOpenedEvent>().SingleOrDefault() ??
+            throw new InvalidOperationException(string.Join(", ", events.Select(e => e.ToString())));
+        Check("branch-at-second-identical-answer", fork.RequestId == point.RequestId && fork.Snapshot.Id != source.Id &&
+            fork.Snapshot.Turns.Count == 2 && fork.Snapshot.Turns.Last().Items.Last() is AssistantMessageItem { Text: "重复回复" } &&
+            !fork.Snapshot.Turns.SelectMany(t => t.Items).OfType<UserMessageItem>().Any(m => m.Text.Contains("不应出现在分支")));
+        var userFork = Dispatch(point with { RequestId = "at-question", ItemId = source.Turns[1].Items[0].Id })
+            .OfType<SessionOpenedEvent>().Single();
+        Check("branch-at-user-excludes-answer", userFork.Snapshot.Turns.Last().Items is [UserMessageItem { Text: "次问" }]);
+        var paired = Dispatch(point with { RequestId = "paired", TurnId = source.Turns[0].Id,
+            ItemId = source.Turns[0].Items[1].Id }).OfType<SessionOpenedEvent>().Single();
+        Check("branch-includes-paired-tool-only", paired.Snapshot.Turns.Count == 1 &&
+            paired.Snapshot.Turns[0].Items.OfType<DougongDesktop.Ipc.ToolCallItem>().Single().ResultText == "内容");
+        var full = Dispatch(new BranchSessionCommand { RequestId = "whole", SessionId = source.Id })
+            .OfType<SessionOpenedEvent>().Single();
+        Check("whole-session-branch-still-includes-final-turn", full.Snapshot.Turns.Count == 3);
+        var beforeInvalid = Directory.GetFiles(sessions, "*.jsonl").Length;
+        Check("invalid-branch-never-copies-full-session",
+            Dispatch(point with { RequestId = "invalid", TurnId = source.Turns[0].Id }) is [CommandFailedEvent { RequestId: "invalid" }] &&
+            Directory.GetFiles(sessions, "*.jsonl").Length == beforeInvalid);
+        activeSessions.TryRemove(source.Id, out var released);
+        released!.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        Check("branch-preserves-source", File.ReadAllBytes(sourcePath).SequenceEqual(originalBytes) &&
+            !Directory.EnumerateFiles(sessions, ".branch-*.tmp").Any());
+
+        Check("missing-session-read-replies", Dispatch(new ReadJobOutputCommand
+            { RequestId = "read", SessionId = "missing", JobId = "job" })
+            is [CommandFailedEvent { RequestId: "read", Method: "job/read" }]);
+        Check("missing-session-stop-replies", Dispatch(new StopJobCommand
+            { RequestId = "stop", SessionId = "missing", JobId = "job" })
+            is [CommandFailedEvent { RequestId: "stop", Method: "job/stop" }]);
+        Check("shared-registry-replies-with-session", Dispatch(new ListSubagentsCommand
+            { RequestId = "agents", SessionId = "original" })
+            is [SubagentsListedEvent { RequestId: "agents", SessionId: "original", Agents.Count: 0 }]);
         var hostLarge = FreshResume(largeCommitted, "host-large-new");
         var deniedNew = Dispatch(hostLarge);
         Check("host-never-opens-new-resume-with-omitted-required-handoff", deniedNew is [TaskHandoffsEvent { Error: not null }]
@@ -252,7 +307,11 @@ try
         long hostSequence = 0;
         var emptySmall = new SessionRuntime(smallId, "resume", workspace, smallLoop, "fake", () => ++hostSequence, store: smallLog.Log) { TaskContext = smallState };
         activeSessions[smallId] = emptySmall;
-        var reopened = Dispatch(replaySmall).OfType<SessionOpenedEvent>().Single();
+        var replayEvents = Dispatch(replaySmall);
+        var reopened = replayEvents.OfType<SessionOpenedEvent>().Single();
+        Check("empty-session-replay-sends-linked-context-after-open", replayEvents is
+            [SessionOpenedEvent, TaskContextEvent { Handoffs: [var replayLink] } linked] && linked.RequestId == replaySmall.RequestId
+            && linked.SessionId == smallId && replayLink.HandoffId == committed.HandoffId && replayLink.Revision == committed.Revision);
         var savedPolicy = SessionIndexStore.ReadMetadata(sessions, smallId)!;
         Check("empty-session-replay-installs-and-persists-required-policy", reopened.HandoffInput?.StartsWith("请接续") == true
             && savedPolicy.ContextPolicy?.RequireHandoffs == true && smallState.Policy.RequireHandoffs

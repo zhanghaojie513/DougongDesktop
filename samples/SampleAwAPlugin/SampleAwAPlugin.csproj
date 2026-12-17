@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Dougong.SampleAwAPlugin</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="DougongDesktop.Ipc" />
+    <ProjectReference Include="../../src/DougongDesktop.AwA.Extensions/DougongDesktop.AwA.Extensions.csproj" PrivateAssets="all" />
+    <PackageReference Include="AwAUI.Arc.Primitives" PrivateAssets="all" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

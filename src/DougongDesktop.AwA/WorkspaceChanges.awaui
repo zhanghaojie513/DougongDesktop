@@ -1,0 +1,48 @@
+<div id="dock-changes" class="changes">
+    @if (Model.CanSave || Model.Saving)
+    {
+        <text>请先在文件页保存或放弃修改，再预览其他文件。</text>
+    }
+    @if (Current?.Diff is { } diff)
+    {
+        <Button Variant="ButtonVariant.Secondary" @onclick="Model.CloseDiff">返回改动列表</Button>
+        <text>@diff.Path</text>
+        @if (diff.Kind != WorkspaceFileChangeKind.Deleted)
+        {
+            <Button Class="preview-diff" Disabled="@(!Model.CanPreviewChange(diff))" @onclick="() => Model.PreviewChange(diff)">预览文件</Button>
+        }
+        <text class="code">@(diff.UnifiedDiff ?? diff.Truncated ?? "没有可显示的文本差异")</text>
+    }
+    else if (Current?.Changes is { HasChanges: true } changes)
+    {
+        <text>@changes.Diff</text>
+        @foreach (var file in changes.Files ?? [])
+        {
+            <div @key="file.Path">
+                <Button Class="dock-diff-file" Variant="ButtonVariant.Ghost" @onclick="() => Model.OpenDiff(file)">
+                    @file.Path · +@file.LinesAdded / -@file.LinesRemoved
+                </Button>
+                @if (file.Kind != WorkspaceFileChangeKind.Deleted)
+                {
+                    <Button Class="preview-change" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanPreviewChange(file))" @onclick="() => Model.PreviewChange(file)">预览</Button>
+                }
+            </div>
+        }
+    }
+    else
+    {
+        <text>本回合暂无文件改动</text>
+    }
+</div>
+<style>
+    .changes { display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding: 12px; gap: 8px; }
+    .code { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    private readonly State<int> _version = new(0);
+    private ConversationSession? Current { get { _ = _version.Value; return Model.Current; } }
+    protected override void OnMount() => Model.Changed += Refresh;
+    protected override void OnUnmount() => Model.Changed -= Refresh;
+    private void Refresh() => _version.Value = _version.Peek() + 1;
+}

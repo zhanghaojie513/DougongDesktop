@@ -667,6 +667,14 @@ public sealed record DeleteSessionCommand : ClientCommand
     public required string SessionId { get; init; }
 }
 
+/// <summary>分叉至指定的已提交消息（包含该消息），不能降级为复制整段会话。</summary>
+public sealed record BranchMessageCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public required string TurnId { get; init; }
+    public required string ItemId { get; init; }
+}
+
 /// <summary>从已有会话复制出独立分支会话（判别器 <c>session/branch</c>）。</summary>
 public sealed record BranchSessionCommand : ClientCommand
 {
@@ -1612,7 +1620,12 @@ public sealed record CuaAppAuthorizationInfo(
     DateTimeOffset GrantedAt);
 
 /// <summary>只读查询 macOS 辅助功能/屏幕录制权限与已授权应用清单（判别器 <c>cua/status</c>）。</summary>
-public sealed record GetCuaStatusCommand : ClientCommand;
+public sealed record GetCuaStatusCommand : ClientCommand
+{
+    public bool IncludeRunningApps { get; init; }
+}
+
+public sealed record CuaRunningAppInfo(string BundleId, string AppName);
 
 /// <summary>打开 macOS 系统设置对应隐私授权面板（判别器 <c>cua/open-privacy</c>）。</summary>
 public sealed record OpenCuaPrivacySettingsCommand : ClientCommand
@@ -1638,6 +1651,7 @@ public sealed record CuaStatusEvent : ServerEvent
     public string? HelperBundlePath { get; init; }
     public bool AccessibilityGranted { get; init; }
     public bool ScreenRecordingGranted { get; init; }
+    public IReadOnlyList<CuaRunningAppInfo> RunningApps { get; init; } = [];
     public IReadOnlyList<CuaAppAuthorizationInfo> AuthorizedApps { get; init; } = [];
     public string? Error { get; init; }
 }

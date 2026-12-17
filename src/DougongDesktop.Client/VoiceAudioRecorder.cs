@@ -3,11 +3,20 @@ using System.Text.Json;
 
 namespace DougongDesktop.App.Platform;
 
+public interface IVoiceRecorder : IDisposable
+{
+    event Action<double, long>? LevelUpdated;
+    event Action<string>? ErrorOccurred;
+    Task<string?> StartAsync();
+    Task<(byte[]? WavBytes, string? Error)> StopAndReadWavAsync();
+    void Cancel();
+}
+
 /// <summary>
 /// 桌面端原生录音适配器：优先使用随包编译的 macOS Swift <c>dougong-voice-helper</c>（AVAudioEngine，输出实时电平与 16kHz PCM WAV），
 /// 若未命中则回退本机 <c>rec</c>（SoX）。
 /// </summary>
-public sealed class VoiceAudioRecorder : IDisposable
+public sealed class VoiceAudioRecorder : IVoiceRecorder
 {
     private readonly object _sync = new();
     private Process? _process;
@@ -167,6 +176,8 @@ public sealed class VoiceAudioRecorder : IDisposable
             if (!File.Exists(wavPath))
                 return (null, "录音文件未生成，请检查麦克风权限后重试。");
 
+            if (new FileInfo(wavPath).Length > 16 * 1024 * 1024)
+                return (null, "录音超过 16 MB，请缩短录音后重试。");
             var bytes = await File.ReadAllBytesAsync(wavPath).ConfigureAwait(false);
             if (bytes.Length < 46)
                 return (null, "录音时间过短，未捕获到有效音频。");

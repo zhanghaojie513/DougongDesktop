@@ -1,0 +1,274 @@
+@using DougongDesktop.Ui.Core
+<div class="transcript">
+    @if (Session.Usage is { } usage)
+    {
+        <SessionUsage Report="@usage" />
+    }
+    @if (Goal is { IsVisible: true } goal)
+    {
+        <div class="goal">
+            <text>@goal.PhaseLabel · @goal.RoundSummary</text>
+            <text>@goal.Objective</text>
+            @if (goal.BlockedDetail is { } detail)
+            {
+                <text>@detail</text>
+            }
+        </div>
+    }
+    <div id="conversation-history" class="history" @ref="_history">
+        @if (FirstItem > 0)
+        {
+            <Button Class="conversation-earlier" Variant="ButtonVariant.Secondary" @onclick="LoadEarlier">加载更早</Button>
+        }
+        @foreach (var row in Session.Items.Skip(FirstItem))
+        {
+            <div @key="row.Item.Id">
+                <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(row.Item)">
+                    <ConversationMessage Turn="@Session.UsageFor(row.TurnId)" Item="@row.Item" Session="@Session" Model="@Model" Revision="@Revision" />
+                </ExtensionMenu>
+            </div>
+        }
+        @if (Session.Diagnostic is { } diagnostic)
+        {
+            <text class="muted">@diagnostic</text>
+        }
+    </div>
+    <ComposerTools Model="@Model" Session="@Session" Revision="@Revision" OnSkill="InsertSkill" />
+    <div class="composer">
+        @foreach (var approval in Session.Approvals)
+        {
+            <div @key="approval.RequestId">
+                <ConversationApproval Request="@approval" Workspace="@Model" />
+            </div>
+        }
+        @if (Session.Question is { } question)
+        {
+            <div @key="question.RequestId">
+                <ConversationQuestion Request="@question" Workspace="@Model" />
+            </div>
+        }
+        @if (Model.VoiceEnabled && VoiceVisible)
+        {
+            <VoiceInput Model="@Model" Session="@Session" CreateRecorder="@CreateRecorder" />
+        }
+        @if (Session.Queued.Count > 0)
+        {
+            <div class="queue-header">
+                <text>@(Session.Running ? $"排队中 · {Session.Queued.Count}" : $"队列已暂停 · {Session.Queued.Count}")</text>
+                @if (!Session.Running)
+                {
+                    <Button Class="queue-resume" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanCompose)" @onclick="() => Model.ResumeQueue(Session)">继续发送</Button>
+                }
+            </div>
+            @if (Session.QueueError is { } queueError)
+            {
+                <text>@queueError</text>
+            }
+            <div class="attachments">
+                @foreach (var pending in Session.Queued)
+                {
+                    <div @key="pending.Id" class="attachment">
+                        <text class="attachment-path">@Preview(pending)</text>
+                        <Button Class="queue-cancel" Variant="ButtonVariant.Ghost" @onclick="() => Model.CancelQueued(Session, pending.Id)">取消排队</Button>
+                    </div>
+                }
+            </div>
+        }
+        @if (Session.DraftAttachments.Count > 0)
+        {
+            <div class="attachments">
+                @foreach (var path in Session.DraftAttachments)
+                {
+                    <div @key="path" class="attachment">
+                        <text class="attachment-path">@path</text>
+                        <Button Class="attachment-remove" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.RemoveAttachment(Session, path)">移除</Button>
+                    </div>
+                }
+            </div>
+        }
+        @if (Session.CommandError is { } commandError)
+        {
+            <text class="muted" aria-live="polite">@commandError</text>
+        }
+        @if (Session.AttachmentNotice is { } notice)
+        {
+            <text class="muted">@notice</text>
+        }
+        <div class="actions">
+            <Button Class="attachment-pick" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft || _picking.Value)" @onclick="PickAttachments">添加附件</Button>
+            @if (Session.DraftAttachments.Count > 0 && string.IsNullOrWhiteSpace(Draft))
+            {
+                <Button Class="attachment-send" Disabled="@(!Model.CanWriteDraft)" @onclick="SendFiles">@(QueueMode ? "附件排队" : "仅发送附件")</Button>
+            }
+            @if (Session.Running)
+            {
+                @if (!Session.Stopping && Model.CanWriteDraft && (!string.IsNullOrWhiteSpace(Draft) || Session.DraftAttachments.Count > 0))
+                {
+                    <Button Class="queue-interrupt" Variant="ButtonVariant.Secondary" @onclick="Interrupt">停止并发送</Button>
+                }
+                <Button Class="conversation-stop" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanWriteDraft || Session.Stopping)" @onclick="Model.Stop">@(Session.Stopping ? "正在停止…" : "停止本轮")</Button>
+            }
+            <Button Class="conversation-latest" Variant="ButtonVariant.Ghost" @onclick="FollowLatest">跳到最新</Button>
+        </div>
+        @if (Commands.Any() || Suggestions.Any())
+        {
+            <div class="skills">
+                @foreach (var command in Commands)
+                {
+                    <Button @key="command.Key" Class="@(command.Key + "-suggestion")" Variant="ButtonVariant.Secondary" @onclick="() => InsertSkill(command.Key)">/@command.Key · @command.Value</Button>
+                }
+                @foreach (var skill in Suggestions)
+                {
+                    <Button @key="skill.Name" Class="skill-suggestion" Variant="ButtonVariant.Secondary" @onclick="() => InsertSkill(skill.Name)">/@skill.Name</Button>
+                }
+            </div>
+        }
+        <ChatComposer Text="@Draft" Class="conversation-input" Labels="@(QueueMode ? QueueLabels : Labels)"
+                      Placeholder="@(QueueMode ? "追加消息，按 Enter 排队" : "输入消息")" IsEnabled="@Model.CanWriteDraft"
+                      IsAttachmentEnabled="false" OnReady="@ComposerReady" OnTextChanged="ComposerTextChanged" OnSent="Send" />
+    </div>
+</div>
+
+<style>
+    .transcript { width: 100%; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+    .history { width: 100%; min-width: 0; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; padding: 16px; gap: 14px; }
+    .composer { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--dg-border); max-height: 48%; overflow-y: auto; }
+    .queue-header { display: flex; align-items: center; justify-content: space-between; }
+    .attachments { display: flex; flex-direction: column; max-height: 104px; overflow-y: auto; }
+    .attachment { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .attachment-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+    .skills { display: flex; flex-wrap: wrap; gap: 4px; max-height: 88px; overflow-y: auto; }
+    .goal { display: flex; flex-direction: column; max-height: 98px; overflow-y: auto; overflow-wrap: anywhere; padding: 8px 16px; background-color: var(--dg-surface); }
+    .muted { color: var(--dg-muted); }
+</style>
+
+@code {
+    public ArcExtensionHost Extensions { get; set; } = null!;
+    public Func<DougongDesktop.App.Platform.IVoiceRecorder> CreateRecorder { get; set; } = null!;
+    public bool VoiceVisible { get; set; }
+    public ConversationSession Session { get; set; } = null!;
+    public ConversationWorkspace Model { get; set; } = null!;
+    public int Revision
+    {
+        get => _revision;
+        set
+        {
+            if (_revision == value) return;
+            _revision = value;
+            if (_history.Current?.ScrollController is { } scroll && scroll.MaxOffset.Y - scroll.OffsetY < 28)
+                Root?.RequestAfterLayout(FollowLatest);
+        }
+    }
+
+    private GoalStripView Goal => GoalStripProjection.Project(Session.Goal);
+    private IEnumerable<KeyValuePair<string, string>> Commands => Draft.StartsWith('/') && !Draft.Any(char.IsWhiteSpace)
+        ? ConversationWorkspace.BuiltIns.Where(c => c.Key.StartsWith(Draft[1..], StringComparison.OrdinalIgnoreCase)) : [];
+    private IEnumerable<SkillSlashCommand> Suggestions => Draft.StartsWith('/') && !Draft.Any(char.IsWhiteSpace)
+        ? Model.Skills.Where(s => s.Name.StartsWith(Draft[1..], StringComparison.OrdinalIgnoreCase)).Take(6) : [];
+    private void InsertSkill(string name)
+    {
+        var draft = Draft.TrimStart();
+        if (draft.StartsWith('/'))
+            draft = draft.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1) ?? "";
+        UpdateDraft("/" + name + " " + draft);
+    }
+    private int _revision;
+    private readonly State<int> _draftVersion = new(0);
+    private string Draft { get { _ = _draftVersion.Value; return Session.Draft; } }
+    [State] private int _limit = 48;
+    private readonly Ref<Element> _history = new();
+    private int FirstItem => Math.Max(0, Session.Items.Count - Limit);
+    private bool QueueMode => Session.Running || Session.Queued.Count > 0;
+    private static readonly ChatComposerLabels QueueLabels = new() { Send = "加入队列" };
+    private static string Preview(QueuedMessage message)
+    {
+        var text = message.Text.ReplaceLineEndings(" ");
+        if (text.Length > 80) text = text[..80] + "…";
+        return message.Attachments.Count == 0 ? text : $"{text} · {message.Attachments.Count} 个附件";
+    }
+    private void Interrupt() => Model.SubmitDraft(Session, Draft, interrupt: true);
+    private static readonly ChatComposerLabels Labels = new()
+    {
+        Send = "发送",
+        Attach = "添加附件",
+        Attachments = "附件",
+        RemoveFile = name => $"移除 {name}",
+    };
+
+    protected override void OnMount() => Root?.RequestAfterLayout(FollowLatest);
+    private void UpdateDraft(string draft)
+    {
+        if (Session.Draft == draft) return;
+        Session.Draft = draft;
+        _draftVersion.Value = _draftVersion.Peek() + 1;
+    }
+
+    public Action<ChatComposer> ComposerReady { get; set; } = null!;
+    private readonly State<bool> _picking = new(false);
+    private async void PickAttachments()
+    {
+        if (_picking.Peek() || !Model.CanWriteDraft || Root?.StorageProvider is not { } storage ||
+            Root.Host?.Dispatcher is not { } dispatcher) return;
+        var target = Session;
+        _picking.Value = true;
+        string[] paths = [];
+        string? error = null;
+        try
+        {
+            var files = await storage.OpenFilesAsync(new() { Title = "添加附件", AllowMultiple = true });
+            paths = files.Select(file => file.Path).ToArray();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { error = ex.Message; }
+        dispatcher.Post(() =>
+        {
+            if (!IsMounted) return;
+            _picking.Value = false;
+            if (target != Session || Model.Current != target) return;
+            if (error != null) Model.AttachmentPickerFailed(target, error);
+            else if (paths.Length > 0) Model.ImportAttachments(target, paths);
+        });
+    }
+
+    private void SendFiles()
+    {
+        if (string.IsNullOrWhiteSpace(Draft) && Model.SubmitDraft(Session, ""))
+            Root?.RequestAfterLayout(FollowLatest);
+    }
+
+    // Arc 0.1.11 resets controlled text immediately after OnSent, even for rejected drafts.
+    private bool _keepDraft;
+    private void ComposerTextChanged(string text)
+    {
+        var skip = _keepDraft && text.Length == 0;
+        _keepDraft = false;
+        if (!skip) UpdateDraft(text);
+    }
+
+    private void Send(ChatSendEventArgs args)
+    {
+        args.Handled = Model.SubmitDraft(Session, args.Draft.Text);
+        _keepDraft = !args.Handled || Session.Draft.Length > 0;
+        if (args.Handled) Root?.RequestAfterLayout(FollowLatest);
+    }
+
+    private void FollowLatest()
+    {
+        if (_history.Current?.ScrollController is { } scroll)
+            _ = scroll.ScrollTo(0, scroll.MaxOffset.Y, ScrollAnimation.Instant);
+    }
+
+    private void LoadEarlier()
+    {
+        var history = _history.Current;
+        var previousHeight = history?.ScrollController?.MaxOffset.Y ?? 0;
+        var previousOffset = history?.ScrollController?.OffsetY ?? 0;
+        Limit += 48;
+        Root?.RequestAfterLayout(() =>
+        {
+            if (history?.ScrollController is { } scroll)
+                _ = scroll.ScrollTo(0, previousOffset + scroll.MaxOffset.Y - previousHeight, ScrollAnimation.Instant);
+        });
+    }
+}

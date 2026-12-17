@@ -1,0 +1,73 @@
+<Card>
+    <CardHeader><CardTitle>需要你的回答</CardTitle></CardHeader>
+    <CardContent Class="question">
+        @foreach (var prompt in Request.Questions)
+        {
+            <div @key="prompt.Id" class="prompt">
+                <text>@prompt.Header</text>
+                <text>@prompt.Question</text>
+                @foreach (var option in prompt.Options)
+                {
+                    <div @key="option.Label">
+                        <Button Variant="@Variant(prompt, option)" @onclick="() => Choose(prompt, option)">@option.Label</Button>
+                    </div>
+                }
+                @if (prompt.AllowCustom)
+                {
+                    <Input Placeholder="自定义答案" Value="@Custom(prompt.Id)" ValueChanged="value => SetCustom(prompt.Id, value)" />
+                }
+            </div>
+        }
+        <div class="actions">
+            <Button @onclick="Answer" Disabled="@(!Complete)">提交回答</Button>
+            <Button Variant="ButtonVariant.Secondary" @onclick="Cancel">取消回答</Button>
+        </div>
+    </CardContent>
+</Card>
+
+<style>
+    .question, .prompt { display: flex; flex-direction: column; gap: 8px; }
+    .actions { display: flex; gap: 8px; }
+</style>
+
+@code {
+    public UserQuestionRequest Request { get; set; } = null!;
+    public ConversationWorkspace Workspace { get; set; } = null!;
+    private readonly State<int> _version = new(0);
+    private readonly Dictionary<string, List<string>> _options = new();
+    private readonly Dictionary<string, string> _custom = new();
+
+    private bool Complete => Request.Questions.All(prompt =>
+        Options(prompt.Id).Count > 0 || !string.IsNullOrWhiteSpace(Custom(prompt.Id)));
+
+    private IReadOnlyList<string> Options(string id)
+    {
+        _ = _version.Value;
+        return _options.TryGetValue(id, out var values) ? values : [];
+    }
+    private ButtonVariant Variant(UserQuestionPrompt prompt, UserQuestionOption option) =>
+        Options(prompt.Id).Contains(option.Label) ? ButtonVariant.Primary : ButtonVariant.Secondary;
+    private string Custom(string id)
+    {
+        _ = _version.Value;
+        return _custom.GetValueOrDefault(id, "");
+    }
+    private void SetCustom(string id, string value)
+    {
+        _custom[id] = value;
+        _version.Value = _version.Peek() + 1;
+    }
+    private void Choose(UserQuestionPrompt prompt, UserQuestionOption option)
+    {
+        if (!_options.TryGetValue(prompt.Id, out var selected)) _options[prompt.Id] = selected = [];
+        if (!selected.Remove(option.Label))
+        {
+            if (!prompt.MultiSelect) selected.Clear();
+            selected.Add(option.Label);
+        }
+        _version.Value = _version.Peek() + 1;
+    }
+    private void Answer() => Workspace.Answer(new(Request.RequestId, Request.Questions.Select(prompt =>
+        new UserQuestionAnswer(prompt.Id, Options(prompt.Id).ToArray(), Custom(prompt.Id))).ToArray()));
+    private void Cancel() => Workspace.Answer(new(Request.RequestId, [], Cancelled: true));
+}

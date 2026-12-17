@@ -1,0 +1,148 @@
+<div id="arc-probe" class="probe">
+    <div class="layout">
+        <text class="title">Arc 组件验证</text>
+        <Card Class="section">
+            <CardHeader><CardTitle>主题</CardTitle></CardHeader>
+            <CardContent>
+                <div class="row">
+                    <Button Class="probe-light" @onclick="UseLight">浅色</Button>
+                    <Button Class="probe-dark" @onclick="UseDark">深色</Button>
+                    <Button Class="probe-system" Variant="ButtonVariant.Secondary" @onclick="UseSystem">跟随系统</Button>
+                </div>
+            </CardContent>
+        </Card>
+        <Card Class="section">
+            <CardHeader><CardTitle>基础控件</CardTitle></CardHeader>
+            <CardContent Class="fields">
+                <div class="row">
+                    <Button Variant="ButtonVariant.Primary">主操作</Button>
+                    <Button Variant="ButtonVariant.Secondary">次要</Button>
+                    <Button Disabled="true">禁用</Button>
+                </div>
+                <Switch Id="probe-switch" Label="开关（双向绑定）"
+                        Checked="@EnabledAdapter.Value" CheckedChanged="SetEnabled" />
+                <text>输入框</text>
+                <Input Id="probe-input" Value="@InputAdapter.Value" ValueChanged="SetInput" />
+                <text class="muted">编辑后同步到共享状态</text>
+                <div class="row">
+                    <Badge Variant="BadgeVariant.Success">成功</Badge>
+                    <Badge Variant="BadgeVariant.Warning">警告</Badge>
+                    <Badge Variant="BadgeVariant.Danger">危险</Badge>
+                </div>
+            </CardContent>
+        </Card>
+        <Card Class="section">
+            <CardHeader><CardTitle>Markdown 流式渲染</CardTitle></CardHeader>
+            <CardContent Class="fields">
+                <div id="probe-markdown" class="markdown">
+                    <Markdown Text="@MarkdownAdapter.Value" IsPaced="false" />
+                </div>
+                <div class="row">
+                    <Button Class="probe-start" @onclick="StartStream">开始流式</Button>
+                    <Button Class="probe-complete" Variant="ButtonVariant.Secondary" @onclick="CompleteStream">完成</Button>
+                </div>
+            </CardContent>
+        </Card>
+        <Card Class="section">
+            <CardHeader><CardTitle>插件列表原型</CardTitle></CardHeader>
+            <CardContent>
+                <div id="probe-table">
+                    <Table Columns="@Columns" Rows="@Rows" Selectable="true" EmptyText="还没有安装任何插件" />
+                </div>
+            </CardContent>
+        </Card>
+        <Card Class="section">
+            <CardHeader><CardTitle>Agent 组件</CardTitle></CardHeader>
+            <CardContent Class="fields">
+                <div id="probe-agent-status"><AgentStatus /></div>
+                <div id="probe-tool-call"><ToolCall /></div>
+                <div id="probe-agent-plan"><AgentPlan /></div>
+                <div id="probe-context-window"><ContextWindow /></div>
+            </CardContent>
+        </Card>
+    </div>
+</div>
+
+<style>
+    .probe { height: 100%; overflow-y: auto; background-color: var(--dg-background); color: var(--dg-foreground); }
+    .layout { display: flex; flex-direction: column; gap: 16px; max-width: 720px; margin: 0 auto; padding: 20px; }
+    .title { font-size: 20px; font-weight: 600; }
+    .section { background-color: var(--dg-surface); border-color: var(--dg-border); }
+    .fields { display: flex; flex-direction: column; gap: 12px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .muted { color: var(--dg-muted); }
+    .markdown { height: 180px; overflow-y: auto; }
+</style>
+
+@code {
+    public required ArcProbeViewModel ViewModel { get; init; }
+
+    private ObservableStateAdapter<string>? _input;
+    private ObservableStateAdapter<bool>? _enabled;
+    private ObservableStateAdapter<string>? _markdown;
+    private IDisposable? _timer;
+
+    private static readonly TableColumn[] Columns =
+        [new("插件", "Name"), new("版本", "Version"), new("状态", "State")];
+    private readonly TableRow[] Rows = ArcProbeViewModel.Plugins.Select(plugin => new TableRow(
+        plugin.Name,
+        new Dictionary<string, string> { ["Name"] = plugin.Name, ["Version"] = plugin.Version, ["State"] = plugin.State },
+        new Dictionary<string, Node>
+        {
+            ["State"] = new Badge
+            {
+                Children = new NodeList { new Text(plugin.State) },
+                Variant = plugin.State == "Active" ? BadgeVariant.Success : BadgeVariant.Secondary,
+            },
+        })).ToArray();
+
+    private ObservableStateAdapter<string> InputAdapter => _input ??=
+        ObservableStateAdapter.For(ViewModel, nameof(ViewModel.Input), vm => vm.Input, (vm, value) => vm.Input = value);
+    private ObservableStateAdapter<bool> EnabledAdapter => _enabled ??=
+        ObservableStateAdapter.For(ViewModel, nameof(ViewModel.Enabled), vm => vm.Enabled, (vm, value) => vm.Enabled = value);
+    private ObservableStateAdapter<string> MarkdownAdapter => _markdown ??=
+        ObservableStateAdapter.For(ViewModel, nameof(ViewModel.Markdown), vm => vm.Markdown);
+
+    protected override void OnUnmount()
+    {
+        StopTimer();
+        _input?.Dispose();
+        _enabled?.Dispose();
+        _markdown?.Dispose();
+        _input = null;
+        _enabled = null;
+        _markdown = null;
+    }
+
+    private void SetInput(string value) => InputAdapter.SetValue(value);
+    private void SetEnabled(bool value) => EnabledAdapter.SetValue(value);
+    private void UseLight() => ViewModel.Appearance = ProbeAppearance.Light;
+    private void UseDark() => ViewModel.Appearance = ProbeAppearance.Dark;
+    private void UseSystem() => ViewModel.Appearance = ProbeAppearance.System;
+
+    private void StartStream()
+    {
+        StopTimer();
+        ViewModel.StartStream();
+        AppendChunk();
+    }
+
+    private void AppendChunk()
+    {
+        ViewModel.AppendNextChunk();
+        if (ViewModel.IsStreaming)
+            _timer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(100), AppendChunk);
+    }
+
+    private void CompleteStream()
+    {
+        StopTimer();
+        ViewModel.CompleteStream();
+    }
+
+    private void StopTimer()
+    {
+        _timer?.Dispose();
+        _timer = null;
+    }
+}
