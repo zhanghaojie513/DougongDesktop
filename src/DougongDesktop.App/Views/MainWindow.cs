@@ -2008,7 +2008,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
     {
         var word = state switch
         {
-            EngineConnectionState.Connected => "已连接",
+            EngineConnectionState.Connected => "已连接 · " + DougongDesktop.App.Services.DesktopMonitorStatus.Summary(),
             EngineConnectionState.Connecting => "连接中",
             EngineConnectionState.Starting => "启动中",
             EngineConnectionState.Failed => "连接失败",

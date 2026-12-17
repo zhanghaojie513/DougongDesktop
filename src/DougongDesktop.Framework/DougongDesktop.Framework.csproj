@@ -17,6 +17,7 @@
          也会把本项目拉进 SDK 的构建图。 -->
     <PackageReference Include="Dougong.Agent" />
     <PackageReference Include="Dougong.Ai" />
+    <PackageReference Include="Dougong.Evolution" />
     <PackageReference Include="Dougong.Hosting" />
   </ItemGroup>
 

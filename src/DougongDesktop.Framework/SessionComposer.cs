@@ -721,6 +721,7 @@ public sealed class SessionComposer : IDisposable
     private readonly SemaphoreSlim _memoryGate = new(1, 1);
     private EngineOptions _options;
     private IChatClient? _client;
+    public DesktopHarnessMonitor? HarnessMonitor { get; init; }
     private DshSidecarBridge? _dshSidecar;
     private DshPluginManager? _dshPluginManager;
     private DshMarketService? _dshMarketService;
@@ -1062,6 +1063,8 @@ public sealed class SessionComposer : IDisposable
             throw new InvalidOperationException(detail);
         }
 
+        var capture = HarnessMonitor?.Capture(currentOptions);
+        if (capture != null) client = capture.WrapClient(client);
         Directory.CreateDirectory(currentOptions.SessionDirectory);
         var storePath = Path.Combine(currentOptions.SessionDirectory, $"{sessionId}.jsonl");
 
@@ -1331,6 +1334,12 @@ public sealed class SessionComposer : IDisposable
         }
 
         var runtime = kernelHost.ResolveRuntime();
+        if (capture != null)
+        {
+            runtime = HarnessMonitor!.WithQuality(runtime,client,store,currentOptions,capture);
+            runtime = capture.WrapRuntime(runtime);
+        }
+        else runtime = ChatEvolution.Wrap(runtime,client,store,null,null);
         var sessionDir = currentOptions.SessionDirectory;
 
         void PersistMetadata(SessionRuntime sr)
