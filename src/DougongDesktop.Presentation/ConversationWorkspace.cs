@@ -11,8 +11,11 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
     public SessionsSearchedEvent? SearchResults { get; private set; }
     public bool Searching => _searchRequest != null;
     public bool CanStartSession => Connected && !Opening && !Saving && !CanSave;
-    public bool CanRename => Connected && !Opening && Current != null &&
-        !_pending.Values.OfType<RenameSessionCommand>().Any(c => c.SessionId == Current.Id);
+    public bool CanRename => CanRenameSession(Current?.Id);
+    public bool HasSession(string? id) => !string.IsNullOrWhiteSpace(id) &&
+        (Current?.Id == id || Sessions.Any(s => s.Id == id));
+    public bool CanRenameSession(string? id) => Connected && !Opening && HasSession(id) &&
+        !_pending.Values.OfType<RenameSessionCommand>().Any(c => c.SessionId == id);
     private string? _directoryRequest;
     private string? _fileRequest;
     private string? _saveRequest;
@@ -129,17 +132,27 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
 
     public void Branch()
     {
-        if (!CanStartSession || Current is not { } source) return;
+        if (Current != null) Branch(Current.Id);
+    }
+
+    public void Branch(string sessionId)
+    {
+        if (!CanStartSession || !HasSession(sessionId)) return;
         _opening = Id();
         Status = "正在分叉会话…";
-        Send(new BranchSessionCommand { RequestId = _opening, SessionId = source.Id });
+        Send(new BranchSessionCommand { RequestId = _opening, SessionId = sessionId });
         Notify();
     }
 
     public void Rename(string title)
     {
-        if (!CanRename || Current is not { } source || string.IsNullOrWhiteSpace(title)) return;
-        Send(new RenameSessionCommand { RequestId = Id(), SessionId = source.Id, Title = title.Trim() });
+        if (Current != null) Rename(Current.Id, title);
+    }
+
+    public void Rename(string sessionId, string title)
+    {
+        if (!CanRenameSession(sessionId) || string.IsNullOrWhiteSpace(title)) return;
+        Send(new RenameSessionCommand { RequestId = Id(), SessionId = sessionId, Title = title.Trim() });
         Notify();
     }
 

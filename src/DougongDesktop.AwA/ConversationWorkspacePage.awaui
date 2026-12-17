@@ -233,6 +233,22 @@
     {
         <WorkspacePalette Entries="@PaletteEntries()" Close="@ClosePalette" RestoreFocus="@RestorePaletteFocus" />
     }
+    @if (_renaming is { } targetId && targetId != Model.Current?.Id)
+    {
+        <Dialog Open="true" OpenChanged="RenameOpenChanged">
+            <DialogContent CloseLabel="关闭">
+                <DialogHeader>
+                    <DialogTitle>重命名会话</DialogTitle>
+                    <DialogDescription>@targetId</DialogDescription>
+                </DialogHeader>
+                <Input Id="session-title" Value="@_title.Value" ValueChanged="EditTitle" Placeholder="会话名称" />
+                <DialogFooter>
+                    <Button Class="session-cancel" Variant="ButtonVariant.Secondary" @onclick="CancelRename">取消</Button>
+                    <Button Class="session-save" Disabled="@(string.IsNullOrWhiteSpace(_title.Value))" @onclick="SaveTitle">保存</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    }
     @if (_editPath is { } path)
     {
         <Dialog Open="true" OpenChanged="FolderOpenChanged">
@@ -408,7 +424,7 @@
     private void Refresh()
     {
         if (_dropTarget != Model.Current || !Model.CanWriteDraft) _dropMessage.Value = null;
-        if (Model.Current?.Id != _renaming || Model.Opening) _renaming = null;
+        if (_renaming is { } id && (!Model.CanRenameSession(id) || Archived(id))) _renaming = null;
         UpdateMenu();
         _revision.Value = _revision.Peek() + 1;
     }

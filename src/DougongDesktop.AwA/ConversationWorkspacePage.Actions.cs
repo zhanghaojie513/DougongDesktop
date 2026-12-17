@@ -46,14 +46,22 @@ public partial class ConversationWorkspacePage
         }
     }
 
-    private void Archive()
+    private void Archive() => ArchiveSession(Model.Current?.Id);
+
+    private void ArchiveSession(string? id)
     {
-        if (Model.Current is not { } session || Model.Opening || Model.Saving || Model.CanSave || Archived(session.Id)) return;
-        if (!SaveArchive(session.Id, Preferences.ArchiveFilter)) return;
-        _undoArchive = session.Id;
+        if (id == null || !Model.HasSession(id) || Model.Opening || Archived(id)) return;
+        var current = id == Model.Current?.Id;
+        if (current && (Model.Saving || Model.CanSave)) return;
+        if (!SaveArchive(id, Preferences.ArchiveFilter)) return;
+        _undoArchive = id;
         _sidebar.Value = true;
-        Model.Deselect();
-        ClosePanel();
+        if (current)
+        {
+            Model.Deselect();
+            ClosePanel();
+        }
+        Refresh();
     }
 
     private void Restore(string id)
@@ -62,29 +70,41 @@ public partial class ConversationWorkspacePage
         if (_undoArchive == id) _undoArchive = null;
     }
 
-    private void StartRename()
+    private void StartRename() => RenameSession(Model.Current?.Id);
+
+    private void RenameSession(string? id)
     {
-        if (!Model.CanRename || Model.Current is not { } current || Archived(current.Id)) return;
-        ClosePanel();
-        _renaming = current.Id;
-        _title.Value = current.Title;
+        if (id == null || !Model.CanRenameSession(id) || Archived(id)) return;
+        if (Model.Current is { } current && current.Id == id)
+        {
+            ClosePanel();
+            _title.Value = current.Title;
+        }
+        else
+        {
+            _title.Value = Model.Sessions.First(s => s.Id == id).Title;
+        }
+        _renaming = id;
         Refresh();
     }
 
+    private void RenameOpenChanged(bool open) { if (!open) CancelRename(); }
     private void EditTitle(string value) => _title.Value = value;
     private void CancelRename() { _renaming = null; Refresh(); }
     private void SaveTitle()
     {
-        if (_renaming == null || _renaming != Model.Current?.Id || !Model.CanRename || string.IsNullOrWhiteSpace(_title.Value)) return;
-        Model.Rename(_title.Value);
+        if (_renaming is not { } id || !Model.CanRenameSession(id) || Archived(id) || string.IsNullOrWhiteSpace(_title.Value)) return;
+        Model.Rename(id, _title.Value);
         CancelRename();
     }
 
-    private void Branch()
+    private void Branch() => BranchSession(Model.Current?.Id);
+
+    private void BranchSession(string? id)
     {
-        if (!Model.CanStartSession || Model.Current is null) return;
+        if (id == null || !Model.CanStartSession || !Model.HasSession(id) || Archived(id)) return;
         ClosePanel();
-        Model.Branch();
+        Model.Branch(id);
     }
 
     private void ClearSearch() => Model.SetQuery("");

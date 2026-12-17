@@ -51,10 +51,12 @@ public partial class ConversationWorkspacePage
             t => t.TargetId is { } id && !Preferences.Pinned.Contains(id));
         Add(sessions, "session.unpin", "取消置顶", t => SetPinned(t.TargetId!, false),
             t => t.TargetId is { } id && Preferences.Pinned.Contains(id));
-        bool Current(ContextMenuTarget t) => t.TargetId != null && Model.Current?.Id == t.TargetId;
-        Add(sessions, "session.rename", "重命名", _ => StartRename(), Current, () => Model.CanRename);
-        Add(sessions, "session.branch", "分叉会话", _ => Branch(), Current, () => Model.CanStartSession);
-        Add(sessions, "session.archive", "归档会话", _ => Archive(), Current, CanBrowse);
+        bool Available(ContextMenuTarget t) => t.TargetId is { } id && !Archived(id) &&
+            Model.Sessions.Any(s => s.Id == id);
+        Add(sessions, "session.rename", "重命名", t => RenameSession(t.TargetId),
+            t => Available(t) && Model.CanRenameSession(t.TargetId));
+        Add(sessions, "session.branch", "分叉会话", t => BranchSession(t.TargetId), Available, () => Model.CanStartSession);
+        Add(sessions, "session.archive", "归档会话", t => ArchiveSession(t.TargetId), Available, CanBrowse);
     }
 
     private void SetPinned(string id, bool pinned)

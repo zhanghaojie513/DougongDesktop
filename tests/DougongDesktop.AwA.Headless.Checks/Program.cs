@@ -1062,8 +1062,41 @@ Check(rename.SessionId == "first" && rename.Title == "改名成功" && workspace
 Reply(new SessionListedEvent { Sequence = 45, RequestId = rename.RequestId,
     Sessions = workspace.Sessions.Select(s => s.Id == "first" ? s with { Title = rename.Title } : s).ToArray() });
 Check(workspace.Current?.Title == "改名成功" && HasText("改名成功"), "Rename acknowledgement missed the toolbar");
+var activeBeforeMenu = workspace.Current!;
+var opensBeforeMenu = commands.OfType<OpenSessionCommand>().Count();
+activeBeforeMenu.Draft = "保留当前会话草稿";
+ChooseContext(SecondRow(), "重命名");
+Fill("session-title", "取消修改");
+Press("session-cancel");
+Check(commands.OfType<RenameSessionCommand>().Count() == 1, "Cancel renamed another session");
+ChooseContext(SecondRow(), "重命名");
+Fill("session-title", "  第二会话新名称  ");
+Press("session-save");
+var otherRename = commands.OfType<RenameSessionCommand>().Last();
+Check(otherRename is { SessionId: "second", Title: "第二会话新名称" } &&
+    workspace.CanRename && !workspace.CanRenameSession("second") && !HasText(otherRename.Title),
+    "Pending rename leaked to the active session or bypassed acknowledgement");
+Reply(new SessionListedEvent { Sequence = 45, RequestId = otherRename.RequestId,
+    Sessions = workspace.Sessions.Select(s => s.Id == "second" ? s with { Title = otherRename.Title } : s).ToArray() });
+Check(HasText(otherRename.Title) && workspace.CanRenameSession("second") && activeBeforeMenu.Title == "改名成功",
+    "Inactive session rename acknowledgement changed the toolbar");
+ChooseContext(SecondRow(), "归档会话");
+Check(!HasText(otherRename.Title) && new DesktopPreferences(sandbox.Settings).Archived.SetEquals(["second"]) &&
+    workspace.Current == activeBeforeMenu && activeBeforeMenu.Draft == "保留当前会话草稿" &&
+    commands.OfType<OpenSessionCommand>().Count() == opensBeforeMenu, "Background action switched or archived the active session");
+Press("session-undo");
+Check(HasText(otherRename.Title) && !new DesktopPreferences(sandbox.Settings).Archived.Contains("second") &&
+    workspace.Current == activeBeforeMenu, "Undo did not restore only the inactive row");
+activeBeforeMenu.Draft = "";
 Shortcut(PhysicalKey.KeyA, primary | KeyModifiers.Shift);
 Check(workspace.Current is null && new DesktopPreferences(sandbox.Settings).Archived.Contains("first"), "Archive was not persisted");
+ChooseContext(SecondRow(), "重命名");
+Fill("session-title", "过期目标");
+var beforeRemoval = workspace.Sessions;
+Reply(new SessionListedEvent { Sequence = 45, Sessions = beforeRemoval.Where(s => s.Id != "second").ToArray() });
+Check(!Elements(host.Root.RootElement).Any(e => e.Id == "session-title") && workspace.Current == null &&
+    commands.OfType<RenameSessionCommand>().Count() == 2, "Removed target left a live rename dialog");
+Reply(new SessionListedEvent { Sequence = 45, Sessions = beforeRemoval });
 Press("session-undo");
 Check(!new DesktopPreferences(sandbox.Settings).Archived.Contains("first"), "Undo did not restore session");
 SelectSession("改名成功");
@@ -1081,6 +1114,19 @@ Press("session-branch");
 workspace.TransportFailed(commands.OfType<BranchSessionCommand>().Single(), "分叉失败");
 Frame();
 Check(!workspace.Opening && workspace.Current?.Id == "first" && HasText("分叉失败"), "Branch failure lost active session");
+var openCountBeforeFork = commands.OfType<OpenSessionCommand>().Count();
+ChooseContext(SecondRow(), "分叉会话");
+var otherFork = commands.OfType<BranchSessionCommand>().Last();
+Check(otherFork.SessionId == "second" && workspace.Opening && workspace.Current?.Id == "first" &&
+    commands.OfType<OpenSessionCommand>().Count() == openCountBeforeFork, "Inactive branch opened or copied the wrong source");
+Reply(new SessionOpenedEvent { Sequence = 46, RequestId = "unrelated-open",
+    Snapshot = new("wrong", "迟到响应", "/wrong", 46, [], false, "Test") });
+Check(workspace.Opening && workspace.Current?.Id == "first", "Stale open replaced pending branch");
+Reply(new SessionOpenedEvent { Sequence = 46, RequestId = otherFork.RequestId,
+    Snapshot = new("other-fork", "其他分支", "/second", 46, [], false, "Test") });
+Check(workspace.Current?.Id == "other-fork" && workspace.Workspace == "/second", "Inactive branch opened wrong workspace");
+SelectSession("改名成功");
+Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "改名成功", "/workspace", 46));
 Shortcut(PhysicalKey.KeyF, primary | KeyModifiers.Alt);
 var branch = commands.OfType<BranchSessionCommand>().Last();
 Check(branch.SessionId == "first" && workspace.Opening, "Branch targeted wrong session");
@@ -2009,7 +2055,7 @@ Check(Math.Abs(LeftWidth() - 312) < 2 && Math.Abs(RightWidth() - savedRight) < 2
 Check(appMenu.FindItem("视图/命令面板") != null, "Preconfigured menu bar failed on remount");
 Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
 window.Close();
-Console.WriteLine("AwAUI HEADLESS: workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>
