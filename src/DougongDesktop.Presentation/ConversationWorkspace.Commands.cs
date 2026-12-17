@@ -4,6 +4,9 @@ public sealed partial class ConversationWorkspace
 {
     public IReadOnlyList<AgentPresetInfo> AgentPresets { get; private set; } = [];
     public string? ActivePresetId { get; private set; }
+    public static IReadOnlyList<string> SettingsRoutes { get; } =
+        ["general", "models", "permissions", "plugins", "presets", "notifications", "subagents", "memories"];
+
     public bool TeamEnabled { get; private set; }
 
     public void SelectAgent(string? id)
@@ -48,7 +51,13 @@ public sealed partial class ConversationWorkspace
             return RejectCommand("请先处理未保存的文件或草稿附件。");
         if (name == "goal" && GoalPending(session.Id)) return RejectCommand("正在更新目标，请稍后重试。");
         if (name == "permission" && Permissions == null) return RejectCommand("权限列表尚未加载。");
-        if (argument.Length > 0 && name is "clear" or "new" or "export" or "plugins" or "settings")
+        if (name == "settings" && argument.Length > 0)
+        {
+            argument = argument.ToLowerInvariant();
+            if (!SettingsRoutes.Contains(argument))
+                return RejectCommand("可用设置分区为 " + string.Join("、", SettingsRoutes));
+        }
+        if (argument.Length > 0 && name is "clear" or "new" or "export" or "plugins")
             return RejectCommand("该命令不接受参数。");
         session.Draft = "";
         session.CommandError = null;

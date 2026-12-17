@@ -41,6 +41,8 @@ public partial class ConversationWorkspacePage
             yield return new("导出当前会话日志", "会话", "export log zip jsonl 下载", SessionData);
         }
         yield return new("打开设置", "导航", "settings 配置 provider 提供商", Settings, ModifierLabel + ",");
+        foreach (var route in ConversationWorkspace.SettingsRoutes)
+            yield return new("设置 · " + ManagementPage.RouteTitle(route), "设置", "settings " + route, () => OpenSettings(route));
         yield return new("打开插件管理", "导航", "plugins 扩展 extension", Plugins);
         yield return new("打开自动化任务", "导航", "tasks cron schedule 定时", () => { ClosePanel(); Panel = 5; });
         yield return new("打开任务中心", "导航", "handoff 交接 后台", Tasks);

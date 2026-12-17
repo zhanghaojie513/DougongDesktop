@@ -15,6 +15,13 @@ public sealed partial class DesktopPreferences
     private string? _savedFeed;
     public string? PluginFeed => _feedOverride ?? _savedFeed;
     public bool FeedOverridden => _feedOverride != null;
+    public bool NotificationsEnabled { get; private set; } = true;
+    public void SetNotifications(bool enabled)
+    {
+        Update(doc => doc["notificationsEnabled"] = enabled);
+        NotificationsEnabled = enabled;
+    }
+
     public bool Reduced { get; private set; }
     public event Action? Changed;
     public IReadOnlySet<string> Pinned { get; private set; } = new HashSet<string>();
@@ -39,6 +46,7 @@ public sealed partial class DesktopPreferences
         try
         {
             var doc = Read();
+            NotificationsEnabled = !bool.TryParse(doc["notificationsEnabled"]?.ToString(), out var enabled) || enabled;
             LoadLayout(doc);
             LoadDock(doc);
             LoadSidebar(doc);

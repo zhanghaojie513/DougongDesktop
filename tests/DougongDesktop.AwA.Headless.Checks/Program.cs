@@ -618,6 +618,48 @@ Check(Theme() == "dark", "Management theme did not apply");
 Click(Find(e => e.Id == "reduce-motion"));
 Check(new DesktopPreferences(sandbox.Settings).Reduced && ArcThemeManager.Peek().MotionLevel == ArcMotionLevel.Reduced,
     "Motion setting was not applied or persisted");
+var notifications = platform.HeadlessNotifications;
+notifications.Permission = NotificationPermission.NotDetermined;
+Press("admin-Notifications");
+Check(HasText("尚未申请通知权限"), "Opening settings prompted for permission");
+notifications.RequestedPermissionResult = NotificationPermission.Denied;
+Press("notification-request");
+Check(HasText("系统已拒绝通知"), "Permission denial missing");
+notifications.Permission = NotificationPermission.Granted;
+Press("admin-refresh");
+var initialCount = notifications.History.Count;
+Press("notification-test");
+Check(notifications.History.Count == initialCount + 1 && HasText("已发送测试通知"), "Test notification failed");
+Click(Find(e => e.Id == "notifications-enabled"));
+Check(new DesktopPreferences(sandbox.Settings) is { NotificationsEnabled: false, Reduced: true }, "Notification preference lost");
+window.SendActivated(false);
+var approvalNotice = new ApprovalRequestedEvent { Sequence = 25,
+    Request = new("approve", "notice", "turn", "invoke", "tool", "private details", "{}", "once", DateTimeOffset.UtcNow.AddMinutes(1), false) };
+Reply(approvalNotice);
+Check(notifications.History.Count == initialCount + 1, "Disabled notification delivered");
+window.SendActivated(true);
+Click(Find(e => e.Id == "notifications-enabled"));
+Check(new DesktopPreferences(sandbox.Settings).NotificationsEnabled, "Notification switch did not persist");
+var questionNotice = new UserQuestionRequestedEvent { Sequence = 25,
+    Request = new("question", "notice", "turn", "invoke", [], DateTimeOffset.UtcNow.AddMinutes(1)) };
+Reply(questionNotice);
+window.SendActivated(false);
+Reply(questionNotice);
+Reply(approvalNotice);
+Check(notifications.History.Count == initialCount + 1, "Foreground or replayed event notified");
+Reply(approvalNotice with { Request = approvalNotice.Request with { RequestId = "fresh" } });
+Reply(questionNotice with { Request = questionNotice.Request with { RequestId = "fresh" } });
+var endNotice = new TurnCompletedEvent { Sequence = 25, SessionId = "notice", TurnId = "turn", Status = TurnStatus.Failed };
+Reply(endNotice);
+Reply(endNotice);
+Check(notifications.History.Count == initialCount + 4 &&
+    notifications.History.TakeLast(3).Select(n => n.Body).SequenceEqual(["有操作等待审批", "智能体正在等待你的回答", "本轮执行失败"]),
+    "Unexpected background notification delivery or private text exposed");
+notifications.Permission = NotificationPermission.Denied;
+Reply(endNotice with { TurnId = "denied" });
+Check(notifications.History.Count == initialCount + 4, "Permission denial ignored");
+notifications.Permission = NotificationPermission.Granted;
+window.SendActivated(true);
 Press("admin-Permissions");
 Reply(new PermissionPresetListedEvent { Sequence = 26, RequestId = commands.Last().RequestId,
     State = new("default", "默认", [new("readonly", "只读", null, true)]) });
@@ -1047,6 +1089,10 @@ Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
 Check(HasText("2/3"), "Palette did not move selection");
 Shortcut(PhysicalKey.Enter, KeyModifiers.None);
 Check(!PaletteVisible() && app.Preferences.Appearance == ProbeAppearance.Dark, "Keyboard command not executed");
+PaletteSearch("系统通知");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Check(!PaletteVisible() && HasText("已获通知权限"), "Palette did not open notification settings");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
 PaletteSearch("markdown");
 Shortcut(PhysicalKey.Enter, KeyModifiers.None);
 Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult()?.Contains("插件消息已更新") == true,
@@ -1922,6 +1968,49 @@ foreach (var route in new[] { "export", "plugins", "settings" })
     Check(Find(e => e.HasClass("admin-back")).IsAttached, "Failed slash route " + route);
     Press("admin-back");
 }
+SendSlash("/settings wrong");
+Check(HasText("可用设置分区") && workspace.Current!.Draft == "/settings wrong", "Invalid section lost draft");
+SendSlash("/settings notifications");
+Check(HasText("已获通知权限"), "Direct notification settings failed");
+Press("admin-back");
+SendSlash("/settings subagents");
+Check(commands.Last() is GetBuiltInPluginsConfigCommand, "Wrong subagent settings route");
+var limits = new BuiltInPluginsConfigEvent { Sequence = 84, RequestId = commands.Last().RequestId,
+    Config = builtIns with { Subagent = new(MaxDepth: 3, MaxActive: 6, DefaultModel: "test/old") } };
+Reply(limits);
+Fill("active", "0");
+Press("subagent-save");
+Check(HasText("最大并发数必须是正整数"), "Invalid concurrency was accepted");
+Press("reset-depth");
+Press("reset-active");
+Press("inherit-model");
+Click(Find(e => e.Id == "choose-model"));
+Press("subagent-save");
+Check(HasText("请至少指定一个可选模型"), "Empty model selection was accepted");
+Fill("allowed", " test/reasoner,TEST/reasoner ");
+Check(HasText("移出可选模型"), "Manual model selection did not update the list");
+Press("subagent-allow");
+Press("subagent-save");
+Check(HasText("请至少指定一个可选模型") && commands.Last() is GetBuiltInPluginsConfigCommand,
+    "Removing a model retained a duplicate");
+Press("subagent-allow");
+Press("subagent-save");
+Check(commands.Last() is UpdateBuiltInPluginsConfigCommand { WebSearch: null, AgentLoop: null, Shell: null,
+    Subagent: { ResetMaxDepth: true, ResetMaxActive: true, ClearDefaultModel: true,
+        AllowModelSelection: true, AllowedModels: ["test/reasoner"] } }, "Subagent reset or scope wrong");
+Reply(limits with { RequestId = commands.Last().RequestId, Error = "参数保存失败" });
+Check(HasText("参数保存失败"), "Missing subagent error");
+Press("subagent-model");
+Fill("depth", "0");
+Fill("active", "2");
+Press("subagent-save");
+Check(commands.Last() is UpdateBuiltInPluginsConfigCommand { Subagent: { MaxDepth: 0, MaxActive: 2,
+    DefaultModel: not null, ClearDefaultModel: false, AllowedModels: ["test/reasoner"] } }, "Failed save lost edits");
+Reply(limits with { Saved = true });
+Check(!HasText("已保存"), "Stale settings reply accepted");
+Reply(limits with { RequestId = commands.Last().RequestId, Saved = true });
+Check(HasText("已保存"), "Subagent save missing acknowledgement");
+Press("admin-back");
 SendSlash("/clear");
 Check(workspace.Current!.Items.Count == 0 && commands.OfType<StartTurnCommand>().Count() == beforeSlash, "Local commands reached engine chat");
 SendSlash("/plan 设计测试");
@@ -2270,7 +2359,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

@@ -196,10 +196,8 @@ public sealed partial class ManagementPage
                 primary: Get(key) == value, disabled: Busy))]);
         content.Add(Row(Btn("保存内置插件设置", () => SaveBuiltIns(config), "builtin-save", true, Busy),
             Note("密钥留空时保留原值。实验性插件开关单独生效。")));
-        content.Add(Block("子智能体", Field("depth", "最大深度（0 表示禁止嵌套）"), Field("active", "最大并发数"),
-            Field("sub-model", "默认模型（可选）"), Field("allowed", "可选模型（用英文逗号分隔）"),
-            new Switch { Label = "允许智能体选择模型", Checked = Get("choose-model") == "on", Disabled = Busy,
-                CheckedChanged = value => { _fields["choose-model"] = value ? "on" : ""; Refresh(); } }));
+        SubagentFields(content);
+        content.Add(Btn("选择模型与恢复默认值", () => Open(Section.Subagent), "subagent-settings", disabled: Busy));
         content.Add(Block("网页搜索", Choices("search", "auto", "duckduckgo", "tavily", "brave", "custom", "disabled"),
             Field("count", "结果数量（1–50）"), Field("search-url", "搜索地址（可选）"), Field("search-key", "搜索 API Key", true)));
         content.Add(Block("网页获取", Choices("fetch", "http", "jina", "custom", "disabled"),
@@ -218,11 +216,81 @@ public sealed partial class ManagementPage
         }
     }
 
+    private void SubagentFields(List<Node> content)
+    {
+        content.Add(Block("子智能体", Field("depth", "最大深度（0 表示禁止嵌套）"), Field("active", "最大并发数"),
+            Field("sub-model", "默认模型（可选）"), Field("allowed", "可选模型（用英文逗号分隔）"),
+            new Switch { Id = "choose-model", Label = "允许智能体选择模型", Checked = Get("choose-model") == "on", Disabled = Busy,
+                CheckedChanged = value => { _fields["choose-model"] = value ? "on" : ""; Refresh(); } }));
+    }
+
+    private string[] AllowedModels() => Get("allowed")
+        .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private SubagentPluginUpdate? SubagentUpdate(SubagentPluginConfig config)
+    {
+        var depth = Optional("depth");
+        var active = Optional("active");
+        var models = AllowedModels();
+        bool choose = Get("choose-model") == "on";
+        if (depth != null && (!int.TryParse(depth, out var d) || d < 0))
+            Status("最大深度必须是非负整数");
+        else if (active != null && (!int.TryParse(active, out var a) || a < 1))
+            Status("最大并发数必须是正整数");
+        else if (choose && models.Length == 0)
+            Status("请至少指定一个可选模型");
+        else
+        {
+            int? Limit(string? text, int current) => int.TryParse(text, out int n) && n != current ? n : null;
+            return new(MaxDepth: Limit(depth, config.MaxDepth), ResetMaxDepth: depth == null,
+                MaxActive: Limit(active, config.MaxActive), ResetMaxActive: active == null,
+                DefaultModel: Optional("sub-model"), ClearDefaultModel: Optional("sub-model") == null,
+                AllowModelSelection: choose, AllowedModels: models);
+        }
+        return null;
+    }
+
+    private void SubagentSettings(List<Node> content, SubagentPluginConfig config)
+    {
+        void Save()
+        {
+            if (SubagentUpdate(config) is { } update)
+                Send(new UpdateBuiltInPluginsConfigCommand { RequestId = Id(), Subagent = update });
+        }
+        void Set(string name, string value)
+        {
+            _fields[name] = value;
+            Status("更改尚未保存");
+        }
+        content.Add(Row(Btn("保存子智能体参数", Save, "subagent-save", true, Busy),
+            Btn($"恢复深度（{config.DefaultMaxDepth}）", () => Set("depth", ""), "reset-depth", disabled: Busy),
+            Btn($"恢复并发（{config.DefaultMaxActive}）", () => Set("active", ""), "reset-active", disabled: Busy),
+            Btn("继承主模型", () => Set("sub-model", ""), "inherit-model", disabled: Busy)));
+        content.Add(Note("深度和并发留空时恢复默认值。模型使用 提供商/模型 ID，留空时继承主模型。"));
+        if (Model.TeamEnabled) content.Add(Note("团队模式下实际并发上限至少为 4。"));
+        SubagentFields(content);
+        var allowed = AllowedModels();
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var rows = new List<Node>();
+        foreach (var route in Model.Models.Select(m => $"{m.ProviderId}/{m.Id}").Distinct(comparer))
+        {
+            bool selected = allowed.Contains(route, comparer);
+            rows.Add(Row(Btn(route, () => Set("sub-model", route), "subagent-model",
+                    comparer.Equals(Get("sub-model"), route), Busy),
+                Btn(selected ? "移出可选模型" : "加入可选模型", () =>
+                    Set("allowed", string.Join(", ", selected ? allowed.Except([route], comparer) : allowed.Append(route))),
+                    "subagent-allow", selected, Busy)));
+        }
+        if (rows.Count > 0) content.Add(Block("点击模型设为默认", [..rows]));
+    }
+
     private void SaveBuiltIns(BuiltInPluginsConfigSnapshot config)
     {
+        if (SubagentUpdate(config.Subagent) is not { } update) return;
         int? Change(string key, int current)
         {
-            if (!int.TryParse(Get(key), out int value) || value < (key == "depth" ? 0 : 1)) throw new FormatException();
+            if (!int.TryParse(Get(key), out int value) || value < 1) throw new FormatException();
             return value == current ? null : value;
         }
         try
@@ -230,9 +298,7 @@ public sealed partial class ManagementPage
             Send(new UpdateBuiltInPluginsConfigCommand
             {
                 RequestId = Id(),
-                Subagent = new(MaxDepth: Change("depth", config.Subagent.MaxDepth), MaxActive: Change("active", config.Subagent.MaxActive),
-                    DefaultModel: Get("sub-model"), AllowModelSelection: Get("choose-model") == "on",
-                    AllowedModels: Get("allowed").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)),
+                Subagent = update,
                 WebSearch = new(SearchProvider: Get("search"), FetchProvider: Get("fetch"), SearchCount: Change("count", config.WebSearch.SearchCount),
                     SearchBaseUrl: Get("search-url"), FetchBaseUrl: Get("fetch-url"),
                     SearchApiKey: Optional("search-key"), FetchApiKey: Optional("fetch-key")),

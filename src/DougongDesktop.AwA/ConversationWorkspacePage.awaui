@@ -219,7 +219,7 @@
     </div>
     @if (Panel != 0)
     {
-        <ManagementPage StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
+        <ManagementPage SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
     }
     @if (_dropMessage.Value is { } dropMessage && !DropBlocked)
     {
@@ -357,7 +357,13 @@
     public required DesktopPreferences Preferences { get; init; }
     [State] private int _panel = 0;
     private string MainStyle => Panel == 0 ? "display: flex" : "display: none";
-    private void Settings() => Panel = 1;
+    private string? _settingsRoute;
+    private void Settings() => OpenSettings(null);
+    private void OpenSettings(string? route)
+    {
+        _settingsRoute = route;
+        Panel = 1;
+    }
     private void Plugins() => Panel = 2;
     private void SessionData() { ClosePanel(); Panel = 4; }
     private void Deleted(string id)
@@ -388,6 +394,7 @@
         Mounted?.Invoke(this);
         Root!.Input.PreviewKeyDown += OnShortcut;
         Model.Changed += Refresh;
+        Model.ManagementReply += NotifyBackground;
         Model.CommandRequested += RunCommand;
         Model.DockRequested += SelectDock;
         Model.ComposerFocusRequested += FocusDraft;
@@ -407,6 +414,7 @@
         Mounted?.Invoke(null);
         Root!.Input.PreviewKeyDown -= OnShortcut;
         Model.Changed -= Refresh;
+        Model.ManagementReply -= NotifyBackground;
         Model.CommandRequested -= RunCommand;
         Model.DockRequested -= SelectDock;
         Model.ComposerFocusRequested -= FocusDraft;
@@ -435,7 +443,7 @@
         {
             case "new": NewSession(); break;
             case "plugins": Plugins(); break;
-            case "settings": Settings(); break;
+            case "settings": OpenSettings(argument); break;
             case "export": SessionData(); break;
             case "browser":
                 OpenDock("browser");

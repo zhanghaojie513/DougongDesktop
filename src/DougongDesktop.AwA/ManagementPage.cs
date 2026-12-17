@@ -11,6 +11,7 @@ public sealed partial class ManagementPage : Component
     public ArcExtensionHost Extensions { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;
     public DesktopPreferences Preferences { get; set; } = null!;
+    public string? SettingsRoute { get; set; }
     public bool StartAutomation { get; set; }
     public bool Sessions { get; set; }
     public bool Tasks { get; set; }
@@ -18,8 +19,8 @@ public sealed partial class ManagementPage : Component
     public bool Plugins { get; set; }
     public Action? Close { get; set; }
 
-    private enum Section { Providers, Appearance, Permissions, Presets, Memories, Installed, Market, BuiltIns, Mcp, Packages, Voice, ComputerUse, Handoffs, Decisions, Jobs, Agents, Sessions, Automation }
-    private static readonly string[] Titles = ["模型提供商", "外观", "权限", "智能体预设", "记忆", "已安装", "发现与安装", "内置与实验性插件", "MCP 连接器", "NuGet 原生包", "语音输入", "电脑操作", "任务交接", "项目决策", "后台任务", "子智能体", "会话管理", "自动化任务"];
+    private enum Section { Providers, Appearance, Permissions, Presets, Memories, Notifications, Subagent, Installed, Market, BuiltIns, Mcp, Packages, Voice, ComputerUse, Handoffs, Decisions, Jobs, Agents, Sessions, Automation }
+    private static readonly string[] Titles = ["模型提供商", "外观", "权限", "智能体预设", "记忆", "系统通知", "子智能体参数", "已安装", "发现与安装", "内置与实验性插件", "MCP 连接器", "NuGet 原生包", "语音输入", "电脑操作", "任务交接", "项目决策", "后台任务", "子智能体", "会话管理", "自动化任务"];
     private readonly State<int> _version = new(0);
     private Section _section;
     private readonly Dictionary<string, string> _fields = new();
@@ -36,8 +37,22 @@ public sealed partial class ManagementPage : Component
     {
         Model.ManagementReply += Receive;
         Model.Changed += ConnectionChanged;
-        Open(StartAutomation ? Section.Automation : Sessions ? Section.Sessions : Tasks ? Section.Handoffs : Plugins ? Section.Installed : Section.Providers);
+        Open(StartAutomation ? Section.Automation : Sessions ? Section.Sessions : Tasks ? Section.Handoffs : Plugins ? Section.Installed : Route(SettingsRoute));
     }
+
+    private static Section Route(string? route) => route switch
+    {
+        "general" => Section.Appearance,
+        "permissions" => Section.Permissions,
+        "plugins" => Section.BuiltIns,
+        "presets" => Section.Presets,
+        "notifications" => Section.Notifications,
+        "subagents" => Section.Subagent,
+        "memories" => Section.Memories,
+        _ => Section.Providers
+    };
+
+    internal static string RouteTitle(string route) => Titles[(int)Route(route)];
 
     protected override void OnUnmount()
     {
@@ -104,6 +119,11 @@ public sealed partial class ManagementPage : Component
         _detail = null;
         _versions = null;
         _status = "";
+        if (section == Section.Notifications)
+        {
+            CheckNotifications();
+            return;
+        }
         if (section == Section.Voice)
         {
             if (Model.TrackingPreparation && Model.Voice is { } state) LoadVoice(state);
@@ -134,7 +154,7 @@ public sealed partial class ManagementPage : Component
             Section.Memories => new ListMemoriesCommand { RequestId = id, Workspace = Model.Workspace },
             Section.Installed => new ListDshBundlesCommand { RequestId = id },
             Section.Market => new ListDshMarketIndexesCommand { RequestId = id },
-            Section.BuiltIns => new GetBuiltInPluginsConfigCommand { RequestId = id },
+            Section.BuiltIns or Section.Subagent => new GetBuiltInPluginsConfigCommand { RequestId = id },
             Section.ComputerUse => new GetCuaStatusCommand { RequestId = id },
             Section.Mcp => new ListMcpServersCommand { RequestId = id },
             _ => null
@@ -230,17 +250,23 @@ public sealed partial class ManagementPage : Component
     {
         _ = _version.Value;
         var nav = new List<Node> { Btn("返回会话", () => Close?.Invoke(), "admin-back") };
-        foreach (var section in Enum.GetValues<Section>())
+        void Group(string title, params Section[] sections)
         {
-            if (section == Section.Handoffs) nav.Add(Heading("任务中心"));
-            if (section == Section.Providers) nav.Add(Heading("设置"));
-            if (section == Section.Installed) nav.Add(Heading("插件管理"));
-            nav.Add(Btn(Titles[(int)section], () => Open(section), $"admin-{section}", section == _section));
+            nav.Add(Heading(title));
+            foreach (var section in sections)
+                nav.Add(Btn(Titles[(int)section], () => Open(section), $"admin-{section}", section == _section));
         }
+        Group("通用", Section.Appearance, Section.Notifications, Section.Memories);
+        Group("模型与智能体", Section.Providers, Section.Presets, Section.Subagent);
+        Group("权限与设备", Section.Permissions, Section.Voice, Section.ComputerUse);
+        Group("插件管理", Section.Installed, Section.Market, Section.BuiltIns, Section.Mcp, Section.Packages);
+        Group("任务中心", Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Sessions, Section.Automation);
         var content = new List<Node>();
         if (_section >= Section.Handoffs) TaskContent(content);
         else if (_section == Section.ComputerUse) ComputerUseSettings(content);
         else if (_section == Section.Voice) VoiceSettings(content);
+        else if (_section == Section.Notifications) NotificationSettings(content);
+        else if (_section == Section.Subagent && _data is BuiltInPluginsConfigEvent built) SubagentSettings(content, built.Config.Subagent);
         else if (_section == Section.Appearance) Appearance(content);
         else if (_section == Section.Packages) NativePackages(content);
         else if (_data is not null)
@@ -287,6 +313,7 @@ public sealed partial class ManagementPage : Component
         void Update(string text)
         {
             _fields[key] = text;
+            if (_section == Section.Subagent && key is "allowed" or "sub-model") Refresh();
             if (key == "native-feed" && _entries.Count != 0)
             {
                 _entries = [];
