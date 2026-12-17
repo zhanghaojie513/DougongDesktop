@@ -31,6 +31,21 @@ public sealed class WorkspaceDesktop
         return path;
     }
 
+    public Task OpenProviderConfig(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (!File.Exists(path))
+        {
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using var file = new FileStream(path, options);
+            file.Write("{}\n"u8);
+        }
+        if (OperatingSystem.IsMacOS()) return Run("/usr/bin/open", path);
+        if (OperatingSystem.IsLinux()) return Run("xdg-open", path);
+        return Launch(new ProcessStartInfo(path) { UseShellExecute = true });
+    }
+
     public Task OpenEditor(DesktopAppTarget editor, string path)
     {
         if (editor.BundleOrExecutablePath is not { Length: > 0 } executable || !Path.IsPathFullyQualified(executable))

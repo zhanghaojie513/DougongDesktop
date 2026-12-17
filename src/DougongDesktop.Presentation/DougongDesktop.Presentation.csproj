@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <Compile Include="../DougongDesktop.Ui.Core/Columns.cs" Link="Columns.cs" />
+    <Compile Include="../DougongDesktop.Ui.Core/ChatPresentation.cs" Link="ChatPresentation.cs" />
+    <Compile Include="../DougongDesktop.Ui.Core/ProcessFold.cs" Link="ProcessFold.cs" />
+    <Compile Include="../DougongDesktop.Ui.Core/ReasoningPreview.cs" Link="ReasoningPreview.cs" />
     <Compile Include="../DougongDesktop.Ui.Core/WorkspaceCatalog.cs" Link="WorkspaceCatalog.cs" />
     <Compile Include="../DougongDesktop.Ui.Core/DeliverableProjection.cs" Link="DeliverableProjection.cs" />
     <ProjectReference Include="../DougongDesktop.Ipc/DougongDesktop.Ipc.csproj" />

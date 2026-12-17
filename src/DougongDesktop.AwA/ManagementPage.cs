@@ -11,6 +11,8 @@ public sealed partial class ManagementPage : Component
     public ArcExtensionHost Extensions { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;
     public DesktopPreferences Preferences { get; set; } = null!;
+    private readonly Ref<Element> _backButton = new();
+    public DougongDesktop.App.Services.WorkspaceDesktop Desktop { get; set; } = null!;
     public string? SettingsRoute { get; set; }
     public bool StartAutomation { get; set; }
     public bool Sessions { get; set; }
@@ -35,6 +37,7 @@ public sealed partial class ManagementPage : Component
 
     protected override void OnMount()
     {
+        Root?.RequestAfterLayout(() => { if (IsMounted) _backButton.Current?.Focus(); });
         Model.ManagementReply += Receive;
         Model.Changed += ConnectionChanged;
         Open(StartAutomation ? Section.Automation : Sessions ? Section.Sessions : Tasks ? Section.Handoffs : Plugins ? Section.Installed : Route(SettingsRoute));
@@ -249,7 +252,9 @@ public sealed partial class ManagementPage : Component
     protected override Node Build()
     {
         _ = _version.Value;
-        var nav = new List<Node> { Btn("返回会话", () => Close?.Invoke(), "admin-back") };
+        var back = Btn("返回会话", () => Close?.Invoke(), "admin-back");
+        back.Ref = _backButton;
+        var nav = new List<Node> { back };
         void Group(string title, params Section[] sections)
         {
             nav.Add(Heading(title));
@@ -274,6 +279,9 @@ public sealed partial class ManagementPage : Component
             if (_section < Section.Installed) Settings(content);
             else PluginSettings(content);
         }
+        if (_section < Section.Installed)
+            content.Insert(0, Btn("打开配置文件", OpenProviderFile, "admin-open-config",
+                disabled: Preferences.ProviderConfigPath == null || _openingConfig));
         if (_installing is { } target)
             content.Insert(0, Btn("取消安装", () => Model.RequestManagement(
                 new CancelDshInstallCommand { RequestId = Id(), TargetRequestId = target })));

@@ -20,12 +20,23 @@
         {
             <Button Class="conversation-earlier" Variant="ButtonVariant.Secondary" @onclick="LoadEarlier">加载更早</Button>
         }
-        @foreach (var row in Session.Items.Skip(FirstItem))
+        @foreach (var entry in VisibleRows())
         {
-            <div @key="row.Item.Id" data-message="@row.Item.Id">
-                <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(row.Item)">
-                    <ConversationMessage ReadAloud="@ReadAloud" Speaking="@(SpeakingId == row.Item.Id)" Turn="@Session.UsageFor(row.TurnId)" Item="@row.Item" Session="@Session" Model="@Model" Revision="@Revision" />
-                </ExtensionMenu>
+            <div @key="entry.Row.Item.Id" data-message="@entry.Row.Item.Id">
+                @if (entry.Header is { } header)
+                {
+                    <Button Class="work-toggle" Variant="ButtonVariant.Ghost" @onclick="() => ToggleWork(entry)">@header</Button>
+                    @if (entry.Preview is { } preview)
+                    {
+                        <text class="muted">@preview</text>
+                    }
+                }
+                @if (entry.Visible)
+                {
+                    <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(entry.Row.Item)">
+                        <ConversationMessage Policy="@Policy" ReadAloud="@ReadAloud" Speaking="@(SpeakingId == entry.Row.Item.Id)" Turn="@Session.UsageFor(entry.Row.TurnId)" Item="@entry.Row.Item" Session="@Session" Model="@Model" Revision="@Revision" />
+                    </ExtensionMenu>
+                }
             </div>
         }
         @if (Session.Diagnostic is { } diagnostic)

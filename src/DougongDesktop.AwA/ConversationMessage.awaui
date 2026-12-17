@@ -52,6 +52,10 @@ else if (Item is ReasoningItem reasoning)
 {
     <div class="detail">
         <Button Class="reasoning-toggle" Variant="ButtonVariant.Ghost" @onclick="Toggle">@ReasoningLabel</Button>
+        @if (ReasoningPreview.PreviewFor(Policy, reasoning.Text, reasoning.IsStreaming, Expanded) is { } summary && Policy.Mode != TranscriptViewMode.Compact)
+        {
+            <text class="muted">@summary</text>
+        }
         @if (Expanded)
         {
             <Markdown Text="@reasoning.Text" IsPaced="false" />
@@ -134,6 +138,7 @@ else if (Item is NoticeItem notice)
 @code {
     public Action<AssistantMessageItem> ReadAloud { get; set; } = null!;
     public bool Speaking { get; set; }
+    public ChatPresentationPolicy Policy { get; set; } = null!;
     public ConversationItem Item { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;
     private void BranchHere() => Model.BranchMessage(Session, Item);

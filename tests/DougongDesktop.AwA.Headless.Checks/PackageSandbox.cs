@@ -5,6 +5,10 @@ internal sealed class PackageSandbox : IDisposable
 {
     private readonly DirectoryInfo _temp = Directory.CreateTempSubdirectory("dougong-headless-");
     public string Settings => Path.Combine(_temp.FullName, "ui.json");
+    public bool ProviderFileIsPrivate() => OperatingSystem.IsWindows() ||
+        File.GetUnixFileMode(Path.Combine(_temp.FullName, "provider-config.json")) ==
+        (UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
     public string Plugins => Path.Combine(_temp.FullName, "plugins");
 
     public PackageSandbox()

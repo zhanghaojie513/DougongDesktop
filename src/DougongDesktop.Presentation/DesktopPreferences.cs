@@ -1,10 +1,28 @@
 using System.Text.Json.Nodes;
+using DougongDesktop.Ui.Core;
 
 namespace DougongDesktop.Presentation;
 
 public sealed partial class DesktopPreferences
 {
     private readonly string? _path;
+    public string? ProviderConfigPath => _path == null ? null :
+        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_path))!, "provider-config.json");
+    public ChatPresentationPolicy WorkDetail { get; private set; } = ChatPresentation.Resolve(ChatPresentation.DefaultMode);
+
+    public void SetWorkDetail(TranscriptViewMode mode, CollapseTiming timing, FoldedReplies replies)
+    {
+        var policy = ChatPresentation.Resolve(mode, timing, replies);
+        Update(doc =>
+        {
+            doc["transcriptView"] = ChatPresentation.ToKey(mode);
+            doc["collapseTiming"] = timing == CollapseTiming.NextInput ? "next-input" : "completion";
+            doc["foldedReplies"] = replies == FoldedReplies.Final ? "final" : "all";
+        });
+        WorkDetail = policy;
+        Changed?.Invoke();
+    }
+
     public ProbeAppearance Appearance { get; private set; }
     private readonly string? _defaultDirectory;
     private readonly string? _directoryOverride;
@@ -47,6 +65,9 @@ public sealed partial class DesktopPreferences
         {
             var doc = Read();
             NotificationsEnabled = !bool.TryParse(doc["notificationsEnabled"]?.ToString(), out var enabled) || enabled;
+            WorkDetail = ChatPresentation.Resolve(ChatPresentation.ParseMode(doc["transcriptView"]?.ToString()),
+                ChatPresentation.ParseTiming(doc["collapseTiming"]?.ToString()),
+                ChatPresentation.ParseReplies(doc["foldedReplies"]?.ToString()));
             LoadLayout(doc);
             LoadDock(doc);
             LoadSidebar(doc);

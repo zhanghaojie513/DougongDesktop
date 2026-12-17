@@ -1,6 +1,7 @@
 using AwA.Arc;
 using AwAUI.UI;
 using DougongDesktop.Presentation;
+using DougongDesktop.Ui.Core;
 
 namespace DougongDesktop.AwAFrontend;
 
@@ -9,6 +10,63 @@ public sealed partial class ManagementPage
     private string? _profile;
     private bool _custom;
     private IReadOnlyList<ProviderModelEntry> _models = [];
+
+    private bool _openingConfig;
+    private const string ConfigError = "无法打开 provider-config.json，请检查文件权限和默认打开方式";
+    private async void OpenProviderFile()
+    {
+        if (_openingConfig || Preferences.ProviderConfigPath is not { } path ||
+            Root?.Host?.Dispatcher is not { } dispatcher) return;
+        var section = _section;
+        _openingConfig = true;
+        if (_status == ConfigError) _status = "";
+        Refresh();
+        string? error = null;
+        try { await Desktop.OpenProviderConfig(path); }
+        catch (Exception) { error = ConfigError; }
+        dispatcher.Post(() =>
+        {
+            if (!IsMounted) return;
+            _openingConfig = false;
+            if (error != null && section == _section) Status(error);
+            else Refresh();
+        });
+    }
+
+    private void WorkDetail(List<Node> content)
+    {
+        var current = Preferences.WorkDetail;
+        void Save(TranscriptViewMode? mode = null, CollapseTiming? timing = null, FoldedReplies? replies = null)
+        {
+            try
+            {
+                Preferences.SetWorkDetail(mode ?? current.Mode, timing ?? current.CollapseTiming, replies ?? current.FoldedReplies);
+                Status("已保存");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            { Status("无法保存工作详情，请检查 ui.json"); }
+        }
+        Node Mode(string name, TranscriptViewMode value) => Btn(name, () => Save(mode: value),
+            "work-" + ChatPresentation.ToKey(value), current.Mode == value);
+        bool next = current.CollapseTiming == CollapseTiming.NextInput;
+        bool final = current.FoldedReplies == FoldedReplies.Final;
+        content.Add(Block("工作详情",
+            Row(Mode("紧凑", TranscriptViewMode.Compact), Mode("标准", TranscriptViewMode.Standard),
+                Mode("详细", TranscriptViewMode.Detailed), Mode("完整", TranscriptViewMode.Verbose)),
+            Note(current.Mode switch
+            {
+                TranscriptViewMode.Compact => "收起工作过程，隐藏推理预览。",
+                TranscriptViewMode.Standard => "收起工作过程，显示运行中的步骤和推理摘要。",
+                TranscriptViewMode.Detailed => "展开运行中的步骤，历史轮次可折叠。",
+                _ => "始终显示全部步骤和回复。"
+            }),
+            Note("轮次折叠时机"),
+            Row(Btn("完成时折叠", () => Save(timing: CollapseTiming.Completion), "work-completion", !next, !current.FoldCompletedTurns),
+                Btn("下一次输入时折叠", () => Save(timing: CollapseTiming.NextInput), "work-next", next, !current.FoldCompletedTurns)),
+            Note("折叠时保留的回复"),
+            Row(Btn("全部回复", () => Save(replies: FoldedReplies.All), "work-all", !final, !current.FoldCompletedTurns),
+                Btn("仅最终答复", () => Save(replies: FoldedReplies.Final), "work-final", final, !current.FoldCompletedTurns))));
+    }
 
     private void Appearance(List<Node> content)
     {
@@ -24,6 +82,7 @@ public sealed partial class ManagementPage
             Theme("深色", ProbeAppearance.Dark)),
             new Switch { Id = "reduce-motion", Label = "减少动态效果", Checked = Preferences.Reduced,
                 CheckedChanged = value => Save(Preferences.Appearance, value) }));
+        WorkDetail(content);
     }
 
     private void Settings(List<Node> content)

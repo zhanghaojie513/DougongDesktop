@@ -10,6 +10,8 @@ public sealed class ConversationSession(string id)
     private readonly Dictionary<string, int> _itemIndices = new(StringComparer.Ordinal);
     private readonly List<ApprovalRequest> _approvals = [];
     private string? _turn;
+    private readonly Dictionary<string, TurnStatus> _statuses = new();
+    public TurnStatus? StatusFor(string turnId) => _statuses.TryGetValue(turnId, out var status) ? status : null;
 
     public string Id { get; } = id;
     public ReadingPosition? Reading { get; set; }
@@ -85,6 +87,7 @@ public sealed class ConversationSession(string id)
     internal void ClearTranscript()
     {
         LatestPlan = null;
+        _statuses.Clear();
         _items.Clear();
         _itemIndices.Clear();
     }
@@ -101,8 +104,11 @@ public sealed class ConversationSession(string id)
         ClearTranscript();
         Plan = null;
         foreach (var turn in snapshot.Turns)
+        {
+            _statuses[turn.Id] = turn.Status;
             foreach (var item in turn.Items)
                 Put(turn.Id, item);
+        }
         var activeTurn = snapshot.Turns.LastOrDefault(turn => turn.Status == TurnStatus.Running)?.Id;
         if (Running && activeTurn is not null && (workspaceChanged || _turn != activeTurn))
             Context.SetRunning(true, activeTurn);
@@ -127,6 +133,7 @@ public sealed class ConversationSession(string id)
         Dispatching = null;
         SubmittedAttachments = null;
         SubmittedDraft = null;
+        _statuses[turnId] = TurnStatus.Running;
         _turn = turnId;
         Running = true;
         Diagnostic = null;
@@ -169,6 +176,7 @@ public sealed class ConversationSession(string id)
 
     internal void Complete(TurnCompletedEvent completed)
     {
+        _statuses[completed.TurnId] = completed.Status;
         if (_turn != completed.TurnId) return;
         _turn = null;
         Running = false;

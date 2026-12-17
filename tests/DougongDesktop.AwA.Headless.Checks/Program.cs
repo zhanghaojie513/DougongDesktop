@@ -23,6 +23,7 @@ var terminals = new List<PtyStartOptions>();
 var processes = new List<IPtySession>();
 var utterances = new List<(string Text, CancellationToken Token)>();
 bool failSpeech = false;
+bool failLaunch = false;
 var desktop = new WorkspaceDesktop
 {
     Speak = (text, token) =>
@@ -31,7 +32,7 @@ var desktop = new WorkspaceDesktop
         return failSpeech ? Task.FromException(new IOException()) : Task.Delay(Timeout.Infinite, token);
     },
     Editors = () => [new("fixture", "测试编辑器", Path.GetFullPath("fixture editor"))],
-    Launch = info => { launches.Add(info); return Task.CompletedTask; },
+    Launch = info => { launches.Add(info); return failLaunch ? Task.FromException(new IOException()) : Task.CompletedTask; },
     StartTerminal = options =>
     {
         terminals.Add(options);
@@ -1066,7 +1067,17 @@ Check(HasText("显示右栏"), "Menu failed to hide Dock");
 InvokeMenu("视图/切换右栏");
 InvokeMenu("视图/设置…");
 Check(HasText("模型提供商"), "Settings menu did not navigate");
+Check(host.Root.FocusManager.FocusedElement?.HasClass("admin-back") == true &&
+    !Find(e => e.Id == "session-query").Focus(), "Focus leaked into hidden workspace");
+Shortcut(PhysicalKey.Tab, KeyModifiers.None);
+Check(host.Root.FocusManager.FocusedElement is { IsInert: false } && host.Root.FocusManager.FocusedElement.Id != "session-query",
+    "Tab escaped management");
 Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Check(host.Root.FocusManager.FocusedElement?.Id == "session-query", "Escape did not restore settings origin");
+PaletteSearch("系统通知");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Press("admin-back");
+Check(host.Root.FocusManager.FocusedElement?.Id == "session-query", "Management restored a detached palette field");
 InvokeMenu("视图/命令面板");
 Check(PaletteVisible(), "Menu did not open palette");
 InvokeMenu("视图/切换侧边栏");
@@ -1402,6 +1413,7 @@ Check(commands.Last() is SubmitFeedbackCommand { Rating: FeedbackRating.None }, 
 workspace.Delivered(commands.Last());
 Reply(new ItemAddedEvent { Sequence = 60, SessionId = "branched", TurnId = "run",
     Item = new ReasoningItem { Id = "think", At = now, Text = "Inspect the output" } });
+Press("work-toggle");
 Press("reasoning-toggle");
 Press("reasoning-translate");
 var translation = commands.OfType<TranslateTextCommand>().Single();
@@ -2395,6 +2407,7 @@ var spoken = new AssistantMessageItem { Id = "spoken", At = now, Text = "**你�
 var call = new ToolCallItem { Id = "call", At = now, ToolName = "read_file", InvocationId = "i",
     Status = ToolCallStatus.Running, ArgumentsJson = """{"path":"main.cs","size":12345678901234567890}""" };
 OpenReading(spoken, spoken with { Id = "streaming", IsStreaming = true }, call);
+Press("work-toggle");
 void SpeechFlag(bool enabled)
 {
     reopenedWorkspace.Apply(new BuiltInPluginsConfigEvent { Sequence = 215, Config = builtIns with
@@ -2450,6 +2463,61 @@ Check(CardControl().DisplayedItem.EffectiveOutput is AwA.Arc.Special.Ai.ToolCall
     "A numeric text result became a JSON viewer");
 OpenLayoutSession("layout-b");
 Check(utterances.Last().Token.IsCancellationRequested, "Speech continued in another session");
+CheckWorkSettings();
+void CheckWorkSettings()
+{
+    var intermediateAnswer = new AssistantMessageItem { Id = "intermediate", At = now, Text = "阶段答复" };
+    var lastAnswer = intermediateAnswer with { Id = "final", Text = "最终结论" };
+    var thought = new ReasoningItem { Id = "thought", At = now, Text = "推理摘要示例\n第二行" };
+    bool HasReply(string text) => Elements(History()).SelectMany(Owners).OfType<Markdown>().Any(m => m.Text == text);
+    OpenReading(thought, intermediateAnswer, lastAnswer);
+    Check(HasReply("阶段答复") && HasReply("最终结论") && !HasText("推理摘要示例"), "Standard completion did not fold steps");
+    Shortcut(PhysicalKey.Comma, primary);
+    var configPath = Path.Combine(Path.GetDirectoryName(sandbox.Settings)!, "provider-config.json");
+    Press("admin-open-config");
+    Check(File.ReadAllText(configPath).Trim() == "{}" &&
+        (OperatingSystem.IsWindows() ? launches.Last().FileName : launches.Last().ArgumentList.Single()) == configPath,
+        "Wrong provider file or application");
+    Check(sandbox.ProviderFileIsPrivate(), "Provider file permissions too open");
+    File.WriteAllText(configPath, """{"existing":"test-only"}""");
+    failLaunch = true;
+    Press("admin-open-config");
+    Check(HasText("无法打开 provider-config.json") && !HasText("test-only"), "Launch failure leaked file content or was ignored");
+    failLaunch = false;
+    Press("admin-open-config");
+    Check(File.ReadAllText(configPath) == """{"existing":"test-only"}""", "Opening replaced provider settings");
+    Press("admin-Appearance");
+    Press("work-compact");
+    Press("work-final");
+    Press("admin-back");
+    Check(!HasReply("阶段答复") && HasReply("最终结论"), "Intermediate answer was not folded");
+    Press("work-toggle");
+    Check(HasReply("阶段答复") && !HasText("推理摘要示例"), "Compact mode exposed reasoning preview");
+    void SetDisplay(params string[] choices)
+    {
+        Shortcut(PhysicalKey.Comma, primary);
+        Press("admin-Appearance");
+        foreach (var choice in choices) Press("work-" + choice);
+        Press("admin-back");
+    }
+    SetDisplay("detailed", "next");
+    var restoredPolicy = new DesktopPreferences(sandbox.Settings).WorkDetail;
+    Check(restoredPolicy is { Mode: DougongDesktop.Ui.Core.TranscriptViewMode.Detailed,
+        CollapseTiming: DougongDesktop.Ui.Core.CollapseTiming.NextInput, FoldedReplies: DougongDesktop.Ui.Core.FoldedReplies.Final }
+        && File.ReadAllText(sandbox.Settings).Contains("unrelatedSetting"), "Work policy did not round trip");
+    Check(HasReply("阶段答复") && HasText("推理摘要示例"), "Next input mode folded too early");
+    reopenedWorkspace.Apply(new TurnStartedEvent { Sequence = 217, SessionId = "reading", TurnId = "next" });
+    reopenedWorkspace.Apply(new ItemAddedEvent { Sequence = 218, SessionId = "reading", TurnId = "next",
+        Item = new UserMessageItem { Id = "next-input", At = now, Text = "继续检查" } });
+    Frame();
+    Check(!HasReply("阶段答复") && HasReply("最终结论") && HasText("继续检查"), "Next turn did not fold completed work");
+    SetDisplay("verbose");
+    Check(HasReply("阶段答复") && HasText("推理摘要示例") &&
+        !Elements(History()).Any(e => e.HasClass("work-toggle")), "Verbose mode still folded work");
+    SetDisplay("standard", "all", "completion");
+    Check(HasReply("阶段答复") && !HasText("推理摘要示例"), "Standard mode did not restore all replies");
+}
+OpenLayoutSession("layout-b");
 Tab("terminal");
 Press("dock-start-terminal");
 Check(processes.Last().IsRunning, "Terminal missing before window close");
@@ -2460,7 +2528,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

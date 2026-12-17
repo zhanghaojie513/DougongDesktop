@@ -32,17 +32,17 @@ public partial class ConversationTranscript
             return;
         }
         var top = history.GetBoundingClientRect().Y;
-        int preceding = 0;
+        int first = -1;
         foreach (var child in history.Children)
         {
             if (child.GetAttribute("data-message") is not { } id) continue;
+            if (first < 0) first = Session.IndexOf(id);
             var bounds = child.GetBoundingClientRect();
             if (bounds.Bottom > top)
             {
-                Session.Reading = new(id, bounds.Y - top, preceding);
+                Session.Reading = new(id, bounds.Y - top, Math.Max(0, Session.IndexOf(id) - first));
                 return;
             }
-            preceding++;
         }
     }
 

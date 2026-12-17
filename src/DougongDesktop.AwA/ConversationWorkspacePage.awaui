@@ -1,6 +1,6 @@
 @using DougongDesktop.Ui.Core
 <Div Id="conversation-workspace" Class="@WorkspaceClass" OnDragEnter="@DragFiles" OnDragOver="@DragFiles" OnDragLeave="@LeaveFiles" OnDrop="@DropFiles">
-    <div class="desktop-main" style="@MainStyle">
+    <div class="desktop-main" @attributes="MainAttributes" style="@MainStyle">
         <WorkspaceColumns Preferences="@Preferences" ShowSidebar="@_sidebar.Value" ShowDock="@DockVisible" Maximized="@_dockMax.Value">
         <div id="workspace-sidebar" class="@SidebarClass">
             <div class="stack">
@@ -187,7 +187,7 @@
                 @if (Model.Current is { } current)
                 {
                     <div @key="current.Id" class="conversation-body">
-                        <ConversationTranscript Speak="@Desktop.Speak" ComposerReady="@BindComposer" CreateRecorder="@CreateRecorder" VoiceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
+                        <ConversationTranscript Policy="@Preferences.WorkDetail" Speak="@Desktop.Speak" ComposerReady="@BindComposer" CreateRecorder="@CreateRecorder" VoiceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
                     </div>
                 }
                 else
@@ -219,7 +219,7 @@
     </div>
     @if (Panel != 0)
     {
-        <ManagementPage SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
+        <ManagementPage Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
     }
     @if (_dropMessage.Value is { } dropMessage && !DropBlocked)
     {
@@ -356,25 +356,44 @@
     public required ConversationWorkspace Model { get; init; }
     public required DesktopPreferences Preferences { get; init; }
     [State] private int _panel = 0;
+    private static readonly Dictionary<string, string> HiddenMain = new() { ["inert"] = "", ["aria-hidden"] = "true" };
+    private Dictionary<string, string>? MainAttributes => Panel == 0 ? null : HiddenMain;
     private string MainStyle => Panel == 0 ? "display: flex" : "display: none";
     private string? _settingsRoute;
     private void Settings() => OpenSettings(null);
     private void OpenSettings(string? route)
     {
         _settingsRoute = route;
-        Panel = 1;
+        ShowManagement(1);
     }
-    private void Plugins() => Panel = 2;
-    private void SessionData() { ClosePanel(); Panel = 4; }
+    private void Plugins() => ShowManagement(2);
+    private void SessionData() { ClosePanel(); ShowManagement(4); }
     private void Deleted(string id)
     {
         if (Preferences.Pinned.Contains(id)) SetPinned(id, false);
         if (_undoArchive == id) _undoArchive = null;
         if (Archived(id)) SaveArchive(id, Preferences.ArchiveFilter);
     }
-    private void Tasks() { ClosePanel(); Panel = 3; }
+    private void Tasks() { ClosePanel(); ShowManagement(3); }
     private void ShowContext() { Back(); ClosePanel(); OpenDock("context"); }
-    private void Back() => Panel = 0;
+    private Element? _managementOrigin;
+    private void ShowManagement(int page)
+    {
+        if (Panel == 0) _managementOrigin = _paletteOrigin ?? Root?.FocusManager.FocusedElement;
+        Panel = page;
+    }
+    private void Back()
+    {
+        Panel = 0;
+        var origin = _managementOrigin;
+        _managementOrigin = null;
+        Root?.RequestAfterLayout(() =>
+        {
+            if (!IsMounted || Panel != 0 || Model.Opening || Active != null || Root?.Overlay.Layers.Count > 0) return;
+            if (origin is { IsAttached: true, IsFocusable: true } && origin.GetBoundingClientRect().Width > 0 && origin.Focus()) return;
+            _composer?.FocusInput();
+        });
+    }
     public Action? Reconnect { get; init; }
     [State] private bool _dockVisible = true;
     private readonly State<int> _revision = new(0);
@@ -393,6 +412,7 @@
         RegisterContextMenus();
         Mounted?.Invoke(this);
         Root!.Input.PreviewKeyDown += OnShortcut;
+        Preferences.Changed += Refresh;
         Model.Changed += Refresh;
         Model.ManagementReply += NotifyBackground;
         Model.CommandRequested += RunCommand;
@@ -413,6 +433,7 @@
         RemoveMenu();
         Mounted?.Invoke(null);
         Root!.Input.PreviewKeyDown -= OnShortcut;
+        Preferences.Changed -= Refresh;
         Model.Changed -= Refresh;
         Model.ManagementReply -= NotifyBackground;
         Model.CommandRequested -= RunCommand;

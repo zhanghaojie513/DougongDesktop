@@ -44,7 +44,7 @@ public partial class ConversationWorkspacePage
         foreach (var route in ConversationWorkspace.SettingsRoutes)
             yield return new("设置 · " + ManagementPage.RouteTitle(route), "设置", "settings " + route, () => OpenSettings(route));
         yield return new("打开插件管理", "导航", "plugins 扩展 extension", Plugins);
-        yield return new("打开自动化任务", "导航", "tasks cron schedule 定时", () => { ClosePanel(); Panel = 5; });
+        yield return new("打开自动化任务", "导航", "tasks cron schedule 定时", () => { ClosePanel(); ShowManagement(5); });
         yield return new("打开任务中心", "导航", "handoff 交接 后台", Tasks);
         yield return new(SidebarLabel, "视图", "sidebar 侧边栏 折叠 展开", ToggleSidebar, ModifierLabel + "B");
         yield return new(DockLabel, "视图", "rightbar dock 右侧工作台 文件 终端", ToggleDock, ModifierLabel + "\\");
