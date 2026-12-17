@@ -6,6 +6,7 @@ using AwAUI.Render;
 using AwAUI.Text.Testing;
 using AwAUI.UI;
 using DougongDesktop.AwAFrontend;
+using DougongDesktop.App.Services;
 using DougongDesktop.Presentation;
 
 var platform = new HeadlessPlatform();
@@ -16,7 +17,21 @@ using var host = new UIHost(window, new SoftwareRenderBackend(), new TestTextEng
 var retries = 0;
 using var sandbox = new PackageSandbox();
 TestVoiceRecorder? microphone = null;
-var app = new AwAApplication { CreateRecorder = () => microphone = new TestVoiceRecorder(), Preferences = new DesktopPreferences(sandbox.Settings), Reconnect = () => retries++ };
+var launches = new List<System.Diagnostics.ProcessStartInfo>();
+var terminals = new List<PtyStartOptions>();
+var desktop = new WorkspaceDesktop
+{
+    Editors = () => [new("fixture", "测试编辑器", Path.GetFullPath("fixture editor"))],
+    Launch = info => { launches.Add(info); return Task.CompletedTask; },
+    StartTerminal = options =>
+    {
+        terminals.Add(options);
+        return OperatingSystem.IsWindows()
+            ? PtySessionFactory.Start(options with { Shell = "cmd.exe", Arguments = ["/d", "/k", "echo ready"] })
+            : PtySessionFactory.Start(options with { Shell = "/bin/sh", Arguments = ["-c", "pwd -P > .terminal-cwd; read value"] });
+    }
+};
+var app = new AwAApplication { Desktop = desktop, CreateRecorder = () => microphone = new TestVoiceRecorder(), Preferences = new DesktopPreferences(sandbox.Settings), Reconnect = () => retries++ };
 app.Initialize();
 void CheckWindowRestore()
 {
@@ -441,10 +456,40 @@ Check(HasText("检查方案"), "The native Dock plan pane did not show the activ
 workspace.Apply(new WorkspaceChangedEvent
 {
     Sequence = 20, SessionId = "first", Diff = "改动摘要", HasChanges = true,
-    Files = [new("changes.txt", WorkspaceFileChangeKind.Modified, 1, 2, UnifiedDiff: "+hello")],
+    Files = [new("changes.txt", WorkspaceFileChangeKind.Modified, 1, 2, UnifiedDiff: "+hello"),
+        new("logic.cs", WorkspaceFileChangeKind.Modified, 50, 55, 2, 2,
+            UnifiedDiff: "@@ -1 +1 @@\n-old\n+new", BeforeText: "old\r\n" + string.Concat(Enumerable.Repeat("same\r\n", 18)) + "y",
+            AfterText: "new\n" + string.Concat(Enumerable.Repeat("same\n", 18)) + "z"),
+        new("archive.bin", WorkspaceFileChangeKind.Deleted, 456, null, IsBinary: true),
+        new("huge.txt", WorkspaceFileChangeKind.Modified, 45, 98, UnifiedDiff: "+partial", Truncated: "只显示部分改动")],
 });
 Frame();
 Press("session-deliverables");
+void OpenChange(string name) => Click(Find(e => e.HasClass("dock-diff-file") && e.TextContent?.Contains(name) == true));
+OpenChange("logic.cs");
+DiffEditor MountedDiff() => Owners(Find(e => e.HasClass("dock-diff-editor"))).OfType<DiffEditor>().First();
+Check(MountedDiff() is { IsReadOnly: true, RenderSideBySide: false, HideUnchangedRegions: true, LanguageId: "csharp" } &&
+    MountedDiff().OriginalText.StartsWith("old") && MountedDiff().ModifiedText.StartsWith("new") &&
+    Find(e => e.HasClass("dock-diff-editor")).GetBoundingClientRect().Height > 180, "Read-only inline diff missing");
+Press("diff-layout");
+Press("diff-collapse");
+Check(MountedDiff() is { RenderSideBySide: true, HideUnchangedRegions: false }, "Side-by-side or folding failed");
+CodeEditor ModifiedEditor() => Elements(Find(e => e.HasClass("dock-diff-editor")))
+    .SelectMany(Owners).OfType<CodeEditor>().First(e => e.Text.StartsWith("new", StringComparison.Ordinal));
+Press("diff-next");
+Check(ModifiedEditor().GetPosition()?.LineNumber == 20, "Next did not reveal the second hunk");
+Press("diff-previous");
+Check(ModifiedEditor().GetPosition()?.LineNumber == 1, "Previous did not reveal the first hunk");
+Press("diff-patch");
+Check(HasText("-old") && HasText("+new") && Find(e => e.HasClass("patch-header")).IsAttached, "Patch view lost hunks");
+Press("diff-back");
+OpenChange("archive.bin");
+Check(HasText("二进制文件") && !Elements(host.Root.RootElement).Any(e => e.HasClass("preview-diff") ||
+    e.HasClass("diff-editor-open") || e.HasClass("dock-diff-editor")), "Deleted binary offered file actions");
+Press("diff-back");
+OpenChange("huge.txt");
+Check(HasText("只显示部分改动") && HasText("+partial"), "Partial patch hid truncation");
+Press("diff-back");
 Click(Find(e => e.HasClass("dock-diff-file")));
 Check(HasText("+hello"), "The native Dock changes pane did not open the file diff");
 Press("preview-diff");
@@ -2053,9 +2098,72 @@ host.Mount(app.CreateWorkspaceView(workspace));
 Frame();
 Check(Math.Abs(LeftWidth() - 312) < 2 && Math.Abs(RightWidth() - savedRight) < 2, "Remount failed " + Widths());
 Check(appMenu.FindItem("视图/命令面板") != null, "Preconfigured menu bar failed on remount");
+workspace.ConfigureConnection(true, "已连接");
+Frame();
+Tab("files");
+var childName = "目录 ' A";
+var subdir = Directory.CreateDirectory(Path.Combine(alternate, childName)).FullName;
+var diskName = "a b;test.cs";
+var diskFile = Path.Combine(alternate, diskName);
+File.WriteAllText(diskFile, "original");
+Reply(new DirectoryListedEvent { Sequence = 210, RequestId = commands.OfType<ListDirectoryCommand>().Last().RequestId,
+    Path = "", Entries = [new(childName, true, 0), new(diskName, false, 8), new("../outside", true, 0)] });
+Element DiskRow(string name) => Find(e => e.HasClass("dock-file-entry") && e.TextContent?.Contains(name) == true);
+ChooseContext(DiskRow(diskName), "在编辑器中打开");
+Press("editor-cancel");
+Check(launches.Count == 0, "Cancel launched an editor");
+ChooseContext(DiskRow(diskName), "在编辑器中打开");
+Press("editor-choice");
+Frame();
+Check(launches.Single().ArgumentList.Last() == diskFile && !launches.Single().UseShellExecute &&
+    new DesktopPreferences(sandbox.Settings).PreferredEditor == "fixture", "Editor argument or remembered selection failed");
+ChooseContext(DiskRow(diskName), "在文件管理器中显示");
+Check(launches.Count == 2 && (OperatingSystem.IsLinux()
+    ? launches.Last().ArgumentList.Contains("array:string:" + new Uri(diskFile).AbsoluteUri)
+    : launches.Last().ArgumentList.Last() == diskFile), "Reveal did not select the exact file");
+ChooseContext(DiskRow("../outside"), "在此目录打开终端");
+Check(terminals.Count == 0 && HasText("路径必须位于工作区内"), "Directory traversal started a shell");
+ChooseContext(DiskRow(childName), "在此目录打开终端");
+Check(Find(e => e.Id == "dock-terminal").IsAttached && terminals.Single().WorkingDirectory == subdir &&
+    HasText(childName), "Folder terminal used wrong directory");
+if (!OperatingSystem.IsWindows())
+{
+    var cwd = Path.Combine(subdir, ".terminal-cwd");
+    Check(SpinWait.SpinUntil(() => File.Exists(cwd) && File.ReadAllText(cwd).TrimEnd().EndsWith(childName), 4000),
+        "Real PTY did not start in the selected directory");
+    var link = Path.Combine(alternate, "escape");
+    Directory.CreateSymbolicLink(link, localFeed);
+    try { WorkspaceDesktop.Resolve(alternate, "escape", true); throw new InvalidOperationException("Link escape accepted"); }
+    catch (IOException) { }
+    finally { Directory.Delete(link); }
+}
+Tab("files");
+ChooseContext(DiskRow(childName), "在此目录打开终端");
+Check(terminals.Count == 1, "Directory terminal was restarted");
+Tab("files");
+Press("directory-terminal");
+Check(terminals.Count == 2 && terminals.Last().WorkingDirectory == alternate, "Root terminal replaced the child session");
+Click(Find(e => e.HasClass("terminal-directory") && e.TextContent?.Contains(childName) == true));
+Check(Owners(Find(e => e.HasClass("terminal"))).OfType<WorkspaceTerminalSurface>().First().Terminal.DirectoryPath == subdir &&
+    terminals.Count == 2, "Terminal selector did not restore child PTY");
+Tab("files");
+Press("directory-editor");
+Check(HasText("上次使用"), "Saved editor preference missing");
+Press("editor-choice");
+Check(launches.Last().ArgumentList.Last() == alternate, "Editor did not open the workspace root");
+Click(DiskRow(diskName));
+Reply(new FileReadEvent { Sequence = 211, RequestId = commands.OfType<ReadFileCommand>().Last().RequestId,
+    Path = diskName, TextContent = "original" });
+Press("dock-edit-file");
+workspace.FileDraft = "draft";
+Frame();
+Press("file-editor");
+Press("editor-choice");
+Check(launches.Last().ArgumentList.Last() == diskFile && workspace.FileDraft == "draft" &&
+    File.ReadAllText(diskFile) == "original", "External editor changed unsaved content");
 Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
 window.Close();
-Console.WriteLine("AwAUI HEADLESS: inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

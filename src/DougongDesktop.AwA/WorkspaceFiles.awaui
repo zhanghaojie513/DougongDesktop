@@ -8,11 +8,21 @@
             <text class="path">@(Directory?.Path is { Length: > 0 } path ? path : "工作区根目录")</text>
         }
     </div>
+    @if (File is null && Directory is { Error: null } listing)
+    {
+        <div class="actions">
+            <Button Class="directory-editor" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Editor, listing.Path, true)">编辑器打开</Button>
+            <Button Class="directory-reveal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Reveal, listing.Path, true)">文件管理器</Button>
+            <Button Class="directory-terminal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Terminal, listing.Path, true)">目录终端</Button>
+        </div>
+    }
     @if (File is { } file)
     {
         <div class="actions">
             <Button Class="dock-close-file" Variant="ButtonVariant.Secondary" Disabled="@Model.Saving" @onclick="RequestClose">返回文件列表</Button>
             <Button Class="dock-mention-file" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.MentionFile(file.Path)">引用到输入框</Button>
+            <Button Class="file-editor" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Editor, file.Path, false)">编辑器打开</Button>
+            <Button Class="file-reveal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Reveal, file.Path, false)">文件管理器</Button>
             <text class="path">@file.Path</text>
         </div>
         @if (_discard.Value is { } pending && Model.CanSave && pending.Text == Model.FileDraft)
@@ -103,9 +113,11 @@
 </style>
 
 @code {
+    public Action<DiskAction, string, bool> FileAction { get; set; } = null!;
     public ArcExtensionHost Extensions { get; set; } = null!;
     private ContextMenuTarget FileTarget(DirectoryEntry entry) => new(ContextMenuSurfaces.FileTreeItem,
-        Directory?.Path is { Length: > 0 } path ? path.TrimEnd('/') + "/" + entry.Name : entry.Name, entry.Name, entry.IsDirectory);
+        Directory?.Path is { Length: > 0 } path ? path.TrimEnd('/') + "/" + entry.Name : entry.Name, entry.Name, entry.IsDirectory,
+        Metadata: new Dictionary<string, string> { ["workspace"] = Model.Workspace });
     public ConversationWorkspace Model { get; set; } = null!;
     private readonly State<int> _version = new(0);
     private readonly State<bool> _editing = new(false);

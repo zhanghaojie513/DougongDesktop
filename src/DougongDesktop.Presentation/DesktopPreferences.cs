@@ -20,6 +20,13 @@ public sealed partial class DesktopPreferences
     public IReadOnlySet<string> Pinned { get; private set; } = new HashSet<string>();
     public IReadOnlySet<string> Archived { get; private set; } = new HashSet<string>();
     public IReadOnlyList<string> RecentWorkspaces { get; private set; } = [];
+    public string? PreferredEditor { get; private set; }
+    public void RememberEditor(string id)
+    {
+        Update(doc => doc["preferredOpenInApp"] = id);
+        PreferredEditor = id;
+    }
+
     public string ArchiveFilter { get; private set; } = "default";
 
     public DesktopPreferences(string? path = null, string? pluginRoot = null, string? pluginFeed = null)
@@ -34,6 +41,7 @@ public sealed partial class DesktopPreferences
             var doc = Read();
             LoadLayout(doc);
             LoadSidebar(doc);
+            PreferredEditor = Clean(doc["preferredOpenInApp"]?.ToString());
             CustomPluginDirectory = Clean(doc["pluginDirectory"]?.ToString());
             _savedFeed = Clean(doc["pluginFeedUrl"]?.ToString());
             Appearance = doc["themeAppearance"]?.ToString() switch

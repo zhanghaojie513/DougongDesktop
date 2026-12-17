@@ -34,12 +34,21 @@ public partial class ConversationWorkspacePage
         Add(files, "file.preview", "预览文件", SelectEntry, t => !t.IsDirectory, CanBrowse);
         Add(files, "file.mention", "引用到输入框 (@)", t => Model.MentionFile(t.TargetId),
             t => !t.IsDirectory, () => Model.CanWriteDraft);
+        bool LocalTarget(ContextMenuTarget t) => t.TargetId != null && t.Metadata?.GetValueOrDefault("workspace") == Model.Workspace;
+        Add(files, "file.editor", "在编辑器中打开", t => FileAction(DiskAction.Editor, t.TargetId!, t.IsDirectory), LocalTarget);
+        Add(files, "file.reveal", "在文件管理器中显示", t => FileAction(DiskAction.Reveal, t.TargetId!, t.IsDirectory), LocalTarget);
+        Add(files, "file.terminal", "在此目录打开终端", t => FileAction(DiskAction.Terminal, t.TargetId!, true),
+            t => t.IsDirectory && LocalTarget(t));
         Add(files, "file.copy-path", "复制相对路径", t => CopyText(t.TargetId));
         Add(messages, "msg.copy", "复制消息", t => CopyText(t.DisplayText));
         Add(messages, "msg.quote", "引用到输入框", t => Model.QuoteMessage(t.DisplayText),
             t => !string.IsNullOrWhiteSpace(t.DisplayText), () => Model.CanWriteDraft);
         Add(ContextMenuSurfaces.SidebarWorkspace, "workspace.copy-path", "复制工作区路径", t => CopyText(t.TargetId));
         bool Known(ContextMenuTarget t) => t.TargetId is { Length: > 0 } path && !Hidden(path);
+        Add(ContextMenuSurfaces.SidebarWorkspace, "workspace.editor", "在编辑器中打开",
+            t => DiskActionFor(DiskAction.Editor, t.TargetId!, "", true), Known);
+        Add(ContextMenuSurfaces.SidebarWorkspace, "workspace.reveal", "在文件管理器中显示",
+            t => DiskActionFor(DiskAction.Reveal, t.TargetId!, "", true), Known);
         Add(ContextMenuSurfaces.SidebarWorkspace, "workspace.visit", "打开工作区", t => Visit(t.TargetId!),
             t => Known(t) && t.TargetId != Model.Workspace, () => !Model.Opening && !Model.Saving && !Model.CanSave);
         Add(ContextMenuSurfaces.SidebarWorkspace, "workspace.rename", "重命名工作区", t => EditFolder(t.TargetId!, false), Known);

@@ -206,7 +206,7 @@
         </div>
         <div id="workspace-right-dock" class="@DockClass">
             <Button Class="dock-maximize" Variant="ButtonVariant.Ghost" @onclick="ToggleDockMax">@(_dockMax.Value ? "还原右栏" : "最大化右栏")</Button>
-            <WorkspaceDock Mounted="MountDock" Extensions="@Extensions" Model="@Model" />
+            <WorkspaceDock Mounted="MountDock" FileAction="FileAction" Desktop="@Desktop" Extensions="@Extensions" Model="@Model" />
         </div>
         </WorkspaceColumns>
         @if (Active is { Slot: ReservedSlots.Overlay } overlay)
@@ -232,6 +232,28 @@
     @if (_palette.Value)
     {
         <WorkspacePalette Entries="@PaletteEntries()" Close="@ClosePalette" RestoreFocus="@RestorePaletteFocus" />
+    }
+    @if (_editorRequest is { } request)
+    {
+        <Dialog Open="true" OpenChanged="EditorOpenChanged">
+            <DialogContent CloseLabel="关闭">
+                <DialogHeader>
+                    <DialogTitle>在编辑器中打开</DialogTitle>
+                    <DialogDescription>@(request.Relative.Length == 0 ? request.Workspace : request.Relative)</DialogDescription>
+                </DialogHeader>
+                @if (request.Apps.Count == 0)
+                {
+                    <text class="wrap">未检测到已安装的编辑器。请检查应用安装目录或 PATH。</text>
+                }
+                <div class="editor-choices">
+                    @foreach (var editor in request.Apps)
+                    {
+                        <Button @key="editor.Id" Class="editor-choice" Variant="ButtonVariant.Secondary" @onclick="() => ChooseEditor(editor)">@(editor.Id == Preferences.PreferredEditor ? editor.Label + " · 上次使用" : editor.Label)</Button>
+                    }
+                </div>
+                <Button Class="editor-cancel" Variant="ButtonVariant.Ghost" @onclick="CancelEditor">取消</Button>
+            </DialogContent>
+        </Dialog>
     }
     @if (_renaming is { } targetId && targetId != Model.Current?.Id)
     {
@@ -289,6 +311,7 @@
     .workspace { position: relative; display: flex; height: 100%; width: 100%; background-color: var(--dg-background); color: var(--dg-foreground); }
     .sidebar { display: flex; flex-direction: column; gap: 12px; width: 100%; height: 100%; padding: 14px; background-color: var(--dg-surface); border-right: 1px solid var(--dg-border); }
     .stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .editor-choices { display: flex; flex-direction: column; max-height: 300px; overflow-y: auto; gap: 6px; }
     .recent-list { display: flex; flex-direction: column; max-height: 132px; overflow-y: auto; }
     .workspace-group { width: 100%; justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; }
     .recent-folder { justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; }

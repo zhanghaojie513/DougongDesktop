@@ -5,13 +5,16 @@
     }
     @if (Current?.Diff is { } diff)
     {
-        <Button Variant="ButtonVariant.Secondary" @onclick="Model.CloseDiff">返回改动列表</Button>
-        <text>@diff.Path</text>
-        @if (diff.Kind != WorkspaceFileChangeKind.Deleted)
-        {
-            <Button Class="preview-diff" Disabled="@(!Model.CanPreviewChange(diff))" @onclick="() => Model.PreviewChange(diff)">预览文件</Button>
-        }
-        <text class="code">@(diff.UnifiedDiff ?? diff.Truncated ?? "没有可显示的文本差异")</text>
+        <div class="diff-actions">
+            <Button Class="diff-back" Variant="ButtonVariant.Secondary" @onclick="Model.CloseDiff">返回改动列表</Button>
+            @if (diff.Kind != WorkspaceFileChangeKind.Deleted)
+            {
+                <Button Class="preview-diff" Disabled="@(!Model.CanPreviewChange(diff))" @onclick="() => Model.PreviewChange(diff)">预览文件</Button>
+                <Button Class="diff-editor-open" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Editor, diff.Path, false)">编辑器打开</Button>
+                <Button Class="diff-reveal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Reveal, diff.Path, false)">文件管理器</Button>
+            }
+        </div>
+        <WorkspaceDiffView @key="diff.Path" File="@diff" />
     }
     else if (Current?.Changes is { HasChanges: true } changes)
     {
@@ -36,9 +39,10 @@
 </div>
 <style>
     .changes { display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding: 12px; gap: 8px; }
-    .code { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .diff-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 </style>
 @code {
+    public Action<DiskAction, string, bool> FileAction { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;
     private readonly State<int> _version = new(0);
     private ConversationSession? Current { get { _ = _version.Value; return Model.Current; } }

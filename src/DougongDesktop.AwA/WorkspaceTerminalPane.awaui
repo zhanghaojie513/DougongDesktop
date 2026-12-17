@@ -1,32 +1,22 @@
-@using AwA.Arc.Terminal
-<div id="dock-terminal" class="terminal">
-    <div class="bar">
-        <text>@Status</text>
-        @if (!Running)
-        {
-            <Button Class="dock-start-terminal" Variant="ButtonVariant.Secondary" @onclick="Start">启动终端</Button>
-        }
-    </div>
-    <div class="surface">
-        <TerminalView Backend="@Terminal.Backend" FillContainer="true" OnData="@Terminal.Write"
-                      OnViewportSizeChanged="@Terminal.Resize" />
-    </div>
+<div id="dock-terminal" class="terminals">
+    @if (Terminals.Paths.Skip(1).Any())
+    {
+        <div class="directories">
+            @foreach (var path in Terminals.Paths)
+            {
+                <Button @key="path" Class="terminal-directory" Variant="@(path == Terminal.DirectoryPath ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                        @onclick="() => Terminals.Select(path)">@path</Button>
+            }
+        </div>
+    }
+    <WorkspaceTerminalSurface @key="Terminal.DirectoryPath" Terminal="@Terminal" />
 </div>
 <style>
-    .terminal { height: 100%; display: flex; flex-direction: column; }
-    .bar { display: flex; align-items: center; gap: 8px; padding: 6px; }
-    .surface { flex: 1; min-height: 0; min-width: 0; }
+    .terminals { height: 100%; display: flex; flex-direction: column; }
+    .directories { display: flex; flex-direction: column; max-height: 100px; overflow-y: auto; }
+    .terminal-directory { justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; }
 </style>
 @code {
-    public WorkspaceTerminal Terminal { get; set; } = null!;
-    private readonly State<int> _version = new(0);
-    private string Status { get { _ = _version.Value; return Terminal.Status; } }
-    private bool Running { get { _ = _version.Value; return Terminal.Running; } }
-    protected override void OnMount() => Terminal.Changed += Refresh;
-    protected override void OnUnmount() => Terminal.Changed -= Refresh;
-    private void Refresh() => _version.Value = _version.Peek() + 1;
-    private void Start()
-    {
-        if (Root?.Host?.Dispatcher is { } dispatcher) Terminal.Start(dispatcher);
-    }
+    public WorkspaceTerminals Terminals { get; set; } = null!;
+    private WorkspaceTerminal Terminal => Terminals.Current;
 }

@@ -1,3 +1,4 @@
+using DougongDesktop.App.Services;
 using AwA.Arc.Dock;
 using AwAUI.UI;
 using DougongDesktop.Presentation;
@@ -7,8 +8,9 @@ namespace DougongDesktop.AwAFrontend;
 public sealed class WorkspaceDock : Component
 {
     private readonly Dictionary<string, DockWorkspace> _layouts = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, WorkspaceTerminal> _terminals = new(
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly Dictionary<string, WorkspaceTerminals> _terminals = new(DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer);
+    public Action<DiskAction, string, bool> FileAction { get; set; } = null!;
+    public WorkspaceDesktop Desktop { get; set; } = null!;
     private readonly State<int> _revision = new(0);
 
     public ConversationWorkspace Model { get; set; } = null!;
@@ -73,13 +75,13 @@ public sealed class WorkspaceDock : Component
             layout = new DockWorkspace
             {
                 Root = new DockGroup([
-                    Pane("files", "文件", () => new WorkspaceFiles { Model = Model, Extensions = Extensions }),
-                    Pane("changes", "改动", () => new WorkspaceChanges { Model = Model }),
+                    Pane("files", "文件", () => new WorkspaceFiles { Model = Model, FileAction = FileAction, Extensions = Extensions }),
+                    Pane("changes", "改动", () => new WorkspaceChanges { Model = Model, FileAction = FileAction }),
                     Pane("plan", "计划", () => new WorkspacePlan { Model = Model }),
                     Pane("context", "参考资料", () => session is null
                         ? new Text("打开会话后查看参考资料")
                         : new TaskContextPage { ViewModel = session.Context }),
-                    Pane("terminal", "终端", () => new WorkspaceTerminalPane { Terminal = Terminal(Model.Workspace) }),
+                    Pane("terminal", "终端", () => new WorkspaceTerminalPane { Terminals = Terminals() }),
                     Pane("browser", "浏览器", () => new WorkspaceBrowser { Mounted = browser => Browser = browser }),
                     ..Extensions.DockPanels.Select(panel => PluginPane(panel, key))
                 ]),
@@ -96,11 +98,20 @@ public sealed class WorkspaceDock : Component
             Panel = panel, Workspace = Model.Workspace, SessionId = session.Length == 0 ? null : session
         });
 
-    private WorkspaceTerminal Terminal(string workspace)
+    private WorkspaceTerminals Terminals()
     {
-        if (!_terminals.TryGetValue(workspace, out var terminal))
-            _terminals.Add(workspace, terminal = new WorkspaceTerminal(workspace));
-        return terminal;
+        if (!_terminals.TryGetValue(Model.Workspace, out var terminals))
+            _terminals.Add(Model.Workspace, terminals = new WorkspaceTerminals(Model.Workspace, Desktop));
+        return terminals;
+    }
+
+    public void OpenTerminal(string path)
+    {
+        if (Root?.Host?.Dispatcher is not { } dispatcher) return;
+        var terminals = Terminals();
+        terminals.Select(path);
+        Select("terminal");
+        terminals.Current.Start(dispatcher);
     }
 
     private static DockPane Pane(string id, string title, Func<Node> content) => new(id, title, content)

@@ -4,8 +4,9 @@ using DougongDesktop.App.Services;
 
 namespace DougongDesktop.AwAFrontend;
 
-public sealed class WorkspaceTerminal(string workspace) : IDisposable
+public sealed class WorkspaceTerminal(string workspace, string directory, WorkspaceDesktop desktop) : IDisposable
 {
+    public string DirectoryPath => directory;
     private IPtySession? _session;
     public ManagedVtBackend Backend { get; } = new();
     public bool Running => _session?.IsRunning == true;
@@ -19,7 +20,8 @@ public sealed class WorkspaceTerminal(string workspace) : IDisposable
         Backend.Reset();
         try
         {
-            var session = PtySessionFactory.Start(new(WorkingDirectory: workspace, Columns: Backend.Columns, Rows: Backend.Rows));
+            var path = WorkspaceDesktop.Resolve(workspace, Path.GetRelativePath(workspace, directory), true);
+            var session = desktop.StartTerminal(new(WorkingDirectory: path, Columns: Backend.Columns, Rows: Backend.Rows));
             _session = session;
             session.OutputReceived += data => dispatcher.Post(() =>
             {
@@ -50,5 +52,35 @@ public sealed class WorkspaceTerminal(string workspace) : IDisposable
         _session = null;
         session?.Dispose();
         Backend.Dispose();
+    }
+}
+
+public sealed class WorkspaceTerminals : IDisposable
+{
+    private readonly string _workspace;
+    private readonly WorkspaceDesktop _desktop;
+    private readonly Dictionary<string, WorkspaceTerminal> _sessions = new(DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer);
+    private readonly AwAUI.UI.State<string> _selected;
+    public WorkspaceTerminals(string workspace, WorkspaceDesktop desktop)
+    {
+        _workspace = workspace;
+        _desktop = desktop;
+        _selected = new(workspace);
+        Select(workspace);
+    }
+
+    public IEnumerable<string> Paths => _sessions.Keys;
+    public WorkspaceTerminal Current => _sessions[_selected.Value];
+
+    public void Select(string path)
+    {
+        if (!_sessions.ContainsKey(path)) _sessions.Add(path, new WorkspaceTerminal(_workspace, path, _desktop));
+        _selected.Value = path;
+    }
+
+    public void Dispose()
+    {
+        foreach (var session in _sessions.Values) session.Dispose();
+        _sessions.Clear();
     }
 }

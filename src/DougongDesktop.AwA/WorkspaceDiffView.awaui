@@ -1,0 +1,95 @@
+@using DougongDesktop.Ui.Core
+<div class="diff-view">
+    <text class="file-name">@Summary</text>
+    @if (File.Truncated is { } note)
+    {
+        <text class="diff-warning">@note</text>
+    }
+    @if (File.IsBinary)
+    {
+        <text>二进制文件，无法显示文本差异。</text>
+    }
+    else if (HasSnapshots || !string.IsNullOrWhiteSpace(File.UnifiedDiff))
+    {
+        @if (HasSnapshots)
+        {
+            <div class="diff-controls">
+                <Button Class="diff-layout" Variant="ButtonVariant.Secondary" @onclick="ToggleLayout">@(_paired.Value ? "行内对比" : "并排对比")</Button>
+                @if (!_patch.Value)
+                {
+                    <Button Class="diff-previous" Variant="ButtonVariant.Ghost" @onclick="Previous">上一处</Button>
+                    <Button Class="diff-next" Variant="ButtonVariant.Ghost" @onclick="Next">下一处</Button>
+                    <Button Class="diff-collapse" Variant="ButtonVariant.Ghost" @onclick="ToggleCollapse">@(_collapse.Value ? "展开全文" : "折叠未改动行")</Button>
+                }
+                @if (!string.IsNullOrWhiteSpace(File.UnifiedDiff))
+                {
+                    <Button Class="diff-patch" Variant="ButtonVariant.Ghost" @onclick="TogglePatch">@(_patch.Value ? "返回对比" : "统一补丁")</Button>
+                }
+            </div>
+        }
+        @if (HasSnapshots && !_patch.Value)
+        {
+            <DiffEditor Class="dock-diff-editor" OriginalText="@(File.BeforeText ?? string.Empty)" ModifiedText="@(File.AfterText ?? string.Empty)"
+                        LanguageId="@Language" IsReadOnly="true" IgnoreTrimWhitespace="false" RenderSideBySide="@_paired.Value"
+                        HideUnchangedRegions="@_collapse.Value" OnReady="Ready" InlineStyle="flex:1;min-height:240px;width:100%;" />
+        }
+        else
+        {
+            <div class="patch">
+                @foreach (var line in DeliverableProjection.ParseUnifiedDiff(File.UnifiedDiff).Index())
+                {
+                    <text @key="line.Index" class="@LineClass(line.Item.Kind)">@line.Item.Text</text>
+                }
+            </div>
+        }
+    }
+    else if (File.Truncated == null)
+    {
+        <text>没有可显示的文本差异</text>
+    }
+</div>
+<style>
+    .diff-view { display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 300px; min-width: 0; }
+    .file-name { font-weight: 600; overflow-wrap: anywhere; }
+    .diff-warning { color: var(--arc-warning); overflow-wrap: anywhere; }
+    .diff-controls { display: flex; flex-wrap: wrap; gap: 4px; }
+    .patch { flex: 1; min-height: 140px; overflow-y: auto; display: flex; flex-direction: column; }
+    .patch-line { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; flex-shrink: 0; min-height: 18px; }
+    .patch-added { color: var(--arc-success); }
+    .patch-removed { color: var(--arc-danger); }
+    .patch-header { color: var(--dg-muted); font-weight: 600; background-color: var(--arc-surface-raised); }
+</style>
+@code {
+    public WorkspaceFileDiff File { get; set; } = null!;
+    private DiffEditor? _editor;
+    private readonly State<bool> _paired = new(false);
+    private readonly State<bool> _collapse = new(true);
+    private readonly State<bool> _patch = new(false);
+    private bool HasSnapshots => (File.BeforeText != null || File.Kind == WorkspaceFileChangeKind.Added)
+        && (File.AfterText != null || File.Kind == WorkspaceFileChangeKind.Deleted);
+    private string Summary => $"{File.Path} · +{File.LinesAdded} / -{File.LinesRemoved}";
+    private string Language => Path.GetExtension(File.Path).ToLowerInvariant() switch
+    {
+        ".cs" => "csharp", ".js" or ".jsx" => "javascript", ".ts" or ".tsx" => "typescript",
+        ".json" => "json", ".md" => "markdown", ".py" => "python", ".rs" => "rust",
+        ".xml" or ".csproj" or ".axaml" => "xml", ".css" => "css", ".html" => "html",
+        ".sh" => "shell", ".yaml" or ".yml" => "yaml", ".go" => "go", _ => "plaintext"
+    };
+    private static string LineClass(DeliverableDiffLineKind kind) => kind switch
+    {
+        DeliverableDiffLineKind.Added => "patch-line patch-added",
+        DeliverableDiffLineKind.Removed => "patch-line patch-removed",
+        DeliverableDiffLineKind.HunkHeader => "patch-line patch-header",
+        _ => "patch-line"
+    };
+    private void Ready(DiffEditor editor) => _editor = editor;
+    private void Previous() => _editor?.GoToPreviousDiff();
+    private void Next() => _editor?.GoToNextDiff();
+    private void ToggleCollapse() => _collapse.Value = !_collapse.Peek();
+    private void TogglePatch() => _patch.Value = !_patch.Peek();
+    private void ToggleLayout()
+    {
+        _paired.Value = !_paired.Peek();
+        _patch.Value = false;
+    }
+}

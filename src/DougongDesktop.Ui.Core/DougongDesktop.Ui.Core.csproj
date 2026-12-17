@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Remove="Columns.cs" />
     <Compile Remove="WorkspaceCatalog.cs" />
+    <Compile Remove="DeliverableProjection.cs" />
     <ProjectReference Include="../DougongDesktop.Presentation/DougongDesktop.Presentation.csproj" />
     <ProjectReference Include="../DougongDesktop.Packages/DougongDesktop.Packages.csproj" />
     <!-- 只依赖 Avalonia 的控件模板与集合抽象，不引 Arc：
