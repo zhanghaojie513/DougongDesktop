@@ -1,0 +1,60 @@
+<Dialog Open="true" OpenChanged="OpenChanged">
+    <DialogContent CloseLabel="关闭反馈">
+        <DialogHeader>
+            <DialogTitle>会话反馈</DialogTitle>
+            <DialogDescription>仅写入本地诊断。请选择分类或填写说明，请勿包含密钥。</DialogDescription>
+        </DialogHeader>
+        <div class="categories">
+            @foreach (var item in Categories)
+            {
+                <Button @key="item.Key" Class="@("category-" + item.Key)" Disabled="@Sending"
+                    Variant="@(Category == item.Key ? ButtonVariant.Primary : ButtonVariant.Secondary)"
+                    @onclick="() => Select(item.Key)">@item.Label</Button>
+            }
+        </div>
+        <Textarea Id="session-comment" Value="@Comment" ValueChanged="Edit" Disabled="@Sending" Placeholder="反馈说明（可选）" />
+        @if (Submitted && Result is { Sending: false } result)
+        {
+            <text aria-live="polite">@(result.Error ?? "反馈已发送至本地引擎")</text>
+        }
+        <DialogFooter>
+            <Button Class="session-feedback-close" Variant="ButtonVariant.Ghost" @onclick="Close">关闭</Button>
+            <Button Class="session-feedback-submit" Disabled="@(!CanSubmit)" @onclick="Submit">@(Sending ? "发送中…" : "提交反馈")</Button>
+        </DialogFooter>
+    </DialogContent>
+</Dialog>
+
+<style>
+    .categories { display: flex; flex-wrap: wrap; gap: 6px; }
+</style>
+
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    public ConversationSession Session { get; set; } = null!;
+    public Action Close { get; set; } = null!;
+    public int Revision { get; set; }
+    private static readonly (string Key, string Label)[] Categories =
+    [
+        ("task-result", "任务结果"), ("instruction-following", "指令理解与遵循"),
+        ("product-interaction", "产品功能与交互"), ("service-stability", "稳定性和速度"),
+        ("resource-cost", "资源使用与费用"), ("security-privacy-permission", "安全隐私与权限"), ("other", "其他")
+    ];
+    [State] private string _category = "";
+    [State] private string _comment = "";
+    [State] private bool _submitted;
+    private string Target => "session:" + Session.Id;
+    private MessageFeedback? Result => Session.Feedback.GetValueOrDefault(Target);
+    private bool Sending => Result?.Sending == true;
+    private bool CanSubmit => Model.Connected && Model.Current == Session && !Model.Opening && !Sending &&
+        (!Submitted || Result?.Error != null) && (Category.Length > 0 || !string.IsNullOrWhiteSpace(Comment));
+    private void OpenChanged(bool open) { if (!open) Close(); }
+    private void Select(string key) { Submitted = false; Category = Category == key ? "" : key; }
+    private void Edit(string text) { Submitted = false; Comment = text; }
+    private void Submit()
+    {
+        if (!CanSubmit) return;
+        Submitted = true;
+        var payload = Category.Length == 0 ? Comment : $"[{Category}] {Comment.Trim()}";
+        Model.Feedback(Session, Target, FeedbackRating.Down, payload);
+    }
+}

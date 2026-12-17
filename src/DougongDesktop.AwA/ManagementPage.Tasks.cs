@@ -12,6 +12,12 @@ public sealed partial class ManagementPage
 
     private void OpenTaskSection()
     {
+        if (_section == Section.Trajectory)
+        {
+            if (Model.Connected) Model.ListAgents();
+            Refresh();
+            return;
+        }
         if (!Model.Connected) { Status("连接引擎后可刷新任务中心"); return; }
         switch (_section)
         {
@@ -38,6 +44,7 @@ public sealed partial class ManagementPage
         else if (_section == Section.Sessions) SessionData(content);
         else if (_section == Section.Automation) Automation(content);
         else if (Model.Current == null) content.Add(Note("请先打开会话。"));
+        else if (_section == Section.Trajectory) Trajectory(content, Model.Current);
         else if (_section == Section.Jobs) Jobs(content);
         else Agents(content);
     }

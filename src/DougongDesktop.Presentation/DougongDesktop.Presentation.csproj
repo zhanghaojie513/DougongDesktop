@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <Compile Include="../DougongDesktop.Ui.Core/Columns.cs" Link="Columns.cs" />
+    <Compile Include="../DougongDesktop.Ui.Core/TrajectoryProjection.cs" Link="TrajectoryProjection.cs" />
+    <Compile Include="../DougongDesktop.Ui.Core/ProcessActivity.cs" Link="ProcessActivity.cs" />
     <Compile Include="../DougongDesktop.Ui.Core/ChatPresentation.cs" Link="ChatPresentation.cs" />
     <Compile Include="../DougongDesktop.Ui.Core/ProcessFold.cs" Link="ProcessFold.cs" />
     <Compile Include="../DougongDesktop.Ui.Core/ReasoningPreview.cs" Link="ReasoningPreview.cs" />

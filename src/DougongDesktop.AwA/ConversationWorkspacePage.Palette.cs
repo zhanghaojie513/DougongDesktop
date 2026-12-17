@@ -37,6 +37,7 @@ public partial class ConversationWorkspacePage
             yield return new("新建会话", "会话", "new chat", NewSession, ModifierLabel + "N");
         if (Model.Current != null && !Model.Opening)
         {
+            yield return new("查看会话轨迹", "会话", "trajectory timeline 工具 调用", OpenTrajectory);
             yield return new("复制当前会话为 Markdown", "会话", "copy md", CopySession);
             yield return new("导出当前会话日志", "会话", "export log zip jsonl 下载", SessionData);
         }

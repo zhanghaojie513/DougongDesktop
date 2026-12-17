@@ -130,7 +130,9 @@ public sealed partial class ConversationWorkspace
                 return;
             case SubagentsListedEvent list when request == null ||
                 request is ListSubagentsCommand or CancelSubagentCommand or TakeSubagentResultCommand && expected == list.SessionId:
-                var fleet = Get(list.SessionId).Tasks;
+                var session = Get(list.SessionId);
+                var fleet = session.Tasks;
+                if (list.Error == null) session.Trajectory.OnSubagentsListed(list.Agents, DateTimeOffset.UtcNow);
                 if (request != null) fleet.AgentRequest = null;
                 fleet.AgentError = list.Error;
                 if (list.Outcome is { } result && request is TakeSubagentResultCommand take && take.SubagentId == result.Id)
@@ -141,7 +143,9 @@ public sealed partial class ConversationWorkspace
                     if (!fleet.Results.ContainsKey(agent.Id)) fleet.Agents[agent.Id] = agent;
                 return;
             case SubagentUpdatedEvent update when message.RequestId == null:
-                var target = Get(update.SessionId).Tasks;
+                var owner = Get(update.SessionId);
+                owner.Trajectory.OnSubagentUpdated(update.Agent, DateTimeOffset.UtcNow);
+                var target = owner.Tasks;
                 if (!target.Results.ContainsKey(update.Agent.Id)) target.Agents[update.Agent.Id] = update.Agent;
                 return;
         }

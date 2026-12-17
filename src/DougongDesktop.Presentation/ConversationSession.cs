@@ -14,6 +14,7 @@ public sealed class ConversationSession(string id)
     public TurnStatus? StatusFor(string turnId) => _statuses.TryGetValue(turnId, out var status) ? status : null;
 
     public string Id { get; } = id;
+    public DougongDesktop.Ui.Core.TrajectorySessionStore Trajectory { get; } = new();
     public ReadingPosition? Reading { get; set; }
     public int IndexOf(string itemId) => _itemIndices.GetValueOrDefault(itemId, -1);
     public string Title { get; internal set; } = "会话";
@@ -87,6 +88,7 @@ public sealed class ConversationSession(string id)
     internal void ClearTranscript()
     {
         LatestPlan = null;
+        Trajectory.Clear();
         _statuses.Clear();
         _items.Clear();
         _itemIndices.Clear();
@@ -102,6 +104,8 @@ public sealed class ConversationSession(string id)
         AgentPreset = snapshot.AgentPresetName ?? snapshot.AgentPresetId;
         Running = snapshot.IsRunning;
         ClearTranscript();
+        Trajectory.LoadSnapshot(snapshot);
+        if (!workspaceChanged) Trajectory.OnSubagentsListed(Tasks.Agents.Values.ToArray(), DateTimeOffset.UtcNow);
         Plan = null;
         foreach (var turn in snapshot.Turns)
         {
@@ -133,6 +137,7 @@ public sealed class ConversationSession(string id)
         Dispatching = null;
         SubmittedAttachments = null;
         SubmittedDraft = null;
+        Trajectory.OnTurnStarted(turnId, DateTimeOffset.UtcNow);
         _statuses[turnId] = TurnStatus.Running;
         _turn = turnId;
         Running = true;
@@ -176,6 +181,7 @@ public sealed class ConversationSession(string id)
 
     internal void Complete(TurnCompletedEvent completed)
     {
+        Trajectory.OnTurnCompleted(completed.TurnId, completed.Status, DateTimeOffset.UtcNow);
         _statuses[completed.TurnId] = completed.Status;
         if (_turn != completed.TurnId) return;
         _turn = null;

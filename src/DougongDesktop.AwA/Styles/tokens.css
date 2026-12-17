@@ -50,3 +50,4 @@
 /* Historical calls are read-only. Only the live approval request can authorize execution. */
 .transcript-tool [data-slot="arc-tool-call-actions"],
 .transcript-tool [data-slot="arc-tool-call-note"] { display: none; }
+.dg-trace-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto; }

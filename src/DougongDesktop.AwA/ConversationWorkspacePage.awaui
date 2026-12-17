@@ -160,9 +160,11 @@
                         {
                             <Button Class="session-deliverables" Variant="ButtonVariant.Ghost" @onclick="ShowDeliverables">交付文件 · @changes.Files.Count</Button>
                         }
+                        <Button Class="session-trajectory" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenTrajectory">轨迹</Button>
                         <Button Class="session-rename" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanRename)" @onclick="StartRename">重命名</Button>
                         <Button Class="session-branch" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartSession)" @onclick="Branch">分叉</Button>
                         <Button Class="session-archive" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || Model.Opening)" @onclick="Archive">归档</Button>
+                        <DropdownMenu Trigger="@MoreTrigger" Items="@SessionMenu(selected)" />
                     }
                 </div>
             }
@@ -219,7 +221,7 @@
     </div>
     @if (Panel != 0)
     {
-        <ManagementPage Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
+        <ManagementPage StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
     }
     @if (_dropMessage.Value is { } dropMessage && !DropBlocked)
     {
@@ -232,6 +234,10 @@
     @if (_palette.Value)
     {
         <WorkspacePalette Entries="@PaletteEntries()" Close="@ClosePalette" RestoreFocus="@RestorePaletteFocus" />
+    }
+    @if (_feedbackSession is { } feedbackSession && feedbackSession == Model.Current)
+    {
+        <SessionFeedback Session="@feedbackSession" Model="@Model" Revision="@Revision" Close="@CloseFeedback" />
     }
     @if (_editorRequest is { } request)
     {
@@ -374,6 +380,7 @@
         if (_undoArchive == id) _undoArchive = null;
         if (Archived(id)) SaveArchive(id, Preferences.ArchiveFilter);
     }
+    private void OpenTrajectory() { ClosePanel(); ShowManagement(6); }
     private void Tasks() { ClosePanel(); ShowManagement(3); }
     private void ShowContext() { Back(); ClosePanel(); OpenDock("context"); }
     private Element? _managementOrigin;
@@ -479,6 +486,7 @@
     }
     private void Refresh()
     {
+        if (_feedbackSession != Model.Current) _feedbackSession = null;
         if (_dropTarget != Model.Current || !Model.CanWriteDraft) _dropMessage.Value = null;
         if (_renaming is { } id && (!Model.CanRenameSession(id) || Archived(id))) _renaming = null;
         UpdateMenu();

@@ -10,6 +10,8 @@
 
   <ItemGroup>
     <Compile Remove="Columns.cs" />
+    <Compile Remove="TrajectoryProjection.cs" />
+    <Compile Remove="ProcessActivity.cs" />
     <Compile Remove="ChatPresentation.cs" />
     <Compile Remove="ProcessFold.cs" />
     <Compile Remove="ReasoningPreview.cs" />

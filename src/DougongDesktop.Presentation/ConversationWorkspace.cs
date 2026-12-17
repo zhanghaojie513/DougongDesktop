@@ -474,10 +474,14 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
                 Get(started.SessionId).Start(started.TurnId);
                 break;
             case ItemAddedEvent added:
-                Get(added.SessionId).Put(added.TurnId, added.Item);
+                var addedSession = Get(added.SessionId);
+                addedSession.Put(added.TurnId, added.Item);
+                addedSession.Trajectory.OnItemAdded(added.TurnId, added.Item);
                 break;
             case ItemUpdatedEvent updated:
-                Get(updated.SessionId).Update(updated.Item);
+                var updatedSession = Get(updated.SessionId);
+                updatedSession.Update(updated.Item);
+                updatedSession.Trajectory.OnItemUpdated(updated.Item);
                 break;
             case TurnCompletedEvent completed:
                 FinishTurn(completed);

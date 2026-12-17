@@ -6,6 +6,35 @@ namespace DougongDesktop.AwAFrontend;
 
 public partial class ConversationWorkspacePage
 {
+    private DougongDesktop.Presentation.ConversationSession? _feedbackSession;
+    private void CloseFeedback() { _feedbackSession = null; Refresh(); }
+
+    private Node MoreTrigger => new AwA.Arc.Button
+    {
+        Class = "session-more", Variant = AwA.Arc.ButtonVariant.Ghost,
+        Children = [new Text("更多操作")], Disabled = Model.Opening
+    };
+
+    private IReadOnlyList<AwA.Arc.ArcMenuItem> SessionMenu(DougongDesktop.Presentation.ConversationSession session)
+    {
+        var workspace = Model.Workspace;
+        AwA.Arc.ArcMenuItem Command(string id, string label, Action action) =>
+            new(id, label, OnClick: () =>
+            {
+                if (Panel == 0 && !Model.Opening && Model.Current == session && Model.Workspace == workspace) action();
+            });
+        return
+        [
+            Command("copy", "复制会话为 Markdown", CopySession),
+            Command("export", "导出会话日志", SessionData),
+            Command("trace", "查看会话轨迹", OpenTrajectory),
+            Command("editor", "在编辑器中打开工作区", () => DiskActionFor(DiskAction.Editor, workspace, "", true)),
+            Command("reveal", "在文件管理器中显示工作区", () => DiskActionFor(DiskAction.Reveal, workspace, "", true)),
+            Command("terminal", "在工作区打开终端", () => DiskActionFor(DiskAction.Terminal, workspace, "", true)),
+            Command("feedback", "会话反馈", () => { _feedbackSession = session; Refresh(); })
+        ];
+    }
+
     private WorkspaceDock? _dock;
     private void MountDock(WorkspaceDock? dock) => _dock = dock;
     private readonly State<bool> _sidebar = new(true);

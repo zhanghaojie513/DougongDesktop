@@ -14,6 +14,7 @@ public sealed partial class ManagementPage : Component
     private readonly Ref<Element> _backButton = new();
     public DougongDesktop.App.Services.WorkspaceDesktop Desktop { get; set; } = null!;
     public string? SettingsRoute { get; set; }
+    public bool StartTrajectory { get; set; }
     public bool StartAutomation { get; set; }
     public bool Sessions { get; set; }
     public bool Tasks { get; set; }
@@ -21,8 +22,8 @@ public sealed partial class ManagementPage : Component
     public bool Plugins { get; set; }
     public Action? Close { get; set; }
 
-    private enum Section { Providers, Appearance, Permissions, Presets, Memories, Notifications, Subagent, Installed, Market, BuiltIns, Mcp, Packages, Voice, ComputerUse, Handoffs, Decisions, Jobs, Agents, Sessions, Automation }
-    private static readonly string[] Titles = ["模型提供商", "外观", "权限", "智能体预设", "记忆", "系统通知", "子智能体参数", "已安装", "发现与安装", "内置与实验性插件", "MCP 连接器", "NuGet 原生包", "语音输入", "电脑操作", "任务交接", "项目决策", "后台任务", "子智能体", "会话管理", "自动化任务"];
+    private enum Section { Providers, Appearance, Permissions, Presets, Memories, Notifications, Subagent, Installed, Market, BuiltIns, Mcp, Packages, Voice, ComputerUse, Handoffs, Decisions, Jobs, Agents, Sessions, Automation, Trajectory }
+    private static readonly string[] Titles = ["模型提供商", "外观", "权限", "智能体预设", "记忆", "系统通知", "子智能体参数", "已安装", "发现与安装", "内置与实验性插件", "MCP 连接器", "NuGet 原生包", "语音输入", "电脑操作", "任务交接", "项目决策", "后台任务", "子智能体", "会话管理", "自动化任务", "会话轨迹"];
     private readonly State<int> _version = new(0);
     private Section _section;
     private readonly Dictionary<string, string> _fields = new();
@@ -40,7 +41,7 @@ public sealed partial class ManagementPage : Component
         Root?.RequestAfterLayout(() => { if (IsMounted) _backButton.Current?.Focus(); });
         Model.ManagementReply += Receive;
         Model.Changed += ConnectionChanged;
-        Open(StartAutomation ? Section.Automation : Sessions ? Section.Sessions : Tasks ? Section.Handoffs : Plugins ? Section.Installed : Route(SettingsRoute));
+        Open(StartTrajectory ? Section.Trajectory : StartAutomation ? Section.Automation : Sessions ? Section.Sessions : Tasks ? Section.Handoffs : Plugins ? Section.Installed : Route(SettingsRoute));
     }
 
     private static Section Route(string? route) => route switch
@@ -109,6 +110,7 @@ public sealed partial class ManagementPage : Component
         _workspace = Model.Workspace;
         _sessionId = Model.Current?.Id;
         _cuaRequest = null;
+        ResetTrajectory();
         _section = section;
         _data = null;
         _confirm = _pending = null;
@@ -179,6 +181,9 @@ public sealed partial class ManagementPage : Component
 
     private void Receive(ServerEvent reply)
     {
+        if (_section == Section.Trajectory && reply is SessionOpenedEvent or TurnStartedEvent or TurnCompletedEvent
+            or ItemAddedEvent or ItemUpdatedEvent or SubagentsListedEvent or SubagentUpdatedEvent)
+            _turns = null;
         if (_section == Section.Automation && reply is ScheduledTasksListedEvent { RequestId: null } update)
         {
             _data = update;
@@ -265,7 +270,7 @@ public sealed partial class ManagementPage : Component
         Group("模型与智能体", Section.Providers, Section.Presets, Section.Subagent);
         Group("权限与设备", Section.Permissions, Section.Voice, Section.ComputerUse);
         Group("插件管理", Section.Installed, Section.Market, Section.BuiltIns, Section.Mcp, Section.Packages);
-        Group("任务中心", Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Sessions, Section.Automation);
+        Group("任务中心", Section.Trajectory, Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Sessions, Section.Automation);
         var content = new List<Node>();
         if (_section >= Section.Handoffs) TaskContent(content);
         else if (_section == Section.ComputerUse) ComputerUseSettings(content);

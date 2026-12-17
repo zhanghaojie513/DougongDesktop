@@ -2517,7 +2517,86 @@ void CheckWorkSettings()
     SetDisplay("standard", "all", "completion");
     Check(HasReply("阶段答复") && !HasText("推理摘要示例"), "Standard mode did not restore all replies");
 }
-OpenLayoutSession("layout-b");
+void CheckTrajectory()
+{
+    var tool = call with { Status = ToolCallStatus.Failed, Diagnostic = "访问失败", ResultText = "trace-needle",
+        ExecutionElapsed = TimeSpan.FromMilliseconds(50), At = now.AddSeconds(1) };
+    OpenReading(spoken, tool);
+    Press("session-more");
+    var quickActions = Find(e => e.Role == Role.Menu && e.GetAttribute("data-state") == "open");
+    Check(HasText("在工作区打开终端") && HasText("导出会话日志"), "Missing workspace shortcuts");
+    Click(Elements(quickActions).Single(e => e.Role == Role.MenuItem && e.TextContent?.Contains("复制会话为 Markdown") == true));
+    var deadline = System.Diagnostics.Stopwatch.StartNew();
+    while (quickActions.IsAttached && deadline.Elapsed < TimeSpan.FromSeconds(2)) { Thread.Sleep(10); Frame(); }
+    Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult()?.Contains("你好") == true,
+        "Session quick action copied the wrong transcript");
+    Press("session-more");
+    quickActions = Find(e => e.Role == Role.Menu && e.GetAttribute("data-state") == "open");
+    Click(Elements(quickActions).Single(e => e.Role == Role.MenuItem && e.TextContent?.Contains("会话反馈") == true));
+    Frame();
+    Press("category-task-result");
+    Fill("session-comment", "会话级诊断");
+    Press("session-feedback-submit");
+    Check(restoredCommands.Last() is SubmitFeedbackCommand { ItemId: "session:reading", SessionId: "reading",
+        Reason: "[task-result] 会话级诊断", Rating: FeedbackRating.Down }, "Session feedback routed to wrong target");
+    reopenedWorkspace.TransportFailed(restoredCommands.Last(), "本地写入失败");
+    Frame();
+    Check(HasText("本地写入失败"), "Feedback transport failure hidden");
+    Press("session-feedback-submit");
+    Check(restoredCommands.Last() is SubmitFeedbackCommand { Reason: "[task-result] 会话级诊断" }, "Feedback retry lost draft");
+    reopenedWorkspace.Delivered(restoredCommands.Last());
+    Frame();
+    Check(HasText("反馈已发送至本地引擎"), "Feedback receipt missing");
+    Press("session-feedback-close");
+    Press("session-trajectory");
+    Check(restoredCommands.Last() is ListSubagentsCommand { SessionId: "reading" }, "Trace did not refresh agents");
+    var agent = childAgent with { Id = "trace-agent", Label = "轨迹审查", ParentTurnId = "read", StartedAt = now.AddSeconds(1) };
+    reopenedWorkspace.Apply(new SubagentsListedEvent { Sequence = 220, RequestId = restoredCommands.Last().RequestId,
+        SessionId = "reading", Agents = [agent] });
+    Frame();
+    AwA.Arc.Special.Ai.AgentTimeline TimelineControl() => Elements(host.Root.RootElement)
+        .SelectMany(Owners).OfType<AwA.Arc.Special.Ai.AgentTimeline>().First();
+    Check(TimelineControl().Run is { Agents.Count: 2, Handoffs.Count: > 0 } run &&
+        run.Spans.Any(s => s.Id == tool.Id && s.Status == AwA.Arc.Special.Ai.AgentTimelineSpanStatus.Failed) &&
+        Find(e => e.GetAttribute("data-slot") == "arc-agent-timeline-plot").GetBoundingClientRect().Width > 0,
+        "Trace did not render the real tool failure and agent handoff");
+    Press("trace-failed");
+    Press("trace-event");
+    Check(HasText("trace-needle") && HasText("访问失败") && HasText("main.cs"), "Trace inspector omitted arguments, output or diagnostic");
+    Press("trace-close");
+    Press("trace-agents");
+    Check(HasText("轨迹审查"), "Subagent filter missed handoff");
+    Press("trace-event");
+    Check(HasText("主智能体 → 轨迹审查"), "Agent handoff details missing");
+    Press("trace-clear");
+    Fill("trace-search", "no-match");
+    Check(HasText("没有匹配的事件"), "Search did not filter the ledger");
+    Fill("trace-search", "TRACE-NEEDLE");
+    Check(HasText("1 个事件"), "Search missed a result payload");
+    Press("trace-clear");
+    reopenedWorkspace.Apply(new TurnStartedEvent { Sequence = 221, SessionId = "reading", TurnId = "live" });
+    var live = spoken with { Id = "live-answer", Text = "流式轨迹", At = DateTimeOffset.UtcNow, IsStreaming = true };
+    reopenedWorkspace.Apply(new ItemAddedEvent { Sequence = 222, SessionId = "reading", TurnId = "live", Item = live });
+    Frame();
+    Check(TimelineControl().IsLive && HasText("第 2 轮"), "Running timeline did not follow new turns");
+    reopenedWorkspace.Apply(new ItemUpdatedEvent { Sequence = 223, SessionId = "reading",
+        Item = live with { Text = "本轮已更新", IsStreaming = false } });
+    reopenedWorkspace.Apply(new TurnCompletedEvent { Sequence = 224, SessionId = "reading", TurnId = "live", Status = TurnStatus.Completed });
+    Frame();
+    Check(!TimelineControl().IsLive, "Finished trace remained live");
+    Press("trace-prev");
+    Check(HasText("第 1 轮"), "Trace previous turn missing");
+    Press("trace-next");
+    Press("trace-event");
+    Check(HasText("本轮已更新"), "Trace retained the streaming body");
+    Press("admin-back");
+    OpenLayoutSession("layout-b");
+    PaletteSearch("trajectory");
+    Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+    Check(HasText("还没有运行轨迹") && !HasText("本轮已更新"), "Trajectory leaked across sessions");
+    Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+}
+CheckTrajectory();
 Tab("terminal");
 Press("dock-start-terminal");
 Check(processes.Last().IsRunning, "Terminal missing before window close");
@@ -2528,7 +2607,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>
