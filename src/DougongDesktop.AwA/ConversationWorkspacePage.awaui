@@ -206,7 +206,7 @@
         </div>
         <div id="workspace-right-dock" class="@DockClass">
             <Button Class="dock-maximize" Variant="ButtonVariant.Ghost" @onclick="ToggleDockMax">@(_dockMax.Value ? "还原右栏" : "最大化右栏")</Button>
-            <WorkspaceDock Mounted="MountDock" FileAction="FileAction" Desktop="@Desktop" Extensions="@Extensions" Model="@Model" />
+            <WorkspaceDock Preferences="@Preferences" Mounted="MountDock" FileAction="FileAction" Desktop="@Desktop" Extensions="@Extensions" Model="@Model" />
         </div>
         </WorkspaceColumns>
         @if (Active is { Slot: ReservedSlots.Overlay } overlay)
@@ -381,6 +381,9 @@
 
     protected override void OnMount()
     {
+        _sidebar.Value = Preferences.SidebarVisible;
+        DockVisible = Preferences.DockVisible;
+        _dockMax.Value = Preferences.DockMaximized;
         RegisterContextMenus();
         Mounted?.Invoke(this);
         Root!.Input.PreviewKeyDown += OnShortcut;
@@ -415,6 +418,7 @@
         var target = Model.Current;
         ClosePanel();
         _dockMax.Value = false;
+        SaveVisibility();
         Root?.RequestAfterLayout(() =>
         {
             if (IsMounted && Model.Current == target && Panel == 0) _composer?.FocusInput();
@@ -452,11 +456,21 @@
         _revision.Value = _revision.Peek() + 1;
     }
     private readonly State<bool> _dockMax = new(false);
-    private void ToggleDockMax() => _dockMax.Value = !_dockMax.Value;
+    private void SaveVisibility()
+    {
+        try { Preferences.SaveVisibility(_sidebar.Peek(), DockVisible, _dockMax.Peek()); }
+        catch (Exception ex) { CommandNotice("保存布局失败：" + ex.Message); }
+    }
+    private void ToggleDockMax()
+    {
+        _dockMax.Value = !_dockMax.Value;
+        SaveVisibility();
+    }
     private void ToggleDock()
     {
         if (DockVisible) _dockMax.Value = false;
         DockVisible = !DockVisible;
+        SaveVisibility();
     }
     private void Retry() => Reconnect?.Invoke();
 

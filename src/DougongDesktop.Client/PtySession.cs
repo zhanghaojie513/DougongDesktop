@@ -335,13 +335,15 @@ internal sealed class UnixForkPtySession : IPtySession
         if (Interlocked.Exchange(ref _closed, 1) != 0) return;
 
         // 先给子进程组发 SIGHUP，让交互式 shell 优雅退出。
-        SendSignal(-_pid, Sighup);
+        if (Volatile.Read(ref _exitedSignaled) == 0) SendSignal(-_pid, Sighup);
 
         lock (_writeLock)
         {
             if (OperatingSystem.IsMacOS()) _ = MacNative.Close(_masterFd);
             else _ = LinuxNative.Close(_masterFd);
         }
+
+        if (Volatile.Read(ref _exitedSignaled) != 0) return;
 
         // 等一小段时间让子进程收尾；不退则 SIGKILL，避免残留孤儿进程。
         var reaped = false;

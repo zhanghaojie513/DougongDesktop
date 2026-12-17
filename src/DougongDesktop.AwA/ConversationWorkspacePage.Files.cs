@@ -22,6 +22,7 @@ public partial class ConversationWorkspacePage
             {
                 case DiskAction.Terminal when directory && _dock != null:
                     DockVisible = true;
+                    SaveVisibility();
                     _dock.OpenTerminal(path);
                     break;
                 case DiskAction.Reveal:

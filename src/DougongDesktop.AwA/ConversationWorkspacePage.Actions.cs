@@ -11,7 +11,11 @@ public partial class ConversationWorkspacePage
     private readonly State<bool> _sidebar = new(true);
     private string SidebarClass => _sidebar.Value ? "sidebar" : "dock-hidden";
     private string SidebarLabel => _sidebar.Value ? "收起侧栏" : "显示侧栏";
-    private void ToggleSidebar() => _sidebar.Value = !_sidebar.Value;
+    private void ToggleSidebar()
+    {
+        _sidebar.Value = !_sidebar.Peek();
+        SaveVisibility();
+    }
 
     private string? _renaming;
     private readonly State<string> _title = new("");
@@ -56,6 +60,7 @@ public partial class ConversationWorkspacePage
         if (!SaveArchive(id, Preferences.ArchiveFilter)) return;
         _undoArchive = id;
         _sidebar.Value = true;
+        SaveVisibility();
         if (current)
         {
             Model.Deselect();
@@ -163,6 +168,7 @@ public partial class ConversationWorkspacePage
     private void SelectDock(string pane)
     {
         DockVisible = true;
+        SaveVisibility();
         _dock?.Select(pane);
     }
 

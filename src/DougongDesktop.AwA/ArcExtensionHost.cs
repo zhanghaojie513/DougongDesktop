@@ -27,6 +27,7 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
     private readonly List<Entry> _entries = [];
     private readonly State<int> _revision = new(0);
     private bool _disposed;
+    internal bool IsDisposed => _disposed;
     public IReadOnlyList<IPackageExtension> Loaded => _entries;
     public IReadOnlyList<ExtensionLoadResult> Diagnostics { get; private set; } = [];
     internal ContextMenuRegistry Menus { get; } = new();

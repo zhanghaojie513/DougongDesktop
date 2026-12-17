@@ -40,6 +40,7 @@ public sealed partial class DesktopPreferences
         {
             var doc = Read();
             LoadLayout(doc);
+            LoadDock(doc);
             LoadSidebar(doc);
             PreferredEditor = Clean(doc["preferredOpenInApp"]?.ToString());
             CustomPluginDirectory = Clean(doc["pluginDirectory"]?.ToString());

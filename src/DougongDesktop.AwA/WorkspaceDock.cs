@@ -5,7 +5,7 @@ using DougongDesktop.Presentation;
 
 namespace DougongDesktop.AwAFrontend;
 
-public sealed class WorkspaceDock : Component
+public sealed partial class WorkspaceDock : Component
 {
     private readonly Dictionary<string, DockWorkspace> _layouts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WorkspaceTerminals> _terminals = new(DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer);
@@ -19,7 +19,8 @@ public sealed class WorkspaceDock : Component
     private readonly Dictionary<string, ArcExtensionHost.Panel> _installed = new(StringComparer.Ordinal);
 
     public Action<WorkspaceDock?>? Mounted { get; set; }
-    private DockWorkspace? Current => _layouts.GetValueOrDefault(Model.Current?.Id ?? "");
+    private string LayoutKey => Model.Current is { } session ? "session:" + session.Id : "workspace:" + Model.Workspace;
+    private DockWorkspace? Current => _layouts.GetValueOrDefault(LayoutKey);
     public WorkspaceBrowser? Browser { get; private set; }
     public string? Selected => Current?.ActivePaneId;
     public void Select(string id) => Current?.ActivatePane(id);
@@ -28,14 +29,19 @@ public sealed class WorkspaceDock : Component
     {
         Mounted?.Invoke(this);
         Model.Changed += Refresh;
+        Model.SessionDeleted += ForgetLayout;
+        Root!.Host!.Closed += Closed;
         Extensions.Changed += PanelsChanged;
         PanelsChanged();
     }
 
     private void PanelsChanged()
     {
+        // Application shutdown unloads extensions before UIHost unmounts the Dock.
+        // Preserve the arrangement that existed before those unload notifications.
+        if (Extensions.IsDisposed) return;
         var next = Extensions.DockPanels.ToDictionary(panel => panel.Id, StringComparer.Ordinal);
-        foreach (var (session, layout) in _layouts)
+        foreach (var (key, layout) in _layouts)
         {
             using var batch = layout.BeginBatch();
             var active = layout.ActivePaneId;
@@ -46,7 +52,7 @@ public sealed class WorkspaceDock : Component
             if (group is null) continue;
             foreach (var panel in next.Values)
                 if (layout.FindPane(panel.Id) is null)
-                    group.AddPane(PluginPane(panel, session), activate: false);
+                    group.AddPane(PluginPane(panel, key), activate: false);
             if (active != null && layout.FindPane(active) != null) layout.ActivatePane(active);
             else layout.ActivatePane("files");
         }
@@ -57,6 +63,9 @@ public sealed class WorkspaceDock : Component
 
     protected override void OnUnmount()
     {
+        Flush();
+        Root!.Host!.Closed -= Closed;
+        Model.SessionDeleted -= ForgetLayout;
         Mounted?.Invoke(null);
         Model.Changed -= Refresh;
         Extensions.Changed -= PanelsChanged;
@@ -69,39 +78,43 @@ public sealed class WorkspaceDock : Component
     {
         _ = _revision.Value;
         var session = Model.Current;
-        var key = session?.Id ?? "";
+        var key = LayoutKey;
         if (!_layouts.TryGetValue(key, out var layout))
         {
-            layout = new DockWorkspace
-            {
-                Root = new DockGroup([
-                    Pane("files", "文件", () => new WorkspaceFiles { Model = Model, FileAction = FileAction, Extensions = Extensions }),
-                    Pane("changes", "改动", () => new WorkspaceChanges { Model = Model, FileAction = FileAction }),
-                    Pane("plan", "计划", () => new WorkspacePlan { Model = Model }),
-                    Pane("context", "参考资料", () => session is null
-                        ? new Text("打开会话后查看参考资料")
-                        : new TaskContextPage { ViewModel = session.Context }),
-                    Pane("terminal", "终端", () => new WorkspaceTerminalPane { Terminals = Terminals() }),
-                    Pane("browser", "浏览器", () => new WorkspaceBrowser { Mounted = browser => Browser = browser }),
-                    ..Extensions.DockPanels.Select(panel => PluginPane(panel, key))
-                ]),
-            };
-            layout.ActivatePane("files");
+            DockPane[] panes =
+            [
+                Pane("files", "文件", () => new WorkspaceFiles { Model = Model, FileAction = FileAction, Extensions = Extensions }),
+                Pane("changes", "改动", () => new WorkspaceChanges { Model = Model, FileAction = FileAction }),
+                Pane("plan", "计划", () => new WorkspacePlan { Model = Model }),
+                Pane("context", "参考资料", () => session is null
+                    ? new Text("打开会话后查看参考资料")
+                    : new TaskContextPage { ViewModel = session.Context }),
+                Pane("terminal", "终端", () => new WorkspaceTerminalPane { Terminals = Terminals() }),
+                Pane("browser", "浏览器", () => new WorkspaceBrowser { Mounted = browser => Browser = browser }),
+                ..Extensions.DockPanels.Select(panel => PluginPane(panel, key))
+            ];
+            layout = RestoreLayout(key, panes);
+            layout.Changed += (_, _) => MarkLayout(key);
             _layouts.Add(key, layout);
         }
         return new DockLayout { Workspace = layout, Class = "dg-dock-layout" };
     }
 
-    private DockPane PluginPane(ArcExtensionHost.Panel panel, string session) =>
+    private DockPane PluginPane(ArcExtensionHost.Panel panel, string key) =>
         Pane(panel.Id, panel.Title, () => new ExtensionView
         {
-            Panel = panel, Workspace = Model.Workspace, SessionId = session.Length == 0 ? null : session
+            Panel = panel, Workspace = Model.Workspace, SessionId = key.StartsWith("session:", StringComparison.Ordinal) ? key["session:".Length..] : null
         });
 
     private WorkspaceTerminals Terminals()
     {
-        if (!_terminals.TryGetValue(Model.Workspace, out var terminals))
-            _terminals.Add(Model.Workspace, terminals = new WorkspaceTerminals(Model.Workspace, Desktop));
+        var workspace = Model.Workspace;
+        if (!_terminals.TryGetValue(workspace, out var terminals))
+        {
+            terminals = new WorkspaceTerminals(workspace, Desktop, Preferences.TerminalFolders(workspace));
+            terminals.SelectionChanged += () => MarkFolders(workspace);
+            _terminals.Add(workspace, terminals);
+        }
         return terminals;
     }
 

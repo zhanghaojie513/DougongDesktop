@@ -1,30 +1,69 @@
 @using AwA.Arc.Terminal
 <div class="terminal">
     <div class="bar">
-        <text>@Status</text>
-        @if (!Running)
+        <text class="terminal-status">@Status</text>
+        @if (Running)
         {
-            <Button Class="dock-start-terminal" Variant="ButtonVariant.Secondary" @onclick="Start">启动终端</Button>
+            <Button Class="terminal-stop" Variant="ButtonVariant.Ghost" @onclick="AskStop">退出</Button>
+            <Button Class="terminal-restart" Variant="ButtonVariant.Secondary" @onclick="AskRestart">重启</Button>
+        }
+        else
+        {
+            <Button Class="dock-start-terminal" Variant="ButtonVariant.Secondary" @onclick="Start">@(Terminal.Generation == 0 ? "启动终端" : "重新启动")</Button>
         }
     </div>
     <div class="surface">
         <TerminalView Backend="@Terminal.Backend" FillContainer="true" OnData="@Terminal.Write"
                       OnViewportSizeChanged="@Terminal.Resize" />
     </div>
+    @if (_confirmation.Value is { } request && Running)
+    {
+        <Dialog Open="true" OpenChanged="OpenChanged">
+            <DialogContent CloseLabel="关闭">
+                <DialogHeader>
+                    <DialogTitle>@(request.Restart ? "重启终端？" : "退出终端？")</DialogTitle>
+                    <DialogDescription>@Terminal.DirectoryPath</DialogDescription>
+                </DialogHeader>
+                <text class="terminal-status">@(request.Restart ? "当前进程将被中断，屏幕会清空，新终端从上面的目录启动。" : "当前进程将被中断，终端输出会保留到下次启动。")</text>
+                <DialogFooter>
+                    <Button Class="terminal-cancel" Variant="ButtonVariant.Secondary" @onclick="Cancel">取消</Button>
+                    <Button Class="terminal-confirm" @onclick="Confirm">@(request.Restart ? "确认重启" : "确认退出")</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    }
 </div>
 <style>
     .terminal { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-    .bar { display: flex; align-items: center; gap: 8px; padding: 6px; }
+    .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px; }
+    .terminal-status { overflow-wrap: anywhere; }
     .surface { flex: 1; min-height: 0; min-width: 0; }
 </style>
 @code {
     public WorkspaceTerminal Terminal { get; set; } = null!;
+    private sealed record Pending(int Generation, bool Restart);
+    private readonly State<Pending?> _confirmation = new((Pending?)null);
     private readonly State<int> _version = new(0);
     private string Status { get { _ = _version.Value; return Terminal.Status; } }
     private bool Running { get { _ = _version.Value; return Terminal.Running; } }
     protected override void OnMount() => Terminal.Changed += Refresh;
     protected override void OnUnmount() => Terminal.Changed -= Refresh;
-    private void Refresh() => _version.Value = _version.Peek() + 1;
+    private void Refresh()
+    {
+        Cancel();
+        _version.Value = _version.Peek() + 1;
+    }
+    private void AskStop() => _confirmation.Value = new(Terminal.Generation, false);
+    private void AskRestart() => _confirmation.Value = new(Terminal.Generation, true);
+    private void OpenChanged(bool open) { if (!open) Cancel(); }
+    private void Cancel() => _confirmation.Value = null;
+    private void Confirm()
+    {
+        var request = _confirmation.Peek();
+        Cancel();
+        if (request != null && Root?.Host?.Dispatcher is { } dispatcher)
+            Terminal.End(request.Generation, dispatcher, request.Restart);
+    }
     private void Start()
     {
         if (Root?.Host?.Dispatcher is { } dispatcher) Terminal.Start(dispatcher);

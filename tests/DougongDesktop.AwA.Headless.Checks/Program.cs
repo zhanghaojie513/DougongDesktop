@@ -1,4 +1,5 @@
 using AwA.Arc;
+using AwA.Arc.Dock;
 using AwAUI;
 using AwAUI.Headless;
 using AwAUI.Platform;
@@ -19,6 +20,7 @@ using var sandbox = new PackageSandbox();
 TestVoiceRecorder? microphone = null;
 var launches = new List<System.Diagnostics.ProcessStartInfo>();
 var terminals = new List<PtyStartOptions>();
+var processes = new List<IPtySession>();
 var desktop = new WorkspaceDesktop
 {
     Editors = () => [new("fixture", "测试编辑器", Path.GetFullPath("fixture editor"))],
@@ -26,9 +28,11 @@ var desktop = new WorkspaceDesktop
     StartTerminal = options =>
     {
         terminals.Add(options);
-        return OperatingSystem.IsWindows()
+        var process = OperatingSystem.IsWindows()
             ? PtySessionFactory.Start(options with { Shell = "cmd.exe", Arguments = ["/d", "/k", "echo ready"] })
-            : PtySessionFactory.Start(options with { Shell = "/bin/sh", Arguments = ["-c", "pwd -P > .terminal-cwd; read value"] });
+            : PtySessionFactory.Start(options with { Shell = "/bin/sh", Arguments = ["-c", "pwd -P > .terminal-cwd; read value; exit 7"] });
+        processes.Add(process);
+        return process;
     }
 };
 var app = new AwAApplication { Desktop = desktop, CreateRecorder = () => microphone = new TestVoiceRecorder(), Preferences = new DesktopPreferences(sandbox.Settings), Reconnect = () => retries++ };
@@ -2146,6 +2150,30 @@ Check(terminals.Count == 2 && terminals.Last().WorkingDirectory == alternate, "R
 Click(Find(e => e.HasClass("terminal-directory") && e.TextContent?.Contains(childName) == true));
 Check(Owners(Find(e => e.HasClass("terminal"))).OfType<WorkspaceTerminalSurface>().First().Terminal.DirectoryPath == subdir &&
     terminals.Count == 2, "Terminal selector did not restore child PTY");
+WorkspaceTerminal ActiveTerminal() => Owners(Find(e => e.HasClass("terminal"))).OfType<WorkspaceTerminalSurface>().First().Terminal;
+var childTerminal = ActiveTerminal();
+Press("terminal-stop");
+Press("terminal-cancel");
+Check(childTerminal.Running && terminals.Count == 2, "Cancelled exit killed the terminal");
+Press("terminal-restart");
+Press("terminal-confirm");
+Frame();
+Check(childTerminal.Running && childTerminal.Generation == 2 && !processes[0].IsRunning && processes[1].IsRunning &&
+    processes[2].IsRunning && terminals[2].WorkingDirectory == subdir, "Restart leaked a PTY or stopped its sibling");
+childTerminal.End(1, platform.Dispatcher, false);
+Check(childTerminal.Running, "Stale stop closed a replacement PTY");
+Press("terminal-stop");
+Press("terminal-confirm");
+Frame();
+Check(!childTerminal.Running && HasText("终端已停止") && processes[1].IsRunning, "Stop affected another terminal");
+Press("dock-start-terminal");
+Check(childTerminal.Running && terminals.Count == 4, "Restart from stopped state failed");
+childTerminal.Write(System.Text.Encoding.UTF8.GetBytes(OperatingSystem.IsWindows() ? "exit 7\r" : "done\r"));
+var exitWait = System.Diagnostics.Stopwatch.StartNew();
+while (!HasText("终端已退出（7）") && exitWait.ElapsedMilliseconds < 5000) { Thread.Sleep(10); Frame(); }
+Check(!childTerminal.Running && HasText("终端已退出（7）"), "Missing natural exit code: " + childTerminal.Status);
+Press("dock-start-terminal");
+Check(childTerminal.Running && terminals.Count == 5 && !processes[3].IsRunning, "Restart after natural exit failed");
 Tab("files");
 Press("directory-editor");
 Check(HasText("上次使用"), "Saved editor preference missing");
@@ -2161,9 +2189,88 @@ Press("file-editor");
 Press("editor-choice");
 Check(launches.Last().ArgumentList.Last() == diskFile && workspace.FileDraft == "draft" &&
     File.ReadAllText(diskFile) == "original", "External editor changed unsaved content");
+DockWorkspace LiveLayout() => Owners(Find(e => e.HasClass("dg-dock-layout"))).OfType<DockLayout>().First().Workspace!;
+var beforeReload = LiveLayout();
+var mainGroup = beforeReload.FindGroupContaining("files")!;
+Check(beforeReload.ReorderTab(mainGroup, 1, 0), "Could not reorder Dock");
+Check(beforeReload.SplitGroup(mainGroup, beforeReload.FindPane("terminal")!, DockDropZone.Bottom, 0.4),
+    "Could not split terminal");
+beforeReload.ActivatePane("terminal");
+Frame();
+var priorWeight = ((DockSplit)beforeReload.Root!).Weights[0];
+Press("workspace-toggle-sidebar");
+Press("dock-maximize");
+host.Mount(new ArcProbePage { ViewModel = model });
+Frame();
+var restoredPreferences = new DesktopPreferences(sandbox.Settings);
+Check(!restoredPreferences.SidebarVisible && restoredPreferences.DockMaximized && restoredPreferences.DockVisible &&
+    restoredPreferences.TerminalFolders(alternate).First() == childName && processes.All(p => !p.IsRunning),
+    "Unmount lost layout preferences or leaked PTY");
+var reopenedWorkspace = new ConversationWorkspace(alternate);
+void RemountDesktop(DesktopPreferences preferences)
+{
+    host.Mount(new ConversationWorkspacePage { Model = reopenedWorkspace, Preferences = preferences, Desktop = desktop, Extensions = app.Extensions });
+    Frame();
+}
+RemountDesktop(restoredPreferences);
+var afterReload = LiveLayout();
+Check(afterReload.Root is DockSplit split && Math.Abs(split.Weights[0] - priorWeight) < .001 &&
+    afterReload.FindGroupContaining("files")!.Panes[0].Id == "changes" && afterReload.ActivePaneId == "terminal" &&
+    HasText("还原右栏") && LeftWidth() < 2, "Dock split, tab order, active pane or visibility not restored");
+Check(ActiveTerminal().DirectoryPath == subdir && !ActiveTerminal().Running && terminals.Count == 5,
+    "Restoring a terminal ran a command or lost the selected directory");
+Press("dock-start-terminal");
+Check(ActiveTerminal().Running && terminals.Last().WorkingDirectory == subdir, "Restored terminal started in the wrong directory");
+Press("workspace-toggle-dock");
+host.Mount(new ArcProbePage { ViewModel = model });
+Frame();
+var hiddenPreferences = new DesktopPreferences(sandbox.Settings);
+Check(!hiddenPreferences.DockVisible && !hiddenPreferences.DockMaximized && processes.All(p => !p.IsRunning),
+    "Hidden Dock reactivated or leaked a terminal");
+var missingPlugin = DockLayoutSerializer.Capture(new DockWorkspace
+{
+    Root = new DockGroup([new DockPane("retired/plugin", "旧面板", () => new Text("old")), new DockPane("plan", "计划", () => new Text("plan"))])
+});
+missingPlugin.ActivePaneId = "retired/plugin";
+hiddenPreferences.SaveDock(new Dictionary<string, string?>
+    {
+        ["workspace:" + alternate] = """{"schemaVersion":999}""",
+        ["session:layout-a"] = DockLayoutSerializer.SerializeSnapshot(missingPlugin)
+    },
+    new Dictionary<string, string[]> { [alternate] = ["../escape", "missing-directory"] });
+RemountDesktop(new DesktopPreferences(sandbox.Settings));
+Check(RightWidth() < 2 && LiveLayout().ActivePaneId == "files", "Invalid layout did not fall back safely");
+Press("workspace-toggle-dock");
+Tab("terminal");
+Check(ActiveTerminal().DirectoryPath == alternate && terminals.Count == 6 && File.ReadAllText(sandbox.Settings).Contains("unrelatedSetting"),
+    "Invalid saved directories escaped the workspace or unrelated settings were lost");
+var restoredCommands = new List<ClientCommand>();
+reopenedWorkspace.Requested += restoredCommands.Add;
+reopenedWorkspace.ConfigureConnection(true, "已连接");
+void OpenLayoutSession(string id)
+{
+    reopenedWorkspace.Open(id);
+    reopenedWorkspace.Apply(OpenReply(restoredCommands.OfType<OpenSessionCommand>().Last(), id, alternate, 212));
+    Frame();
+}
+OpenLayoutSession("layout-a");
+Check(LiveLayout().ActivePaneId == "files" && LiveLayout().AllPanes().Count() == 6 &&
+    LiveLayout().FindPane("retired/plugin") == null && LiveLayout().FindGroupContaining("plan")!.Panes[0].Id == "plan",
+    "Missing extension lost built-in panes or discarded a valid tab order");
+Tab("plan");
+OpenLayoutSession("layout-b");
+Check(LiveLayout().ActivePaneId == "files", "New session inherited another session's selection");
+Tab("terminal");
+Press("dock-start-terminal");
+Check(processes.Last().IsRunning, "Terminal missing before window close");
 Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
 window.Close();
-Console.WriteLine("AwAUI HEADLESS: rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+var closedPreferences = new DesktopPreferences(sandbox.Settings);
+Check(processes.All(p => !p.IsRunning) &&
+    DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
+    DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
+    "Window close lost session selections or did not release all PTYs");
+Console.WriteLine("AwAUI HEADLESS: terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>
