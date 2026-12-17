@@ -46,3 +46,7 @@
 .dg-maximized > [data-slot="arc-resizable-handle"] { visibility: hidden; }
 .dock-maximize { align-self: flex-end; }
 .dg-dock-layout { min-height: 0; flex: 1; }
+
+/* Historical calls are read-only. Only the live approval request can authorize execution. */
+.transcript-tool [data-slot="arc-tool-call-actions"],
+.transcript-tool [data-slot="arc-tool-call-note"] { display: none; }

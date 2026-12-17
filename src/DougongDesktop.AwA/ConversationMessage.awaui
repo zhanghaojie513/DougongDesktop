@@ -18,6 +18,10 @@ else if (Item is AssistantMessageItem assistant)
         {
             <div class="message-actions">
                 <Button Class="branch-assistant" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanBranchMessage)" @onclick="BranchHere">从此消息分叉</Button>
+                @if (Model.ReadAloudEnabled && !string.IsNullOrWhiteSpace(assistant.Text))
+                {
+                    <Button Class="message-speak" Variant="ButtonVariant.Ghost" @onclick="() => ReadAloud(assistant)">@(Speaking ? "停止朗读" : "朗读")</Button>
+                }
                 <Button Class="feedback-up" Variant="ButtonVariant.Ghost" Disabled="@(!CanRate)" @onclick="Up">@UpLabel</Button>
                 <Button Class="feedback-down" Variant="ButtonVariant.Ghost" Disabled="@(!CanRate)" @onclick="Down">@DownLabel</Button>
                 @if (Turn is { } turn)
@@ -99,14 +103,19 @@ else if (Skill is { } skill)
 }
 else if (Item is DougongDesktop.Ipc.ToolCallItem tool)
 {
-    <div class="detail">
-        <Button Variant="ButtonVariant.Ghost" @onclick="Toggle">@ToolLabel</Button>
-        @if (Expanded)
-        {
-            <text class="body">@tool.ArgumentsJson</text>
-            <text class="body">@(tool.ResultText ?? tool.Diagnostic)</text>
-        }
-    </div>
+    <ToolCall Class="transcript-tool" DefaultExpanded="false" Item="@ProjectTool(tool)" Labels="@ToolCard.Labels" ManagedActions="true" />
+    @if (tool.Status == DougongDesktop.Ipc.ToolCallStatus.Unknown)
+    {
+        <text class="body">结果未知，请人工核实，不要重试。</text>
+    }
+    @if (tool.Status == DougongDesktop.Ipc.ToolCallStatus.Rejected && tool.Diagnostic is { } reason)
+    {
+        <text class="body muted">@reason</text>
+    }
+    @if (tool.MayHaveIrreversibleEffects)
+    {
+        <text class="muted">此操作可能产生不可逆影响</text>
+    }
 }
 else if (Item is NoticeItem notice)
 {
@@ -123,6 +132,8 @@ else if (Item is NoticeItem notice)
 </style>
 
 @code {
+    public Action<AssistantMessageItem> ReadAloud { get; set; } = null!;
+    public bool Speaking { get; set; }
     public ConversationItem Item { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;
     private void BranchHere() => Model.BranchMessage(Session, Item);
@@ -172,6 +183,16 @@ else if (Item is NoticeItem notice)
     private string ReasoningLabel => Expanded ? "收起推理" : "查看推理";
     private SkillInvocationView? Skill => Item is DougongDesktop.Ipc.ToolCallItem tool && SkillProjection.IsSkillToolCall(tool)
         ? SkillProjection.ProjectInvocation(tool, Model.SkillCatalog) : null;
-    private string ToolLabel => Item is DougongDesktop.Ipc.ToolCallItem tool ? $"{tool.ToolName} · {tool.Status}" : "";
+    private DougongDesktop.Ipc.ToolCallItem? _source;
+    private AwA.Arc.Special.Ai.ToolCallItem? _card;
+    private AwA.Arc.Special.Ai.ToolCallItem ProjectTool(DougongDesktop.Ipc.ToolCallItem tool)
+    {
+        if (_source != tool)
+        {
+            _card = ToolCard.Project(tool);
+            _source = tool;
+        }
+        return _card!;
+    }
     private void Toggle() => Expanded = !Expanded;
 }

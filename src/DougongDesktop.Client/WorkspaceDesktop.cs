@@ -7,6 +7,7 @@ public sealed class WorkspaceDesktop
 {
     public Func<IReadOnlyList<DesktopAppTarget>> Editors { get; init; } = DesktopApplications.Editors;
     public Func<PtyStartOptions, IPtySession> StartTerminal { get; init; } = PtySessionFactory.Start;
+    public Func<string, CancellationToken, Task> Speak { get; init; } = MessageSpeech.SpeakAsync;
     public Func<ProcessStartInfo, Task> Launch { get; init; } = StartAsync;
 
     public static string Resolve(string workspace, string relative, bool directory)

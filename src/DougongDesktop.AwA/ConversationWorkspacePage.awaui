@@ -187,7 +187,7 @@
                 @if (Model.Current is { } current)
                 {
                     <div @key="current.Id" class="conversation-body">
-                        <ConversationTranscript ComposerReady="@BindComposer" CreateRecorder="@CreateRecorder" VoiceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
+                        <ConversationTranscript Speak="@Desktop.Speak" ComposerReady="@BindComposer" CreateRecorder="@CreateRecorder" VoiceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
                     </div>
                 }
                 else

@@ -2,6 +2,8 @@ namespace DougongDesktop.Presentation;
 
 public sealed record ConversationRow(string TurnId, ConversationItem Item);
 
+public sealed record ReadingPosition(string ItemId, float Top, int PrecedingRows);
+
 public sealed class ConversationSession(string id)
 {
     private readonly List<ConversationRow> _items = [];
@@ -10,6 +12,8 @@ public sealed class ConversationSession(string id)
     private string? _turn;
 
     public string Id { get; } = id;
+    public ReadingPosition? Reading { get; set; }
+    public int IndexOf(string itemId) => _itemIndices.GetValueOrDefault(itemId, -1);
     public string Title { get; internal set; } = "会话";
     public string Workspace { get; private set; } = "";
     public string? AgentPreset { get; private set; }

@@ -21,8 +21,15 @@ TestVoiceRecorder? microphone = null;
 var launches = new List<System.Diagnostics.ProcessStartInfo>();
 var terminals = new List<PtyStartOptions>();
 var processes = new List<IPtySession>();
+var utterances = new List<(string Text, CancellationToken Token)>();
+bool failSpeech = false;
 var desktop = new WorkspaceDesktop
 {
+    Speak = (text, token) =>
+    {
+        utterances.Add((text, token));
+        return failSpeech ? Task.FromException(new IOException()) : Task.Delay(Timeout.Infinite, token);
+    },
     Editors = () => [new("fixture", "测试编辑器", Path.GetFullPath("fixture editor"))],
     Launch = info => { launches.Add(info); return Task.CompletedTask; },
     StartTerminal = options =>
@@ -2349,6 +2356,100 @@ Check(LiveLayout().ActivePaneId == "files" && LiveLayout().AllPanes().Count() ==
 Tab("plan");
 OpenLayoutSession("layout-b");
 Check(LiveLayout().ActivePaneId == "files", "New session inherited another session's selection");
+void OpenReading(params ConversationItem[] items)
+{
+    reopenedWorkspace.Open("reading");
+    var response = OpenReply(restoredCommands.OfType<OpenSessionCommand>().Last(), "阅读", alternate, 213);
+    reopenedWorkspace.Apply(response with { Snapshot = response.Snapshot with
+        { Turns = [new("read", now, TurnStatus.Completed, items)] } });
+    Frame();
+}
+var historyRows = Enumerable.Range(0, 72).Select(i => (ConversationItem)new NoticeItem
+    { Id = "line-" + i, At = now, Text = $"第 {i} 条消息\n详情\n第三行" }).ToArray();
+OpenReading(historyRows);
+Element History() => Find(e => e.Id == "conversation-history");
+var scroller = History().ScrollController!;
+Check(scroller.MaxOffset.Y > 100 && Math.Abs(scroller.MaxOffset.Y - scroller.OffsetY) < 1, "History failed to start at bottom");
+_ = scroller.ScrollTo(0, 0, ScrollAnimation.Instant);
+Frame();
+float RelativeTop(string id) => Find(e => e.GetAttribute("data-message") == id).GetBoundingClientRect().Y - History().GetBoundingClientRect().Y;
+var beforePrepend = RelativeTop("line-24");
+Press("conversation-earlier");
+Check(Math.Abs(beforePrepend - RelativeTop("line-24")) < 2 && HasText("第 0 条消息"), "Prepend lost first visible row");
+_ = scroller.ScrollTo(0, 330, ScrollAnimation.Instant);
+Frame();
+var position = reopenedWorkspace.Current!.Reading ?? throw new Exception("Missing reading position");
+var anchorTop = RelativeTop(position.ItemId);
+var added = new NoticeItem { Id = "added", At = now, Text = "新消息" };
+reopenedWorkspace.Apply(new ItemAddedEvent { Sequence = 214, SessionId = "reading", TurnId = "read", Item = added });
+Frame();
+Check(Math.Abs(RelativeTop(position.ItemId) - anchorTop) < 2, "Appending moved the reading anchor");
+OpenLayoutSession("layout-b");
+OpenReading([..historyRows, added]);
+Check(Math.Abs(RelativeTop(position.ItemId) - anchorTop) < 2, "Switch lost the session reading position");
+Press("conversation-latest");
+Check(reopenedWorkspace.Current!.Reading == null && Math.Abs(History().ScrollController!.OffsetY - History().ScrollController!.MaxOffset.Y) < 1,
+    "Jump to latest failed to resume following");
+
+var spoken = new AssistantMessageItem { Id = "spoken", At = now, Text = "**你好** [文档](https://example.test) ```secret```" };
+var call = new ToolCallItem { Id = "call", At = now, ToolName = "read_file", InvocationId = "i",
+    Status = ToolCallStatus.Running, ArgumentsJson = """{"path":"main.cs","size":12345678901234567890}""" };
+OpenReading(spoken, spoken with { Id = "streaming", IsStreaming = true }, call);
+void SpeechFlag(bool enabled)
+{
+    reopenedWorkspace.Apply(new BuiltInPluginsConfigEvent { Sequence = 215, Config = builtIns with
+        { ExperimentalFlags = new Dictionary<string, bool> { ["read-aloud"] = enabled } } });
+    Frame();
+}
+int SpeechButtons() => Elements(host.Root.RootElement).Count(e => e.HasClass("message-speak"));
+SpeechFlag(false);
+Check(SpeechButtons() == 0, "Speech enabled by default");
+SpeechFlag(true);
+Check(SpeechButtons() == 1, "Streaming message can be read aloud");
+Press("message-speak");
+Check(utterances.Last().Text == "你好 文档 代码片段。" && HasText("停止朗读"), "Unexpected speech content");
+Press("message-speak");
+Check(utterances.Last().Token.IsCancellationRequested, "Speech toggle failed");
+Press("message-speak");
+SpeechFlag(false);
+Check(utterances.Last().Token.IsCancellationRequested && SpeechButtons() == 0, "Plugin did not stop speech");
+SpeechFlag(true);
+failSpeech = true;
+Press("message-speak");
+Check(HasText("朗读失败"), "Speech failure not reported");
+failSpeech = false;
+Press("message-speak");
+AwA.Arc.Special.Ai.ToolCall CardControl() => Elements(host.Root.RootElement).SelectMany(Owners)
+    .OfType<AwA.Arc.Special.Ai.ToolCall>().First(c => c.DisplayedItem.Id == call.InvocationId);
+Check(CardControl().DisplayedItem.Input.Last().Value == "12345678901234567890", "Tool argument lost precision");
+void UpdateCall(ToolCallItem item)
+{
+    reopenedWorkspace.Apply(new ItemUpdatedEvent { Sequence = 216, SessionId = "reading", Item = item });
+    Frame();
+}
+UpdateCall(call with { Status = ToolCallStatus.Succeeded, ResultText = """{"total":42}""",
+    ApprovalElapsed = TimeSpan.FromMilliseconds(75), ExecutionElapsed = TimeSpan.FromMilliseconds(180) });
+Check(CardControl().DisplayedItem is { EffectiveOutput: AwA.Arc.Special.Ai.ToolCallJsonOutput, Duration.TotalMilliseconds: 255 },
+    "Structured tool output or timing missing");
+var toolHead = Find(e => e.GetAttribute("data-slot") == "arc-tool-call-header");
+Check(!CardControl().EffectiveExpanded, "Historical tool cards should start collapsed");
+Click(toolHead);
+Check(CardControl().EffectiveExpanded && HasText("main.cs"), "Arc tool details did not expand");
+UpdateCall(call with { Status = ToolCallStatus.Failed, ArgumentsJson = "{broken", Diagnostic = "读取失败", ResultText = "partial" });
+Check(CardControl().DisplayedItem.Input.Single().Value == "{broken" && HasText("读取失败") && HasText("partial"),
+    "Malformed input or failure output lost");
+Check(Find(e => e.GetAttribute("data-slot") == "arc-tool-call-actions").GetBoundingClientRect().Width == 0,
+    "Transcript exposed simulated retry");
+UpdateCall(call with { Status = ToolCallStatus.Unknown, MayHaveIrreversibleEffects = true });
+Check(HasText("请人工核实，不要重试") && HasText("不可逆影响"), "Unknown outcome lost the safety warning");
+UpdateCall(call with { Status = ToolCallStatus.AwaitingApproval });
+Check(Find(e => e.GetAttribute("data-slot") == "arc-tool-call-actions").GetBoundingClientRect().Width == 0,
+    "History exposed simulated approval actions");
+UpdateCall(call with { Status = ToolCallStatus.Succeeded, ResultText = "123" });
+Check(CardControl().DisplayedItem.EffectiveOutput is AwA.Arc.Special.Ai.ToolCallTextOutput,
+    "A numeric text result became a JSON viewer");
+OpenLayoutSession("layout-b");
+Check(utterances.Last().Token.IsCancellationRequested, "Speech continued in another session");
 Tab("terminal");
 Press("dock-start-terminal");
 Check(processes.Last().IsRunning, "Terminal missing before window close");
@@ -2359,7 +2460,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

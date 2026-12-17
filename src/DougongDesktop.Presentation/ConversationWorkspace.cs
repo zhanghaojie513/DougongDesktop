@@ -404,6 +404,7 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
                 if (plugins.Error == null && plugins.Config.AgentTeamEnabled is { } team) TeamEnabled = team;
                 if (plugins.Error == null) EnableVoice(plugins.Config.ExperimentalFlags?.GetValueOrDefault("voice-input") == true);
                 Effort = plugins.Config.ReasoningEffort;
+                if (plugins.Error == null) ReadAloudEnabled = plugins.Config.ExperimentalFlags?.GetValueOrDefault("read-aloud") == true;
                 TranslationEnabled = plugins.Config.ExperimentalFlags?.GetValueOrDefault("cot-translation") == true;
                 ComposerError = plugins.Error;
                 break;

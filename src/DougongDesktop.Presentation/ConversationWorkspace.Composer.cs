@@ -30,6 +30,7 @@ public sealed partial class ConversationWorkspace
     public string? ModelName => _provider?.Model ?? Current?.Model;
     public string? Effort { get; private set; }
     public PermissionPresetState? Permissions { get; private set; }
+    public bool ReadAloudEnabled { get; private set; }
     public bool TranslationEnabled { get; private set; }
     public IReadOnlyList<SkillInfo> SkillCatalog { get; private set; } = [];
     public IReadOnlyList<SkillSlashCommand> Skills { get; private set; } = [];

@@ -22,9 +22,9 @@
         }
         @foreach (var row in Session.Items.Skip(FirstItem))
         {
-            <div @key="row.Item.Id">
+            <div @key="row.Item.Id" data-message="@row.Item.Id">
                 <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(row.Item)">
-                    <ConversationMessage Turn="@Session.UsageFor(row.TurnId)" Item="@row.Item" Session="@Session" Model="@Model" Revision="@Revision" />
+                    <ConversationMessage ReadAloud="@ReadAloud" Speaking="@(SpeakingId == row.Item.Id)" Turn="@Session.UsageFor(row.TurnId)" Item="@row.Item" Session="@Session" Model="@Model" Revision="@Revision" />
                 </ExtensionMenu>
             </div>
         }
@@ -33,6 +33,10 @@
             <text class="muted">@diagnostic</text>
         }
     </div>
+    @if (SpeechError is { } error)
+    {
+        <text class="muted" aria-live="polite">@error</text>
+    }
     <ComposerTools Model="@Model" Session="@Session" Revision="@Revision" OnSkill="InsertSkill" />
     <div class="composer">
         @foreach (var approval in Session.Approvals)
@@ -156,8 +160,8 @@
         {
             if (_revision == value) return;
             _revision = value;
-            if (_history.Current?.ScrollController is { } scroll && scroll.MaxOffset.Y - scroll.OffsetY < 28)
-                Root?.RequestAfterLayout(FollowLatest);
+            if (IsMounted) Root?.RequestAfterLayout(RestoreReading);
+            if (!Model.ReadAloudEnabled && _speech != null) StopReading();
         }
     }
 
@@ -178,7 +182,16 @@
     private string Draft { get { _ = _draftVersion.Value; return Session.Draft; } }
     [State] private int _limit = 48;
     private readonly Ref<Element> _history = new();
-    private int FirstItem => Math.Max(0, Session.Items.Count - Limit);
+    private int FirstItem
+    {
+        get
+        {
+            var start = Math.Max(0, Session.Items.Count - Limit);
+            if (Session.Reading is not { } position) return start;
+            var index = Session.IndexOf(position.ItemId);
+            return index < 0 ? start : Math.Clamp(index - position.PrecedingRows, 0, start);
+        }
+    }
     private bool QueueMode => Session.Running || Session.Queued.Count > 0;
     private static readonly ChatComposerLabels QueueLabels = new() { Send = "加入队列" };
     private static string Preview(QueuedMessage message)
@@ -196,7 +209,7 @@
         RemoveFile = name => $"移除 {name}",
     };
 
-    protected override void OnMount() => Root?.RequestAfterLayout(FollowLatest);
+    protected override void OnMount() => Root?.RequestAfterLayout(AttachHistory);
     private void UpdateDraft(string draft)
     {
         if (Session.Draft == draft) return;
@@ -253,22 +266,10 @@
         if (args.Handled) Root?.RequestAfterLayout(FollowLatest);
     }
 
-    private void FollowLatest()
-    {
-        if (_history.Current?.ScrollController is { } scroll)
-            _ = scroll.ScrollTo(0, scroll.MaxOffset.Y, ScrollAnimation.Instant);
-    }
-
     private void LoadEarlier()
     {
-        var history = _history.Current;
-        var previousHeight = history?.ScrollController?.MaxOffset.Y ?? 0;
-        var previousOffset = history?.ScrollController?.OffsetY ?? 0;
-        Limit += 48;
-        Root?.RequestAfterLayout(() =>
-        {
-            if (history?.ScrollController is { } scroll)
-                _ = scroll.ScrollTo(0, previousOffset + scroll.MaxOffset.Y - previousHeight, ScrollAnimation.Instant);
-        });
+        CaptureReading();
+        Limit = Session.Items.Count - FirstItem + 48;
+        Root?.RequestAfterLayout(RestoreReading);
     }
 }
