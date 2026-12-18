@@ -38,7 +38,7 @@ internal sealed class ChatEvolution : IAsyncDisposable
     private readonly bool dailyJson;
     private const string EditPrefix = "开发验收：";
     private readonly bool editing;
-#if DOUGONG_DAILY_FEEDBACK
+    private static ProjectReceiptRecovery? receipts;
     private static readonly Lazy<HarnessProjectCatalog?> Projects = new(() =>
     {
         var path = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_MANIFEST");
@@ -48,11 +48,60 @@ internal sealed class ChatEvolution : IAsyncDisposable
             if (!Path.IsPathFullyQualified(path) || new FileInfo(path).Length > 16 * 1024 * 1024 ||
                 !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOUGONG_EDIT_MANIFEST")))
                 throw new InvalidDataException();
-            return new HarnessProjectCatalog(JsonSerializer.Deserialize<HarnessProject[]>(File.ReadAllBytes(path))!);
+            var projects = JsonSerializer.Deserialize<HarnessProject[]>(File.ReadAllBytes(path))!;
+            var history = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_HISTORY");
+            bool synthesize = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_SYNTHESIS") == "1";
+            var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            T[]? Load<T>(string? file)
+            {
+                if (string.IsNullOrWhiteSpace(file)) return null;
+                if (!Path.IsPathFullyQualified(file) || new FileInfo(file).Length > 4 * 1024 * 1024)
+                    throw new InvalidDataException();
+                return JsonSerializer.Deserialize<T[]>(File.ReadAllBytes(file), json) ?? throw new InvalidDataException();
+            }
+            var evidence = Load<HarnessRelationHistory>(history);
+            var traces = Load<HarnessTaskEvaluation>(Environment.GetEnvironmentVariable("DOUGONG_PROJECT_TOOL_HISTORY"));
+            var witnesses = Load<HarnessProjectWitness>(Environment.GetEnvironmentVariable("DOUGONG_PROJECT_WITNESSES"));
+            bool requireGraph = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_REQUIRE_GRAPH") == "1";
+            var recovery = Load<HarnessTaskEvaluation>(Environment.GetEnvironmentVariable("DOUGONG_PROJECT_RECOVERY_HISTORY"));
+            bool requireOpen = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_REQUIRE_OPEN") == "1";
+            if (requireOpen != projects.Any(p => p.OpenVerifier != null))
+                throw new InvalidDataException("Explicit differential verifier mode required.");
+            if (requireOpen || requireGraph || witnesses != null || recovery != null)
+            {
+                if (!synthesize || traces == null || witnesses == null)
+                    throw new InvalidDataException("Project dependencies require synthesis and approved traces.");
+                var flow = HarnessProjectCatalog.WithDataFlow(projects,traces,witnesses,evidence);
+                if (requireGraph && !flow.HasCompleteGraphCoverage)
+                    throw new InvalidDataException("Incomplete graph coverage.");
+                if (recovery == null) return flow;
+                var verified = flow.WithRecoveryHistory(recovery);
+                receipts = ProjectReceiptRecovery.Load(projects,recovery);
+                return verified;
+            }
+            var catalog = synthesize ? HarnessProjectCatalog.WithSynthesis(projects,evidence)
+                : evidence != null ? HarnessProjectCatalog.WithInference(projects,evidence) : new HarnessProjectCatalog(projects);
+            return traces == null ? catalog : catalog.WithToolHistory(traces);
         }
         catch (Exception ex) { Warn("Project manifest: " + ex.GetType().Name); return null; }
     });
-    internal static string EditScope => Projects.Value != null ? "code-project" : "code-edit";
+    private static readonly Lazy<HarnessVerifierRequest[]?> Authoring = new(() =>
+    {
+        var file=Environment.GetEnvironmentVariable("DOUGONG_PROJECT_AUTHOR");
+        if (string.IsNullOrWhiteSpace(file) || Environment.GetEnvironmentVariable("DOUGONG_CHAT_QUALITY")=="0") return null;
+        try
+        {
+            if (!Path.IsPathFullyQualified(file) || new FileInfo(file).Length>1024*1024 ||
+                !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOUGONG_PROJECT_MANIFEST")) ||
+                !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOUGONG_EDIT_MANIFEST"))) return null;
+            var rows=JsonSerializer.Deserialize<HarnessVerifierRequest[]>(File.ReadAllBytes(file))!;
+            if(rows.Length is <1 or >128 || rows.Any(r=>!Regex.IsMatch(r.Id,@"\A[a-z0-9-]{1,64}\z")) ||
+                rows.Select(r=>r.Id).Distinct().Count()!=rows.Length)return null;
+            return rows;
+        }
+        catch(Exception ex){ Warn(ex.GetType().Name);return null; }
+    });
+    internal static string EditScope => Authoring.Value!=null ? "author-verifier" : Projects.Value != null ? "code-project" : "code-edit";
     private static readonly Lazy<HarnessEditCatalog?> Catalog = new(() =>
     {
         var file = Environment.GetEnvironmentVariable("DOUGONG_EDIT_MANIFEST");
@@ -64,18 +113,11 @@ internal sealed class ChatEvolution : IAsyncDisposable
         }
         catch (Exception ex) { Warn("Edit manifest: " + ex.GetType().Name); return null; }
     });
-    internal static string? EditIdentity(string key) => Projects.Value is { } p
+    internal static string? EditIdentity(string key) => Authoring.Value is {} requests ?
+        ChatStatistics.Hash("author-v1/"+key+JsonSerializer.Serialize(requests)) : Projects.Value is { } p
         ? ChatStatistics.Hash("project-v1/"+key+p.Digest) : Catalog.Value is { } c ? ChatStatistics.Hash("edit-v1/"+key+c.Digest) : null;
-#else
-    internal static string EditScope => "code-edit";
-    internal static string? EditIdentity(string key) => null;
-#endif
-#if DOUGONG_DAILY_FEEDBACK
     internal static bool JsonEnabled => Environment.GetEnvironmentVariable("DOUGONG_DAILY_JSON_REPLAY") == "1"
         && Environment.GetEnvironmentVariable("DOUGONG_CHAT_QUALITY") != "0";
-#else
-    internal static bool JsonEnabled => false;
-#endif
     internal static string JsonIdentity(string key) => ChatStatistics.Hash("daily-json-v1/" + key);
 
     internal static string Identity(EngineOptions options, string? effort) => ChatStatistics.Hash(JsonSerializer.Serialize(new
@@ -152,12 +194,10 @@ internal sealed class ChatEvolution : IAsyncDisposable
     private async Task<HarnessService> Open(CancellationToken ct)
     {
         if (service != null) return service;
-#if DOUGONG_DAILY_FEEDBACK
         if (editing && Projects.Value is { } projects) return service = await projects.OpenAsync(root,key,model,Meter,ct);
         if (editing) return service = await Catalog.Value!.OpenAsync(root,key,model,Meter,ct);
         if (dailyJson)
             return service = await HarnessService.OpenAsync(HarnessJsonTasks.Options(root, key), model, Meter, _ => [], new Deny(), ct);
-#endif
         var baseline = new HarnessBundle("changelog", [
             new(HarnessAssetKind.SystemPrompt,"main","You are a release engineering assistant. Follow the user's format and conventional commit types."),
             new(HarnessAssetKind.ContextPolicy,"context",JsonSerializer.Serialize(new HarnessContextPolicy(128000,8192))),
@@ -202,8 +242,18 @@ internal sealed class ChatEvolution : IAsyncDisposable
             var input = request.UserInput[(reserved ? Reserve.Length : explicitLive ? Live.Length : 0)..];
             var development = input.StartsWith(EditPrefix,StringComparison.Ordinal);
             HarnessExample? task = null;
-#if DOUGONG_DAILY_FEEDBACK
-            if (development && edit != null && request.History.Count == 0 && input == EditPrefix+"@transfer" &&
+            if (development && edit!=null && request.History.Count==0 && !reserved && !explicitLive &&
+                Authoring.Value is {} requests && requests.Any(r=>input==EditPrefix+"@author/"+r.Id))
+                task=new HarnessExample(input[EditPrefix.Length..],input,"{}");
+            else if (development && edit != null && request.History.Count == 0 && !reserved && !explicitLive &&
+                Projects.Value != null && receipts != null &&
+                Regex.IsMatch(input[EditPrefix.Length..], @"\A@receipt/[0-9a-f]{32}\z"))
+                task = new HarnessExample(input[EditPrefix.Length..],input,"{}");
+            else if (development && edit != null && request.History.Count == 0 && !reserved && !explicitLive &&
+                Projects.Value != null && Environment.GetEnvironmentVariable("DOUGONG_PROJECT_REPAIR")=="1" &&
+                Regex.IsMatch(input[EditPrefix.Length..], @"\A@repair/[a-z0-9-]{1,64}\z"))
+                task=new HarnessExample(input[EditPrefix.Length..],input,"{}");
+            else if (development && edit != null && request.History.Count == 0 && input == EditPrefix+"@transfer" &&
                 !reserved && !explicitLive && Projects.Value != null &&
                 !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOUGONG_PROJECT_TRANSFER")))
                 task = new HarnessExample("@transfer",input,"{}");
@@ -213,7 +263,6 @@ internal sealed class ChatEvolution : IAsyncDisposable
                 catch (KeyNotFoundException) { }
             }
             else if (json != null && request.History.Count == 0) task = HarnessJsonTasks.Recognize(input);
-#endif
             if (!development && task == null && !reserved && !explicitLive) return inner.RunAsync(request, cancellationToken);
             var item = task ?? (request.History.Count == 0 ? Parse(input) : null);
             var bridge = new Response(client, development ? edit : task != null ? json : select, item, reserved, request.SessionId, capture);
@@ -250,9 +299,53 @@ internal sealed class ChatEvolution : IAsyncDisposable
         }
     }
 
-#if DOUGONG_DAILY_FEEDBACK
+    // Only explicitly authorized, foreground submissions may return source to a new session.
+    private sealed class ProjectReceiptRecovery(HarnessToolRecovery policy, HarnessProject[] tasks,
+        Dictionary<string,string> approved)
+    {
+        private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+
+        internal static ProjectReceiptRecovery? Load(HarnessProject[] projects,HarnessTaskEvaluation[] history)
+        {
+            var path = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_RECEIPTS");
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            if (!Path.IsPathFullyQualified(path) || new FileInfo(path).Length > 65536 ||
+                projects.Any(p => p.OpenVerifier == null)) throw new InvalidDataException();
+            var allow = JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllBytes(path));
+            if (allow is not { Count: > 0 and <= 128 } || allow.Any(pair =>
+                !Guid.TryParseExact(pair.Key,"N",out _) || pair.Value is not { Length: 64 } ||
+                !pair.Value.All(char.IsAsciiHexDigit))) throw new InvalidDataException();
+            return new(HarnessToolRecovery.Learn(history) ?? throw new InvalidDataException(), projects, allow);
+        }
+
+        internal string? Recover(string root,string id,HarnessProjectCatalog catalog,CancellationToken ct)
+        {
+            if (!approved.TryGetValue(id,out var expected)) return null;
+            JsonElement Read(string dir)
+            {
+                var file = Path.Combine(root,dir,id+".json");
+                if (new FileInfo(file).Length > 4 * 1024 * 1024) throw new InvalidDataException();
+                return JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(file));
+            }
+            var feedback = Read("feedback");
+            var execution = Read("executions");
+            if (!JsonElement.DeepEquals(feedback.GetProperty("score"),execution.GetProperty("score")) ||
+                !JsonElement.DeepEquals(feedback.GetProperty("binding"),execution.GetProperty("binding"))) return null;
+            var score = feedback.GetProperty("score").Deserialize<HarnessTaskEvaluation>(Web)!;
+            if (score.EvidenceId != id || score.ExecutionEvidence is not {} evidence ||
+                evidence.GetProperty("trace").GetProperty("outputHash").GetString() !=
+                ChatStatistics.Hash(execution.GetProperty("output").GetString()!)) return null;
+            var task = tasks.Single(t => ChatStatistics.Hash(catalog.Example(t.Id).Key) == feedback.GetProperty("id").GetString());
+            var files = Read("projects").Deserialize<Dictionary<string,string>>()!;
+            if (catalog.Review(task.Id,files,ct) != (task.Examples.Length,task.Tests.Length,catalog.DerivedCount(task.Id)))
+                return null;
+            var receipt = JsonSerializer.Serialize(new { project=task.Id, changes=files.Select(f => new {
+                file=f.Key, before=ChatStatistics.Hash(task.Files[f.Key]), after=ChatStatistics.Hash(f.Value), source=f.Value }) });
+            return ChatStatistics.Hash(receipt) == expected ? policy.RecoverReceipt(score,receipt) : null;
+        }
+    }
+
     private sealed record Transfer(string ParentRun,Dictionary<string,string> Domains);
-#endif
 
     private async Task<(string Text, long? Tokens)> Submit(string session, HarnessExample item, bool reserve, HarnessLiveCapture? capture, CancellationToken ct)
     {
@@ -260,8 +353,33 @@ internal sealed class ChatEvolution : IAsyncDisposable
         try
         {
             model.Current.Value = capture;
+            if (editing && item.Key.StartsWith("@receipt/",StringComparison.Ordinal) && Projects.Value is {} receiptCatalog)
+                return (receipts?.Recover(root,item.Key["@receipt/".Length..],receiptCatalog,ct) ?? "未授权或回执核验失败。",null);
+            if(editing && item.Key.StartsWith("@repair/",StringComparison.Ordinal) && Projects.Value is {} catalog)
+            {
+                var id=item.Key["@repair/".Length..];
+                var folder=Directory.CreateDirectory(Path.Combine(root,"repairs")).FullName;
+                var path=Path.Combine(folder,id+".json");
+                if(File.Exists(path))return ("已有诊断记录。",null);
+                var fix=await catalog.RepairAsync(id,model,ct);
+                await using var file=File.Open(path,FileMode.CreateNew);
+                await JsonSerializer.SerializeAsync(file,fix,cancellationToken:ct);
+                return (fix.Replacement != null ? "补丁已通过差分检查，待独立验收。" :
+                    fix.FailedBefore == 0 ? "未发现差分错误。" : "补丁未通过，保留原文件。",fix.Tokens);
+            }
+            if(editing && item.Key.StartsWith("@author/",StringComparison.Ordinal) && Authoring.Value is {} requests)
+            {
+                var task=requests.Single(r=>item.Key=="@author/"+r.Id);
+                var dir=Path.Combine(root,"verifiers");
+                Directory.CreateDirectory(dir);
+                var output=Path.Combine(dir,task.Id+".json");
+                if(File.Exists(output))return ("验证器已生成。",null);
+                var program=await HarnessOpenVerifier.GenerateAsync(task,model,ct);
+                await using var dest=File.Open(output,FileMode.CreateNew);
+                await JsonSerializer.SerializeAsync(dest,program,cancellationToken:ct);
+                return ("已生成待验证的测试程序。",program.Tokens);
+            }
             var sdk = await Open(ct);
-#if DOUGONG_DAILY_FEEDBACK
             if (editing && item.Key == "@transfer")
             {
                 var path = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_TRANSFER")!;
@@ -274,7 +392,6 @@ internal sealed class ChatEvolution : IAsyncDisposable
                 Backup(new HarnessCycle("Transfer",active.Revision,result.RunId));
                 return ($"跨任务配对 {result.Outcome}，运行 {result.RunId}，未更改激活版本。",result.KnownTokens);
             }
-#endif
             // A reordered or partially overlapping set cannot turn reserved commits into training inputs.
             IEnumerable<string> Rows(string prompt) => prompt.ReplaceLineEndings("\n").Split('\n')
                 .Skip(1).Where(x => x.Length > 0).Select(x => dailyJson ? x : x[..40]);
@@ -298,6 +415,9 @@ internal sealed class ChatEvolution : IAsyncDisposable
             }
             var reply = await sdk.ServeAsync(session, item, ct);
             if (reply.Recorded) signals.Writer.TryWrite(true);
+            if (editing && Projects.Value != null && !reply.Evaluation.Passed &&
+                reply.Evaluation.Checks.Any(c=>c.Name=="boundary" && !c.Passed))
+                return ("自动生成的边界检查未通过。未交付修改，检查记录位于本机服务的 boundaries 目录。",reply.Evaluation.Metrics?.Usage.Tokens);
             return (reply.Evaluation.Passed ? reply.Output : "本次模型输出未通过任务检查，未作为有效结果交付。", reply.Evaluation.Metrics?.Usage.Tokens);
         }
         finally { model.Current.Value = null; gate.Release(); }

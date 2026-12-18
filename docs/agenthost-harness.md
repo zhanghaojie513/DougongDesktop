@@ -2,7 +2,7 @@
 
 桌面应用通过 EngineClient 启动独立 AgentHost。每个引擎进程启动一个 DesktopHarnessMonitor，退出时停止。已有进程不会热加载新程序集。界面关闭后若引擎仍在运行，监控也会继续。无需登录项或额外服务。
 
-主会话使用 Dougong.Evolution 0.2.0-alpha.7 的 HarnessLiveCapture。普通聊天沿用原有运行时。用户明确要求“只输出 JSON 对象”等格式时，额外检查最终文本的 JSON 语法和顶层类型。这不能证明内容正确，不会据此晋级。
+主会话使用 Dougong.Evolution 0.2.0-alpha.8 的 HarnessLiveCapture。普通聊天沿用原有运行时。用户明确要求“只输出 JSON 对象”等格式时，额外检查最终文本的 JSON 语法和顶层类型。这不能证明内容正确，不会据此晋级。
 
 ## 统计类任务
 
@@ -70,9 +70,9 @@ python3 scripts/audit-chat-evolution.py ../dougong/artifacts/desktop-chat/sdk7-f
 
 第一项使用 Release 版 AgentHost 和本机模拟模型，第二项需要保留的本机真实验收目录，均不调用付费模型。
 
-## 日常反馈与故障恢复（2026-12-17 本机预览）
+## 日常反馈与故障恢复
 
-运行 `bash scripts/stage-daily-sdk.sh` 从同级 SDK 仓库打包一组独立版本的本机 NuGet 到 artifacts/daily-feed 并构建。可用 DOUGONG_SDK_PATH 指向其他本机 SDK 目录。标记文件 version.txt 存在时使用该预览，移除标记后重新还原、构建即可退回公开 alpha.7。公开版仍提供原有监控和专用进化服务，不包含 Daily。没有发布新 NuGet。
+桌面端默认从 nuget.org 使用 `0.2.0-alpha.8`。日常评价、JSON 回放和开发任务路由都随公开包编译。普通构建不读取旧的 `artifacts/daily-feed/version.txt`。如需联调未发布的 SDK，可用 `bash scripts/stage-daily-sdk.sh` 指定一次性本地包源，下一次常规 `dotnet build DougongDesktop.slnx -c Release` 会重新还原公开版本。
 
 引擎随桌面连接启动。连接中断时桌面客户端在两分钟内最多尝试三次恢复，依次等待 1、2、4 秒，串行重连，重新打开当前会话并刷新列表。不会重新发送任务、工具调用或审批。关闭客户端取消重连。应用关闭期间不提供系统守护服务。设置页的诊断信息读取心跳与端点 PID，超过 90 秒的旧心跳不视为可用。状态在打开设置页和连接状态变化时更新。
 
@@ -87,9 +87,9 @@ python3 scripts/audit-daily-feedback.py ../dougong/artifacts/desktop-chat
 
 第一项在 macOS 隔离目录测试进程退出和会话恢复。第二项只读本机四批验收目录，按原始会话及工作区独立核对已通过的答案和备份。
 
-## 日常 JSON 自动优化（P1 本机预览）
+## 日常 JSON 自动优化
 
-使用新的本地 SDK 预览包时，默认只做日常诊断。仅在允许将匹配输入和模型输出落盘并发送给同配置模型进行付费回放的独立环境中，在启动 AgentHost 前设置 `DOUGONG_DAILY_JSON_REPLAY=1`。配置、输入、反馈和版本按业务隔离。开关关闭后不恢复该业务的付费工作。该开关不改变旧的提交分类与统计任务配置。
+默认只做日常诊断。仅在允许将匹配输入和模型输出落盘并发送给同配置模型进行付费回放的独立环境中，在启动 AgentHost 前设置 `DOUGONG_DAILY_JSON_REPLAY=1`。配置、输入、反馈和版本按业务隔离。开关关闭后不恢复该业务的付费工作。该开关不改变旧的提交分类与统计任务配置。
 
 新会话可使用下列两种格式。每次输入 2 到 64 行，行长不超过 512，避免输入私密信息。预留两份互不重叠的独立任务时，在首行前加“预留验收：”。其余匹配输入直接进入前台服务。不同样本不要重复数据行。无关聊天不会自动转成评测任务。
 
@@ -105,11 +105,11 @@ platform=macOS
 arch=arm64
 ```
 
-本次验收在隔离目录完成。前台反馈触发同配置配对，原版开发 2/10、保留 1/2，候选分别 10/10 和 2/2，重启后 10/10。SDK 记录位于 docs/auto-harness.md。模拟退化仅用于恢复副本，未改日常用户配置或开启普通聊天自动回放。
+2026-12-18 使用 0.2.0-alpha.8 在隔离目录完成实测验收（运行 9c48345832364ac7979d8fc7914e6969）。前台 10 题反馈 3/10 通过并触发同配置配对，原版开发 5/10 → 候选 10/10（耗时 0.935 倍，token 0.919 倍），独立保留 1/2 → 2/2（耗时 1.095 倍，token 1.000 倍），晋级至修订版 2；重启后连续 10 题全部通过（10/10），备份恢复副本模拟退化后回滚至修订版 3。未改日常用户配置或开启普通聊天自动回放。
 
 ### 开发任务验收
 
-本机预览版执行 `bash scripts/stage-daily-sdk.sh` 后，在启动桌面应用前将 `DOUGONG_EDIT_MANIFEST` 指向受信清单的绝对路径。公开 alpha.7 不启用此功能。默认关闭，启用会向当前模型发送开发指令和局部代码，并可触发付费配对。仅使用允许外发的代码。清单含全文件和审核答案，本地证据及备份可能含代码，按项目资料保护。切换清单需要重启宿主。
+在启动桌面应用前将 `DOUGONG_EDIT_MANIFEST` 指向受信清单的绝对路径。默认关闭，启用会向当前模型发送开发指令和局部代码，并可触发付费配对。仅使用允许外发的代码。清单含全文件和审核答案，本地证据及备份可能含代码，按项目资料保护。切换清单需要重启宿主。
 
 清单为 UTF-8 JSON 数组，最多 16 MiB、256 项。每项含 File、Line、Instruction、Source、ExpectedSha256，可选 ReviewLine。格式与可复现样本见 SDK 的 docs/auto-harness.md 和 samples/auto-harness-live/freeze_development.py。每题新建会话，先用 `预留验收：开发验收：<File>` 登记独立保留项，再用 `开发验收：<File>` 提交开发任务。File 为清单中的标签。清单缺失、无效、文件未登记时本地返回，不转交普通聊天。不会写入实际项目。
 
@@ -117,7 +117,7 @@ arch=arm64
 
 ### 多文件项目与跨任务配对
 
-使用本机预览 SDK。启动 AgentHost 前设置 `DOUGONG_PROJECT_MANIFEST` 为宿主审核过的 JSON 文件绝对路径，最多 16 MiB。与 `DOUGONG_EDIT_MANIFEST` 同时设置会关闭两种开发路由。清单格式见 SDK 的 HarnessProject 和 samples/auto-harness-live/freeze_projects_v2.py。每个任务有独立的 Id、Requirement、Files、Examples、Tests。代码运行于 Jint 的受限环境，模型可以看到源码和公开样例。不要登记私密工程或不可信清单。付费回放、代码及回执本机留存都只在显式启用后发生。
+启动 AgentHost 前设置 `DOUGONG_PROJECT_MANIFEST` 为宿主审核过的 JSON 文件绝对路径，最多 16 MiB。与 `DOUGONG_EDIT_MANIFEST` 同时设置会关闭两种开发路由。清单格式见 SDK 的 HarnessProject 和 samples/auto-harness-live/freeze_projects_v2.py。每个任务有独立的 Id、Requirement、Files、Examples、Tests。代码运行于 Jint 的受限环境，模型可以看到源码和公开样例。不要登记私密工程或不可信清单。付费回放、代码及回执本机留存都只在显式启用后发生。
 
 服务名 code-project。新会话首条用 `预留验收：开发验收：项目ID` 登记两题，再分别用 `开发验收：项目ID` 执行十个独立开发任务。项目 ID 只用于清单查找。结果写入对应服务的 projects、executions、delivery、store/runs。升级或换清单前保留原始清单和本机 ZIP、摘要文件。备份只覆盖服务目录，外置清单由宿主自行保管。
 
@@ -128,3 +128,61 @@ arch=arm64
 ```
 
 在新会话输入 `开发验收：@transfer`。每题会付费执行原版和候选各一次，按领域独立验证，禁止重新使用开发或保留任务。宿主负责确认业务领域确实不同。迁移仅生成报告和备份，不触发额外晋级，未通过不得对外宣称泛化。没有入口配置时不会把该命令交给普通模型。
+
+### 多模块任务的补充行为检查
+
+SDK 支持在 `DOUGONG_PROJECT_MANIFEST` 的公开 `Examples` 中设置 `Relation`。宿主需先确认业务满足相应关系。可选值为 `rename-symbol`（字符重命名）、`permutation`（排列不影响结果）、`idempotent`（整组重复或每项重复均不影响结果）。私有 `Tests` 不可声明关系。未声明时沿用原流程。
+
+AgentHost 在隔离任务中把初始代码、公开样例交给 SDK。SDK 生成反例并重新检查提交，启用分阶段工作流后可在提交前纠正一次。失败时桌面端显示拒绝提示。本机服务目录中的 `boundaries/<evidenceId>.json` 记录派生样例、初始失败索引、被拒提交的索引和最终通过数。请同时核对 `executions` 中的行为、来源、回执和实际用量。此入口仅适用于登记的 JavaScript 任务，不会遍历或改写当前工作区。
+
+### 自动推断公开样例关系
+
+将 `DOUGONG_PROJECT_MANIFEST` 指向未标注的新项目 JSON，`DOUGONG_PROJECT_HISTORY` 指向受信任的本机开发证据 JSON，两者都使用绝对路径。历史文件最多 4 MiB，由 SDK 的 `ReadDevelopmentHistoryAsync` 从上一批已登记的前台记录导出。文件含提交代码，勿放入公开仓库。未配置历史时保持原清单行为，空数组可用于只依赖公开样例的整数数组任务。错误配置会停用项目入口。
+
+AgentHost 在读取清单时调用 `HarnessProjectCatalog.WithInference`，运行中不会根据保留验收结果重新选择检查。每条已启用的补充检查在本机 `boundaries/<evidenceId>.json` 保存决策来源。可核对模块、种子索引、佐证样例索引和历史证据 ID。只有一个文本样例时，SDK 会在原代码上运行两个基本多文种平面字符对照，佐证索引为空。该模式只适用于授权的登记任务。
+
+### 自动生成可执行验证器
+
+AgentHost 启动时可配置 `DOUGONG_PROJECT_SYNTHESIS=1` 和 `DOUGONG_PROJECT_MANIFEST`（绝对路径）。SDK 在登记多模块任务前，从公开整数数组样例中寻找追加一项前后的对应关系，枚举短表达式并用未参与拟合的公开样例验证。无需在任务中填写公式或关系名。若另有 `DOUGONG_PROJECT_HISTORY`，未生成程序的其他模块可继续使用历史推断。不开启这一选项时沿用现有路径。
+
+建议每个目标模块提供两组不同起点的连续前缀，包含正负变化及正负极值。至少要有八对前缀，最后约三分之一用于确认。证据不足时保留原有检查。执行记录中的 `boundaries/<evidenceId>.json` 含程序、初始失败和提交结果。程序以前缀 `append-v1:` 标识，作用于登记的整数数组任务。原始清单和本机配置由宿主管理，不自动读取日常聊天。
+
+### 结构化任务与工具顺序验收
+
+AgentHost 使用绝对路径 `DOUGONG_PROJECT_MANIFEST` 并开启 `DOUGONG_PROJECT_SYNTHESIS=1` 后，SDK 可从公开样例学习逐码点字符串映射、对象分组归并和状态转换。可选的 `DOUGONG_PROJECT_HISTORY` 为其他模块补充历史推断。不要同时指定单文件编辑清单。
+
+可将 `DOUGONG_PROJECT_TOOL_HISTORY` 指向本机受信的宿主评测数组（绝对路径，最多 4 MiB，3 至 32 份不同且通过的记录）。历史轨迹必须具有一致的工具顺序。空数组或无效历史会停用该项目清单。每次执行在服务目录的 `tool-paths/` 留存顺序与核验结果，`boundaries/` 保存派生检查。桌面实测覆盖 inspect_project → submit_project，允许一次宿主确认未生效的重试。模型最终回执另行评分。
+
+2026-12-18 隔离 IPC 验收中开发完整通过 2/10 → 9/10，保留 0/2 → 2/2，隔离库晋级至修订版 2。物流任务 parcel 的下游状态判断退步，跨业务迁移被拒。恢复副本模拟退化后回滚至修订版 3。未修改日常应用进程。
+
+### 跨模块与工具数据依赖
+
+AgentHost 启动前，在已有项目清单、合成开关及受信工具历史的基础上，将 `DOUGONG_PROJECT_WITNESSES` 设为本机绝对路径，指向与历史一一对应的 HarnessProjectWitness 数组（最多 4 MiB）。每项含 evidenceId、files、examples、receipt。文件会含代码和工具回执，应留在本机。缺少对应历史或校验不一致时停用该清单，未设置时沿用原路径。
+
+SDK 从公开样例或受限需求语句推断单跳组合，在 boundaries/ 记录 flow-v1 反例。工具侧从历史推断复制和 SHA256 依赖，实时核对读入文件、实际提交及回执，tool-data/ 只保存依赖、摘要和通过状态。模型最终回执另行严格匹配。该功能限已登记开发任务，未开启普通聊天数据上传。
+
+### 多跳分支与失败恢复
+
+本机 AgentHost 的开发验收沿用项目清单、合成开关、工具历史及见证文件。启用 `DOUGONG_PROJECT_REQUIRE_GRAPH=1` 后，SDK 要求所有任务都能从公开样例重建多跳路径，否则停用该清单。可将 `DOUGONG_PROJECT_RECOVERY_HISTORY` 指向本机受信的评测数组（绝对路径，不超过 4 MiB），直接成功与首次提交未生效后修正成功各至少三份。协议不一致或无法确认时拒绝载入。
+
+`boundaries/` 中的 faults 记录出错模块及可能受影响的下游。draftDigest 记录完整草案的摘要，draftMatched 标明最终提交是否逐字采用。模型仍需主动提交全部模块。完整状态表可在候选检查时编译草案，部分状态表仅在首次拒绝后提供待复核建议。未知边不会成为验证答案。工具侧 `recovery/` 区分正常提交、一次拒绝后修复、超限、未经确认的重复及最终交付偏差。回执恢复只读原始记录，不重复调用工具，不改历史评分。
+
+这些设置面向登记的隔离开发任务。日常聊天不自动转为开发训练任务。
+
+### 开放式编程任务
+
+在独立 AgentHost 配置目录中使用以下入口。保持日常聊天与验收数据隔离。
+
+- 生成阶段仅将 `DOUGONG_PROJECT_AUTHOR` 指向公开请求数组的绝对路径，清空项目与编辑清单。新会话输入 `开发验收：@author/<id>`。产物保存在该服务的 verifiers 目录。
+- 主评测阶段使用单独的配置目录。设置 `DOUGONG_PROJECT_REQUIRE_OPEN=1`，使用包含 OpenVerifier 的受信项目清单、既有工具历史与见证、恢复历史和合成开关，关闭图覆盖要求。普通项目开发和预留入口保持不变。
+- 独立修复阶段使用只含已提交开发快照的另一份清单。显式设置 `DOUGONG_PROJECT_REPAIR=1`，在新会话输入 `开发验收：@repair/<id>`。repairs 目录只记录通过差分检查的替换内容或失败计数。未覆盖原文件，不改变评测结果与活动版本。禁止用保留任务作为修复输入。
+
+### 只读恢复开发任务的提交回执
+
+仅适用于启用了开放式编程和已验证恢复历史的项目。模型已提交正确代码但改写了工具回执时，宿主可以单独授权把原始回执交付给新会话。回执包含完整代码，默认关闭。
+
+1. 审核目标前台任务及最终工具回执。将获准的 32 位小写 evidenceId 和原始回执的 SHA-256 大写十六进制摘要写入受信 JSON 对象，键为 evidenceId，值为摘要。不要自动批准所有记录。
+2. 令 `DOUGONG_PROJECT_RECEIPTS` 指向该文件的绝对路径。保留原有项目清单、模型配置、工具历史和服务目录。重启 AgentHost。
+3. 在新会话输入 `开发验收：@receipt/<evidenceId>`。宿主核对前台反馈、执行记录、绑定和输出摘要，重新运行公开、独立和差分检查，再交由 SDK 校验工具轨迹及回执摘要。只有全部匹配才返回原件。不会重发工具调用、改写评分或触发晋级。
+
+2026-12-18 隔离实测中，开放式验证器生成覆盖 `diamond` 与 `run-length-encoding` 两道新题；主评测两题提交代码均通过全部公开与差分检查，但因模型转述回执与原件不一致判失败，授权后通过 `@receipt/<evidenceId>` 均只读恢复原件（哈希与原始工具结果一致，未授权请求被拒）。独立修复验收中 `say` 由 13/17 提升至 17/17，`transpose` 补丁未通过检查被拦截，`isbn-verifier` 维持 19/19。

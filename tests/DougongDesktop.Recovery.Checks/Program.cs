@@ -29,6 +29,7 @@ if (restored.Id != session || restored.Turns.Count != 1 || restored.IsRunning) r
 await engine.SendAsync(new StartTurnCommand { RequestId = "next", SessionId = session, Input = "不对，请换一种说法。" }, ct);
 if ((await turns.Reader.ReadAsync(ct)).SessionId != session) return 5;
 await changes.Reader.ReadAsync(ct);
-if (!DesktopMonitorStatus.Summary().Contains("监控中")) return 6;
+// The recovered host must have a fresh heartbeat belonging to the new AgentHost.
+if (!DesktopMonitorStatus.Summary().StartsWith("监控中", StringComparison.Ordinal)) return 6;
 Console.WriteLine("RECOVERED");
 return 0;

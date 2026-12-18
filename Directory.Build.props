@@ -29,10 +29,8 @@
     <Using Include="DougongDesktop.Ipc" />
   </ItemGroup>
 
-  <!-- Opt in by staging a local SDK build with scripts/stage-daily-sdk.sh. -->
-  <PropertyGroup Condition="Exists('$(MSBuildThisFileDirectory)artifacts/daily-feed/version.txt') and '$(DougongSdkPreviewVersion)' == ''">
-    <DougongSdkPreviewVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)artifacts/daily-feed/version.txt').Trim())</DougongSdkPreviewVersion>
+  <!-- Preview packages are local to the explicit staging build. -->
+  <PropertyGroup Condition="'$(DougongUseDailyFeed)' == 'true'">
     <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);$(MSBuildThisFileDirectory)artifacts/daily-feed</RestoreAdditionalProjectSources>
-    <DefineConstants>$(DefineConstants);DOUGONG_DAILY_FEEDBACK</DefineConstants>
   </PropertyGroup>
 </Project>
