@@ -14,7 +14,9 @@ helper = runpy.run_path(str(base/'scripts/check-agenthost-harness.py'))
 wait = helper['wait']
 host = helper['host'].with_suffix('')
 project = base/'tests/DougongDesktop.Recovery.Checks'
-subprocess.run(['dotnet','build',project,'-c','Release','-p:NuGetAudit=false'],check=True)
+# Build both ends with the same SDK selection, even after switching local feeds.
+for target in (base/'src/DougongDesktop.AgentHost', project):
+    subprocess.run(['dotnet','build',target,'-c','Release','-p:NuGetAudit=false'],check=True)
 
 
 class Model(helper['Model']):
@@ -45,13 +47,15 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127
         if os.getpgid(pid) != client.pid:
             raise RuntimeError('not a test child')
         os.kill(pid,signal.SIGKILL)
-        assert client.wait(timeout=45) == 0
+        result = client.wait(timeout=45)
+        assert result == 0, f"Recovery client exited with {result}"
         wait(lambda: read(status).get('turns') == 2)
         assert read(endpoint)['pid'] != pid and server.calls == 2
         daily = read(status)['daily']
+        assert daily['enabled'], 'Expected daily feedback on public SDK'
         assert daily['verdicts']=={'verified':1,'unknown':1} and daily['followUps']=={'correction':1}
         assert not any(b'PRIVATE_RESPONSE' in f.read_bytes() for f in (home/'auto-harness').rglob('*.json'))
-        print('PASS: fresh launch, crash, session recovery, no replay, correction and redaction')
+        print('PASS: fresh launch, crash, session recovery, no replay, redaction, daily feedback')
     finally:
         try:
             os.killpg(client.pid,signal.SIGINT)

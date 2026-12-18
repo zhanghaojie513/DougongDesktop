@@ -55,11 +55,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private readonly Dictionary<string, int> _verdicts = new();
     private readonly Dictionary<string, int> _followUps = new();
     private int _toolFailures = 0, _retries = 0, _unmetered = 0;
-#if DOUGONG_DAILY_FEEDBACK
     private static bool DailyEnabled => Environment.GetEnvironmentVariable("DOUGONG_CHAT_QUALITY") != "0";
-#else
-    private static bool DailyEnabled => false;
-#endif
     private int _cancelled;
     private sealed record Point(DateTime Time, bool Failed, bool Truncated);
     private int _damaged;
@@ -102,10 +98,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     internal HarnessLiveCapture Capture(EngineOptions options) => new(this,
         Key(JsonSerializer.Serialize(new { options.Model, options.Protocol, options.ContextWindowTokens, options.BaseUrl })),
         TimeSpan.Zero, Warn)
-#if DOUGONG_DAILY_FEEDBACK
-        { EvaluateDailyTasks = DailyEnabled }
-#endif
-        ;
+        { EvaluateDailyTasks = DailyEnabled };
 
     public async Task RecordAsync(HarnessLiveObservation observation, CancellationToken cancellationToken)
     {
@@ -169,7 +162,6 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 _cancelled++;
                 return;
             }
-#if DOUGONG_DAILY_FEEDBACK
             if (observation.Daily is { } d)
             {
                 _verdicts[d.Verdict] = _verdicts.GetValueOrDefault(d.Verdict) + 1;
@@ -178,7 +170,6 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 _retries += d.Retries;
                 if (observation.ModelRequests.Count > 0 && !d.UsageComplete) _unmetered++;
             }
-#endif
             _recent.Add(point);
             _recent.Sort((a, b) => b.Time.CompareTo(a.Time));
             if (_recent.Count > 10) _recent.RemoveAt(10);

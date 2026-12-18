@@ -10,7 +10,7 @@
 
 <br>
 
-[![Dougong SDK](https://img.shields.io/badge/Dougong_SDK-0.2.0--alpha.7-2f6f5e?style=flat-square)](https://github.com/zhanghaojie513/Dougong)
+[![Dougong SDK](https://img.shields.io/badge/Dougong_SDK-0.2.0--alpha.8-2f6f5e?style=flat-square)](https://github.com/zhanghaojie513/Dougong)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Avalonia](https://img.shields.io/badge/Avalonia-12.2.1-8b44ac?style=flat-square)](https://avaloniaui.net/)
 [![TKCode.Arc](https://img.shields.io/badge/TKCode.Arc-1.3.4-e07a5f?style=flat-square)](https://github.com/AIDotNet/TKCode.Arc)
@@ -282,7 +282,7 @@ scripts/
 
 ## 与 Dougong SDK 的关系
 
-- 通过 **nuget.org** 显式消费 `Dougong.Agent` / `Dougong.Ai` / `Dougong.Hosting` / [`Dougong.Evolution`](docs/agenthost-harness.md)（当前 `0.2.0-alpha.7`），不做跨仓 `ProjectReference`。
+- 通过 **nuget.org** 显式消费 `Dougong.Agent` / `Dougong.Ai` / `Dougong.Hosting` / [`Dougong.Evolution`](docs/agenthost-harness.md)（当前 `0.2.0-alpha.8`），不做跨仓 `ProjectReference`。
 - 所有依赖版本集中维护在 [Directory.Packages.props](Directory.Packages.props)，并由 `PackageVersionChecks` 自动校验 Avalonia 与 TKCode.Arc 版本配对及 Builder 注册完整性。
 
 ---
