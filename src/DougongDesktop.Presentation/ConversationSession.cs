@@ -15,6 +15,7 @@ public sealed class ConversationSession(string id)
 
     public string Id { get; } = id;
     public DougongDesktop.Ui.Core.TrajectorySessionStore Trajectory { get; } = new();
+    public string? RevealItem { get; set; }
     public ReadingPosition? Reading { get; set; }
     public int IndexOf(string itemId) => _itemIndices.GetValueOrDefault(itemId, -1);
     public string Title { get; internal set; } = "会话";

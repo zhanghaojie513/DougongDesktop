@@ -36,6 +36,10 @@
                     <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(entry.Row.Item)">
                         <ConversationMessage Policy="@Policy" ReadAloud="@ReadAloud" Speaking="@(SpeakingId == entry.Row.Item.Id)" Turn="@Session.UsageFor(entry.Row.TurnId)" Item="@entry.Row.Item" Session="@Session" Model="@Model" Revision="@Revision" />
                     </ExtensionMenu>
+                    @if (Inspect != null && entry.Row.Item is AssistantMessageItem)
+                    {
+                        <Button Class="context-inspect" Variant="ButtonVariant.Ghost" @onclick="() => Inspect?.Invoke(entry.Row.Item.Id)">查看上下文</Button>
+                    }
                 }
             </div>
         }
@@ -161,6 +165,7 @@
 @code {
     public ArcExtensionHost Extensions { get; set; } = null!;
     public Func<DougongDesktop.App.Platform.IVoiceRecorder> CreateRecorder { get; set; } = null!;
+    public Action<string>? Inspect { get; set; }
     public bool VoiceVisible { get; set; }
     public ConversationSession Session { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;

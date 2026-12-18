@@ -40,6 +40,12 @@ public partial class ConversationTranscript
     {
         _ = _workRevision.Value;
         var items = Session.Items;
+        if (Session.RevealItem is { } id)
+        {
+            Session.RevealItem = null;
+            var index = Session.IndexOf(id);
+            if (index >= 0) _expandedTurns[items[index].TurnId] = true;
+        }
         for (int start = FirstItem, end; start < items.Count; start = end)
         {
             var turn = items[start].TurnId;

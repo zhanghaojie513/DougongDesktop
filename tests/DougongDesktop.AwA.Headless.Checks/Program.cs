@@ -766,14 +766,57 @@ Check(HasText("覆盖 2 个会话") && !Elements(host.Root.RootElement).SelectMa
 Click(Elements(host.Root.RootElement).Last(e => e.HasClass("snapshot-open")));
 Check(commands.Last() is OpenSessionCommand { SessionId: "second" }, "Snapshot row opened the wrong session");
 Reply(OpenReply((OpenSessionCommand)commands.Last(), "第二会话", "/second", 28));
+Check(HasText("正在读取上下文快照") && !HasText("当前会话 · 第一会话"), "Session switch retained old projection");
+Reply(routeReply with { RequestId = commands.OfType<InvokeDshRouteCommand>().Last().RequestId });
 Check(HasText("当前会话 · 第二会话 · 4 轮"), "Snapshot did not follow the selected session");
 Press("snapshot-open");
-Reply(OpenReply((OpenSessionCommand)commands.Last(), "第一会话", "/workspace", 28));
+var contextOpen = OpenReply((OpenSessionCommand)commands.Last(), "第一会话", "/workspace", 28);
+var sameReply = new AssistantMessageItem { Id = "preview-1", At = now, Text = "重复的消息" };
+Reply(contextOpen with { Snapshot = contextOpen.Snapshot with { Turns = [
+    new("preview-turn", now, TurnStatus.Completed, [
+        new UserMessageItem { Id = "preview-input", At = now, Text = "你好" },
+        new ReasoningItem { Id = "preview-think", At = now, Text = "检查" },
+        new ToolCallItem { Id = "preview-tool", At = now, ToolName = "read", InvocationId = "read-1",
+            Status = ToolCallStatus.Succeeded, ArgumentsJson = "{}", ResultText = "ok" }, sameReply ]),
+    new("preview-last", now, TurnStatus.Completed, [sameReply with { Id = "preview-2" }]) ] } });
 Press("conversation-home");
 Press("client-tab");
 Reply(routeReply with { RequestId = commands.Last().RequestId });
 Check(HasText("当前会话 · 第一会话 · 3 轮"), "Native context tab lost the current session");
+Check(HasText("消息预览 · 5 条") && HasText("工具 1 次 · 推理 1 段") && HasText("工具调用 · 2 tok"), "Context composition missing");
+var liveUsage = new UsageReportedEvent { Sequence = 29, SessionId = "first", EstimatedContextTokens = 120,
+    ContextWindowTokens = 400, SystemPromptTokens = 8, ToolDefinitionTokens = 4,
+    CumulativeInputTokens = 80, CumulativeOutputTokens = 20, CumulativeCacheReadTokens = 40 };
+int SnapshotCount() => commands.OfType<InvokeDshRouteCommand>().Count();
+int beforeUsage = SnapshotCount();
+Reply(liveUsage with { SessionId = "second" });
+Check(SnapshotCount() == beforeUsage, "Inactive usage triggered a snapshot");
+Reply(liveUsage);
+var liveRequest = commands.Last().RequestId;
+Reply(liveUsage with { EstimatedContextTokens = 130 });
+Check(SnapshotCount() == beforeUsage + 1 && HasText("上下文占用约 130 tok") && HasText("累计用量 100 tok") && HasText("系统与工具定义 · 12 tok") &&
+    HasText("3 轮 · 7 步 · 90 tokens"), "Live context or snapshot coalescing failed");
+Reply(routeReply with { RequestId = liveRequest });
+Check(SnapshotCount() == beforeUsage + 2, "Latest usage did not request a trailing snapshot");
+Reply(routeReply with { RequestId = commands.Last().RequestId, BodyJson = routeReply.BodyJson!.Replace("90", "130") });
+Check(HasText("3 轮 · 7 步 · 130 tokens"), "Stale context projection");
 Press("conversation-home");
+Press("context-inspect");
+Check(Elements(host.Root.RootElement).SelectMany(Owners).OfType<DshContextView>().Any(v => v.PreviewId == "preview-1"),
+    "Duplicate preview text selected the wrong message");
+for (int i = 0; i < 50; i++)
+    workspace.Apply(new ItemAddedEvent { Sequence = 30 + i, SessionId = "first", TurnId = "preview-last",
+        Item = new UserMessageItem { Id = $"ctx-{i}", At = now, Text = $"后续内容 {i}" } });
+Frame();
+Check(HasText("消息预览 · 55 条") && Elements(host.Root.RootElement).Count(e => e.HasClass("preview-locate")) == 40,
+    "Streaming context did not update or lost pagination");
+Press("preview-selected");
+Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("context-refresh")), "Preview did not return to transcript");
+var located = Find(e => e.GetAttribute("data-message") == "preview-1").GetBoundingClientRect();
+var transcriptBounds = Find(e => e.Id == "conversation-history").GetBoundingClientRect();
+Check(located.Height > 0 && Math.Abs(located.Y - transcriptBounds.Y) < 2, $"Preview anchor mismatch {located} / {transcriptBounds}");
+workspace.Open("first");
+Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "第一会话", "/workspace", 30));
 Reply(insightUpdate with { Bundles = [bundle] });
 Tab("dsh:sidebar.right.pane.tab:sample:tools");
 Check(HasSlot("sidebar.right.pane.tab", "first"), "Missing DSH Dock panel");
@@ -2721,7 +2764,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

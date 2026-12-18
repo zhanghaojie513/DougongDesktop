@@ -183,14 +183,14 @@
             {
                 <div class="extension-main" @key="main.MountKey">
                     <Button Class="extension-close" Variant="ButtonVariant.Secondary" @onclick="ClosePanel">返回会话</Button>
-                    <ExtensionView Panel="@main" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+                    <ExtensionView Panel="@main" PreviewId="@_previewId" Locate="@LocateMessage" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
                 </div>
             }
             <div class="@ThreadClass">
                 @if (Model.Current is { } current)
                 {
                     <div @key="current.Id" class="conversation-body">
-                        <ConversationTranscript Policy="@Preferences.WorkDetail" Speak="@Desktop.Speak" ComposerReady="@BindComposer" CreateRecorder="@CreateRecorder" VoiceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
+                        <ConversationTranscript Inspect="@(ContextTab == null ? null : InspectMessage)" Policy="@Preferences.WorkDetail" Speak="@Desktop.Speak" ComposerReady="@BindComposer" CreateRecorder="@CreateRecorder" VoiceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
                     </div>
                 }
                 else
@@ -344,9 +344,30 @@
     private IEnumerable<ArcExtensionHost.Panel> Launchers => Openable.Except(ConversationTabs);
     private ArcExtensionHost.Panel? Active => Openable.FirstOrDefault(p => p.Id == _selectedPanel.Value);
     private string ThreadClass => Active?.Slot == ReservedSlots.Main ? "dock-hidden" : "conversation-body";
+    private string? _previewId;
+    private ArcExtensionHost.Panel? ContextTab => ConversationTabs.FirstOrDefault(p =>
+        p.Id.StartsWith("dsh:conversation.view:dsh-context:", StringComparison.OrdinalIgnoreCase));
+
+    private void InspectMessage(string id)
+    {
+        if (ContextTab is not { } tab) return;
+        Show(tab.Id);
+        _previewId = id;
+    }
+
+    private void LocateMessage(string id)
+    {
+        if (Model.Current is not { } session || session.IndexOf(id) < 0) return;
+        ClosePanel();
+        session.Reading = new(id, 0, 2);
+        session.RevealItem = id;
+        Refresh();
+    }
+
     private void Show(string id)
     {
         if (id.Length != 0) _renaming = null;
+        _previewId = null;
         _selectedPanel.Value = id;
     }
     private void ClosePanel() => Show("");

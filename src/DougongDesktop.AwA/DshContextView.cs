@@ -7,7 +7,7 @@ using Button = AwA.Arc.Button;
 namespace DougongDesktop.AwAFrontend;
 
 /// <summary>Native snapshot summary alongside the plugin's optional client view.</summary>
-public sealed class DshContextView : Component
+public sealed partial class DshContextView : Component
 {
     private const string Route = "/api/dsh-context/snapshot";
     public required ConversationWorkspace Model { get; init; }
@@ -15,6 +15,10 @@ public sealed class DshContextView : Component
     public bool Overview { get; init; }
     public DshSlotView? Client { get; set; }
     private readonly State<int> _revision = new(0);
+    private ConversationSession? _session;
+    private UsageReportedEvent? _usage;
+    private string? _workspace;
+    private bool _running, _connected, _queued;
     private string? _pending;
     private string? _error;
     private readonly Dictionary<string, Stat> _stats = new(StringComparer.Ordinal);
@@ -27,14 +31,14 @@ public sealed class DshContextView : Component
     protected override void OnMount()
     {
         Model.ManagementReply += Receive;
-        Model.Changed += Refresh;
-        Fetch();
+        Model.Changed += Changed;
+        Changed();
     }
 
     protected override void OnUnmount()
     {
         Model.ManagementReply -= Receive;
-        Model.Changed -= Refresh;
+        Model.Changed -= Changed;
         _pending = null;
     }
 
@@ -45,11 +49,37 @@ public sealed class DshContextView : Component
 
     private void Refresh() => _revision.Value = _revision.Peek() + 1;
 
+    private void Changed()
+    {
+        var active = Model.Current;
+        var switched = active != _session || _workspace != Model.Workspace || _connected != Model.Connected;
+        var updated = !ReferenceEquals(_usage, active?.Usage) || (_running && active?.Running == false);
+        if (switched)
+        {
+            _pending = null;
+            _queued = false;
+            _error = null;
+            if (_workspace != Model.Workspace) _stats.Clear();
+            if (_session != null) PreviewId = null;
+            _limit = PageSize;
+        }
+        _session = active;
+        _workspace = Model.Workspace;
+        _connected = Model.Connected;
+        _running = active?.Running == true;
+        _usage = active?.Usage;
+        if (switched || updated)
+        {
+            if (_pending == null) Fetch();
+            else _queued = true;
+        }
+        Refresh();
+    }
+
     private void Fetch()
     {
         if (_pending != null || !Model.Connected) return;
         _error = null;
-        _stats.Clear();
         _pending = Guid.NewGuid().ToString("N");
         Refresh();
         Model.RequestManagement(new InvokeDshRouteCommand
@@ -70,12 +100,17 @@ public sealed class DshContextView : Component
                 else
                 {
                     try { Parse(reply.BodyJson); }
-                    catch (JsonException) { _stats.Clear(); _error = "上下文快照格式无效。"; }
+                    catch (JsonException) { _error = "上下文快照格式无效。"; }
                 }
                 break;
             default: return;
         }
         _pending = null;
+        if (_queued)
+        {
+            _queued = false;
+            Fetch();
+        }
         Refresh();
     }
 
@@ -90,6 +125,7 @@ public sealed class DshContextView : Component
         using var document = JsonDocument.Parse(body ?? "");
         var sessions = Property(document.RootElement, "value");
         if (sessions.ValueKind != JsonValueKind.Object) throw new JsonException();
+        _stats.Clear();
         foreach (var session in sessions.EnumerateObject())
         {
             var timeline = Property(session.Value, "contextTimeline");
@@ -115,9 +151,11 @@ public sealed class DshContextView : Component
             new Text($"{Bundle.ProjectionCount} 个投影 · {Bundle.RouteCount} 个接口")
         };
         if (_pending != null) nodes.Add(new Text("正在读取上下文快照…"));
+        else if (!Model.Connected) nodes.Add(new Text("引擎离线，快照暂停更新"));
         else if (_error != null) nodes.Add(new Text("快照读取失败 · " + _error));
-        else
+        if (_stats.Count != 0 || (_pending == null && _error == null && Model.Connected))
         {
+            if (_pending != null || _error != null || !Model.Connected) nodes.Add(new Text("上次成功快照"));
             if (Model.Current is { } active)
                 nodes.Add(new Text($"当前会话 · {active.Title} · {_stats.GetValueOrDefault(active.Id)?.ToString() ?? "暂无快照"}"));
             if (Overview)
@@ -133,6 +171,7 @@ public sealed class DshContextView : Component
                 nodes.Add(new Div { Class = "dg-snapshot-list", Children = [..rows] });
             }
         }
+        if (!Overview && Model.Current is { } current) Details(nodes, current);
         var summary = new Div { Class = "dg-admin-stack", Children = [..nodes] };
         // Keep the WebView at the same child index while the summary changes.
         return Client == null ? summary : new Div { Class = "dg-context", Children = [summary, Client] };

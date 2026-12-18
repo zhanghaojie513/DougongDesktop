@@ -10,10 +10,13 @@ public sealed class ExtensionView : Component
 {
     public ArcExtensionHost.Panel Panel { get; set; } = null!;
     public string Workspace { get; set; } = "";
+    public string? PreviewId { get; set; }
+    public Action<string>? Locate { get; set; }
     public string? SessionId { get; set; }
 
     protected override bool PropsEqual(Component other) =>
         other is ExtensionView next
+        && PreviewId == next.PreviewId && Locate == next.Locate
         && Panel == next.Panel
         && Workspace == next.Workspace
         && SessionId == next.SessionId;
@@ -21,6 +24,8 @@ public sealed class ExtensionView : Component
     protected override void AdoptProps(Component other)
     {
         var next = (ExtensionView)other;
+        PreviewId = next.PreviewId;
+        Locate = next.Locate;
         Panel = next.Panel;
         Workspace = next.Workspace;
         SessionId = next.SessionId;
@@ -28,7 +33,16 @@ public sealed class ExtensionView : Component
 
     protected override Node Build()
     {
-        try { return Panel.Definition.Build(new PanelContext(Workspace, SessionId)) ?? throw new InvalidOperationException("空面板"); }
+        try
+        {
+            var node = Panel.Definition.Build(new PanelContext(Workspace, SessionId)) ?? throw new InvalidOperationException("空面板");
+            if (node is DshContextView view)
+            {
+                view.PreviewId = PreviewId;
+                view.Locate = Locate;
+            }
+            return node;
+        }
         catch (Exception ex)
         {
             ArcExtensionHost.Report(Panel.Id, ex);
