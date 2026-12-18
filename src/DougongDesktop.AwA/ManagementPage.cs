@@ -20,6 +20,7 @@ public sealed partial class ManagementPage : Component
     public bool Sessions { get; set; }
     public bool Tasks { get; set; }
     public Action? ShowContext { get; set; }
+    public bool StartMarket { get; set; }
     public bool Plugins { get; set; }
     public Action? Close { get; set; }
 
@@ -43,7 +44,7 @@ public sealed partial class ManagementPage : Component
         BindTrace?.Invoke(this);
         Model.ManagementReply += Receive;
         Model.Changed += ConnectionChanged;
-        Open(StartFleet ? Section.Fleet : StartTrajectory ? Section.Trajectory : StartAutomation ? Section.Automation : Sessions ? Section.Sessions : Tasks ? Section.Handoffs : Plugins ? Section.Installed : Route(SettingsRoute));
+        Open(StartMarket ? Section.Market : StartFleet ? Section.Fleet : StartTrajectory ? Section.Trajectory : StartAutomation ? Section.Automation : Sessions ? Section.Sessions : Tasks ? Section.Handoffs : Plugins ? Section.Installed : Route(SettingsRoute));
     }
 
     private static Section Route(string? route) => route switch

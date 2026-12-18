@@ -160,8 +160,6 @@
                         {
                             <Button Class="session-deliverables" Variant="ButtonVariant.Ghost" @onclick="ShowDeliverables">交付文件 · @changes.Files.Count</Button>
                         }
-                        <Button Class="session-fleet" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenFleet">编队</Button>
-                        <Button Class="session-trajectory" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenTrajectory">轨迹</Button>
                         <Button Class="session-rename" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanRename)" @onclick="StartRename">重命名</Button>
                         <Button Class="session-branch" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartSession)" @onclick="Branch">分叉</Button>
                         <Button Class="session-archive" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || Model.Opening)" @onclick="Archive">归档</Button>
@@ -169,16 +167,22 @@
                     }
                 </div>
             }
-            @if (ConversationTabs.Any())
-            {
-                <div class="admin-links">
-                    <Button Class="conversation-home" Variant="ButtonVariant.Ghost" @onclick="ClosePanel">会话</Button>
-                    @foreach (var tab in ConversationTabs)
-                    {
-                        <Button @key="tab.MountKey" Class="client-tab" Variant="ButtonVariant.Secondary" @onclick="() => Show(tab.Id)">@tab.Title</Button>
-                    }
-                </div>
-            }
+            <div class="view-tabs">
+                <Button Class="conversation-home" Variant="@(Active == null ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="ClosePanel">会话</Button>
+                @if (Model.Current != null && ViewPinned("trajectory"))
+                {
+                    <Button Class="session-trajectory" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenTrajectory">轨迹</Button>
+                }
+                @foreach (var tab in ConversationTabs.Where(t => ViewPinned(t.Id)))
+                {
+                    <Button @key="tab.MountKey" Class="client-tab" Variant="@(Active == tab ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="() => Show(tab.Id)">@tab.Title</Button>
+                }
+                @if (Model.Current != null && ViewPinned("fleet"))
+                {
+                    <Button Class="session-fleet" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenFleet">编队</Button>
+                }
+                <DropdownMenu Trigger="@ViewTrigger(false)" Items="@ViewMenu(false)" />
+            </div>
             @if (Active is { Slot: ReservedSlots.Main } main)
             {
                 <div class="extension-main" @key="main.MountKey">
@@ -208,7 +212,10 @@
             }
         </div>
         <div id="workspace-right-dock" class="@DockClass">
-            <Button Class="dock-maximize" Variant="ButtonVariant.Ghost" @onclick="ToggleDockMax">@(_dockMax.Value ? "还原右栏" : "最大化右栏")</Button>
+            <div class="view-tabs">
+                <Button Class="dock-maximize" Variant="ButtonVariant.Ghost" @onclick="ToggleDockMax">@(_dockMax.Value ? "还原右栏" : "最大化右栏")</Button>
+                <DropdownMenu Trigger="@ViewTrigger(true)" Items="@ViewMenu(true)" />
+            </div>
             <WorkspaceDock Preferences="@Preferences" Mounted="MountDock" FileAction="FileAction" Desktop="@Desktop" Extensions="@Extensions" Model="@Model" />
         </div>
         </WorkspaceColumns>
@@ -222,7 +229,7 @@
     </div>
     @if (Panel != 0)
     {
-        <ManagementPage BindTrace="BindTrace" StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
+        <ManagementPage StartMarket="@(Panel == 8)" BindTrace="BindTrace" StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
     }
     @if (_dropMessage.Value is { } dropMessage && !DropBlocked)
     {
@@ -239,6 +246,24 @@
     @if (_feedbackSession is { } feedbackSession && feedbackSession == Model.Current)
     {
         <SessionFeedback Session="@feedbackSession" Model="@Model" Revision="@Revision" Close="@CloseFeedback" />
+    }
+    @if (_guide is { } guide)
+    {
+        <Dialog Open="true" OpenChanged="GuideChanged">
+            <DialogContent CloseLabel="关闭创建插件引导">
+                <DialogHeader>
+                    <DialogTitle>创建@(guide.Title)插件</DialogTitle>
+                    <DialogDescription>目标槽位 · @guide.Slot</DialogDescription>
+                </DialogHeader>
+                <text class="wrap">将默认智能体切换为创造模式。请在草稿里补充插件名称、要处理的数据和预期交互，确认后自行发送。</text>
+                <text class="wrap">@guide.Prompt</text>
+                <text class="wrap">@(Model.NeedsCreatorSession ? "将在新会话中填写草稿，原会话保持不变。" : "提示会追加到当前草稿，已有文字和附件都会保留。")</text>
+                <DialogFooter>
+                    <Button Class="plugin-guide-cancel" Variant="ButtonVariant.Ghost" @onclick="CloseGuide">取消</Button>
+                    <Button Class="plugin-guide-start" Disabled="@(!Model.CanPreparePlugin)" @onclick="PreparePlugin">@(Model.NeedsCreatorSession ? "新建创造会话" : "填入草稿")</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
     }
     @if (_editorRequest is { } request)
     {
@@ -324,6 +349,7 @@
     .recent-folder { justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; }
     .session-list { flex: 1; min-height: 0; overflow-y: auto; }
     .conversation { width: 100%; height: 100%; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .view-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 8px; }
     .session-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 12px; }
     .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--dg-border); }
     .conversation-body { min-width: 0; width: 100%; flex: 1; display: flex; min-height: 0; }
@@ -511,6 +537,7 @@
     }
     private void Refresh()
     {
+        if (_guide is { } guide && (guide.Origin != Model.Current || guide.Workspace != Model.Workspace)) _guide = null;
         if (_feedbackSession != Model.Current) _feedbackSession = null;
         if (_dropTarget != Model.Current || !Model.CanWriteDraft) _dropMessage.Value = null;
         if (_renaming is { } id && (!Model.CanRenameSession(id) || Archived(id))) _renaming = null;

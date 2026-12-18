@@ -71,6 +71,8 @@ public sealed partial class DesktopPreferences
             LoadLayout(doc);
             LoadDock(doc);
             LoadSidebar(doc);
+            if (doc["foldedConversationViews"] is JsonArray folded)
+                FoldedViews = folded.Select(n => Clean(n?.ToString())).OfType<string>().ToHashSet(StringComparer.Ordinal);
             PreferredEditor = Clean(doc["preferredOpenInApp"]?.ToString());
             CustomPluginDirectory = Clean(doc["pluginDirectory"]?.ToString());
             _savedFeed = Clean(doc["pluginFeedUrl"]?.ToString());
@@ -132,6 +134,18 @@ public sealed partial class DesktopPreferences
         });
         Appearance = appearance;
         Reduced = reduced;
+        Changed?.Invoke();
+    }
+
+    public IReadOnlySet<string> FoldedViews { get; private set; } = new HashSet<string>(StringComparer.Ordinal);
+
+    public void SetViewPinned(string id, bool pinned)
+    {
+        var folded = FoldedViews.ToHashSet(StringComparer.Ordinal);
+        if (pinned) folded.Remove(id);
+        else folded.Add(id);
+        Update(doc => doc["foldedConversationViews"] = Strings(folded.Order(StringComparer.Ordinal)));
+        FoldedViews = folded;
         Changed?.Invoke();
     }
 

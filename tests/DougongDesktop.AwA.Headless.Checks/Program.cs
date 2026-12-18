@@ -711,6 +711,38 @@ Press("client-config");
 Check(HasSlot("plugins.bundle.config"), "Missing plugin configuration");
 Press("admin-back");
 Check(!HasText("重复入口"), "Duplicated DSH conversation launcher");
+void ViewAction(string label, bool dock = false)
+{
+    Press(dock ? "dock-more" : "views-more");
+    var menu = Find(e => e.Role == Role.Menu && e.GetAttribute("data-state") == "open");
+    Check(!Elements(menu).Any(e => e.TextContent?.Contains("从标签栏收起「会话」") == true), "Conversation home can be folded");
+    Click(Elements(menu).Single(e => e.Role == Role.MenuItem && e.TextContent?.StartsWith(label) == true));
+    var timer = System.Diagnostics.Stopwatch.StartNew();
+    while (menu.IsAttached && timer.Elapsed < TimeSpan.FromSeconds(2)) { Thread.Sleep(10); Frame(); }
+    Check(!menu.IsAttached, "Views menu did not close");
+}
+bool VisibleClass(string css) => Elements(host.Root.RootElement).Any(e => e.HasClass(css));
+ViewAction("从标签栏收起「会话画廊」");
+Check(!VisibleClass("client-tab") && new DesktopPreferences(sandbox.Settings).FoldedViews.Contains("dsh:conversation.view:sample:gallery"),
+    "Folded plugin view was not persisted");
+ViewAction("会话画廊");
+Check(HasSlot("conversation.view", "first") && !VisibleClass("client-tab"), "Opening a folded view repinned it");
+ViewAction("固定「会话画廊」");
+Check(HasSlot("conversation.view", "first") && VisibleClass("client-tab"), "Pinning closed the active view");
+Press("conversation-home");
+ViewAction("从标签栏收起「轨迹」");
+ViewAction("从标签栏收起「编队」");
+Check(!VisibleClass("session-trajectory") && !VisibleClass("session-fleet") && VisibleClass("conversation-home"), "Pinned view set incorrect");
+ViewAction("固定「轨迹」");
+ViewAction("固定「编队」");
+foreach (bool dock in new[] { false, true })
+{
+    ViewAction("浏览更多插件", dock);
+    Check(commands.Last() is ListDshMarketIndexesCommand, "Direct market entry opened installed bundles");
+    Reply(new DshMarketIndexesListedEvent { Sequence = 27, RequestId = commands.Last().RequestId, Indexes = [] });
+    Check(HasText("DSH 插件市场"), "Marketplace failed to load");
+    Press("admin-back");
+}
 Press("client-tab");
 Check(HasSlot("conversation.view", "first"), "Missing DSH conversation panel");
 Press("conversation-home");
@@ -2893,6 +2925,56 @@ void CheckFleet()
     OpenLayoutSession("layout-b");
 }
 CheckFleet();
+void CheckPluginGuide()
+{
+    var origin = reopenedWorkspace.Current!;
+    var prior = restoredCommands.Count;
+    ViewAction("创建你的插件");
+    Check(HasText("conversation.view") && HasText("创造模式"), "Missing view creation guide");
+    Press("plugin-guide-cancel");
+    Check(restoredCommands.Count == prior, "Cancel changed the default preset");
+    var composer = Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First();
+    reopenedWorkspace.ImportAttachments(origin, [diskFile]);
+    composer.SetText("已有内容");
+    Frame();
+    ViewAction("创建你的插件");
+    Press("plugin-guide-start");
+    var first = restoredCommands.Last();
+    Check(first is ActivateAgentPresetCommand { Id: "builtin-creator" } && origin.Draft == "已有内容", "Draft changed before activation");
+    reopenedWorkspace.TransportFailed(first, "创造模式不可用");
+    Frame();
+    Check(origin.Draft == "已有内容" && HasText("创造模式不可用"), "Preset failure damaged draft");
+    ViewAction("创建你的插件");
+    Press("plugin-guide-start");
+    var activate = restoredCommands.Last();
+    var success = new AgentPresetsListedEvent { Sequence = 300, RequestId = activate.RequestId,
+        ActivePresetId = "builtin-creator", Presets = [new("builtin-creator", "创造模式", "创作插件", "Create")] };
+    reopenedWorkspace.Apply(success with { RequestId = first.RequestId });
+    Check(origin.Draft == "已有内容", "Stale creator response changed the draft");
+    reopenedWorkspace.Apply(success);
+    Frame();
+    Check(origin.Draft == "已有内容\n\n创建一个 DSH 会话视图插件。" && composer.Text == origin.Draft,
+        "Creation prompt did not append to composer");
+    window.TypeText("展现报告");
+    Frame();
+    Check(origin.Draft.Contains("展现报告") && origin.DraftAttachments.Contains(diskFile), "Creator lost input focus or attachments");
+    OpenReading(spoken);
+    ViewAction("创建你的插件", true);
+    Check(HasText("sidebar.right.pane.tab") && HasText("新建创造会话"), "Dock did not guide user to a new session");
+    Press("plugin-guide-start");
+    var create = (CreateSessionCommand)restoredCommands.Last();
+    reopenedWorkspace.Apply(new SessionOpenedEvent { Sequence = 301, RequestId = create.RequestId,
+        Snapshot = new("creation", "创造", alternate, 301, [], false, "Test") });
+    Frame();
+    Check(reopenedWorkspace.Current?.Draft == "创建一个 DSH 右侧栏工具插件。" &&
+        !restoredCommands.Skip(prior).OfType<StartTurnCommand>().Any(), "Dock prompt missing or sent automatically");
+    window.TypeText("筛选");
+    Frame();
+    Check(reopenedWorkspace.Current!.Draft.Contains("筛选"), "New session did not focus the creation prompt");
+    OpenLayoutSession("layout-b");
+    Check(reopenedWorkspace.Current == origin && origin.Draft.Contains("展现报告"), "Plugin guide replaced the originating session");
+}
+CheckPluginGuide();
 Tab("terminal");
 Press("dock-start-terminal");
 Check(processes.Last().IsRunning, "Terminal missing before window close");
@@ -2903,7 +2985,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

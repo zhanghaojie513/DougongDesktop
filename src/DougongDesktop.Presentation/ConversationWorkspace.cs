@@ -97,6 +97,7 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
     public void Open(string sessionId)
     {
         if (!Connected || Saving || CanSave || _deleting != null) return;
+        _pluginDraft = null;
         if (_opening is { } opening) _pending.Remove(opening);
         _opening = Id();
         Status = "正在打开会话…";
@@ -104,10 +105,13 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
         Notify();
     }
 
-    public void Create()
+    public void Create() => Create(null);
+
+    private void Create(string? pluginPrompt)
     {
         if (!CanStartSession) return;
         _opening = Id();
+        _pluginDraft = pluginPrompt == null ? null : new(_opening, Current, Workspace, pluginPrompt);
         Status = "正在创建会话…";
         Send(new CreateSessionCommand { RequestId = _opening, Workspace = Workspace });
         Notify();
@@ -385,6 +389,8 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
         _pending.TryGetValue(message.RequestId ?? "", out var command);
         if (command != null && !(command is PrepareVoiceModelCommand && message is VoiceStatusEvent { Preparing: true, Error: null }))
             _pending.Remove(command.RequestId);
+        var plugin = _pluginDraft?.Request == command?.RequestId ? _pluginDraft : null;
+        if (plugin != null) _pluginDraft = null;
         if (message is AgentPresetsListedEvent or ModelsListedEvent or ProviderConfigEvent or PermissionPresetListedEvent or BuiltInPluginsConfigEvent
             && !Latest(message))
         {
@@ -430,6 +436,8 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
                     ActivePresetId = presets.ActivePresetId ?? presets.Presets.FirstOrDefault(p => p.IsActive)?.Id;
                 }
                 ComposerError = presets.Error;
+                if (plugin != null && command is ActivateAgentPresetCommand && presets.Error == null)
+                    ContinuePlugin(plugin);
                 break;
             case BuiltInPluginsConfigEvent plugins:
                 if (plugins.Error == null && plugins.Config.AgentTeamEnabled is { } team) TeamEnabled = team;
@@ -493,6 +501,9 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
                     Browse("");
                 }
                 if (command is CreateSessionCommand or TaskHandoffCommand) RefreshSessions();
+                if (plugin != null && command is CreateSessionCommand && plugin.Workspace == Workspace &&
+                    session.Items.Count == 0 && CanCompose)
+                    AppendReference(session, plugin.Prompt, newLine: true);
                 if (command is TaskHandoffCommand { Operation: "resume" } && opened.HandoffInput is { Length: > 0 } input)
                 {
                     session.Context.ExpectResume(command.RequestId);
@@ -609,6 +620,7 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
 
     private void Reject(ClientCommand command, string error)
     {
+        if (_pluginDraft?.Request == command.RequestId) _pluginDraft = null;
         if (TaskSession(command) != null) { TaskFailed(command, error); return; }
         switch (command)
         {
