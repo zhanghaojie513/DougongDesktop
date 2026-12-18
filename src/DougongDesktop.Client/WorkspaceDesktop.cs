@@ -41,6 +41,36 @@ public sealed class WorkspaceDesktop
             using var file = new FileStream(path, options);
             file.Write("{}\n"u8);
         }
+        return OpenDefault(path);
+    }
+
+    public Task OpenDocument(string workspace, string relative)
+    {
+        var path = Resolve(workspace, relative, false);
+        // A shell open verb may execute a program, shortcut or script directly.
+        if (Path.GetExtension(path).ToLowerInvariant() is ".exe" or ".com" or ".bat" or ".cmd" or ".msi"
+            or ".lnk" or ".url" or ".scr" or ".pif" or ".hta" or ".vbs" or ".js" or ".jse" or ".wsf"
+            or ".ps1" or ".reg" or ".cpl" or ".desktop" or ".command" or ".appref-ms" or ".webloc"
+            || (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) &
+                (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0))
+            throw new IOException("可执行文件或快捷方式请在编辑器中查看");
+        return OpenDefault(path);
+    }
+
+    public static Uri? WebAddress(string input)
+    {
+        if (input.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\') ||
+            !Uri.TryCreate(input, UriKind.Absolute, out var parsed) ||
+            parsed.Scheme is not ("http" or "https") || parsed.Host.Length == 0 || parsed.UserInfo.Length != 0)
+            return null;
+        return parsed;
+    }
+
+    public Task OpenWeb(string address) => WebAddress(address) is { } uri
+        ? OpenDefault(uri.AbsoluteUri) : throw new IOException("仅支持无凭据的 HTTP 或 HTTPS 地址");
+
+    private Task OpenDefault(string path)
+    {
         if (OperatingSystem.IsMacOS()) return Run("/usr/bin/open", path);
         if (OperatingSystem.IsLinux()) return Run("xdg-open", path);
         return Launch(new ProcessStartInfo(path) { UseShellExecute = true });
@@ -88,7 +118,12 @@ public sealed class WorkspaceDesktop
 
     private static async Task StartAsync(ProcessStartInfo info)
     {
-        using var process = Process.Start(info) ?? throw new IOException("应用未启动");
+        using var process = Process.Start(info);
+        if (process == null)
+        {
+            if (info.UseShellExecute) return; // The shell can reuse an existing application.
+            throw new IOException("应用未启动");
+        }
         // Editors may stay alive until the user closes them. Only wait for short launcher commands.
         if (info.FileName is "/usr/bin/open" or "dbus-send" or "xdg-open")
         {

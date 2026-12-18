@@ -2330,6 +2330,75 @@ Press("directory-editor");
 Check(HasText("上次使用"), "Saved editor preference missing");
 Press("editor-choice");
 Check(launches.Last().ArgumentList.Last() == alternate, "Editor did not open the workspace root");
+void CheckExternalTargets()
+{
+    string Target() => OperatingSystem.IsWindows() ? launches.Last().FileName : launches.Last().ArgumentList.Single();
+    ChooseContext(DiskRow(diskName), "用默认应用打开");
+    Check(Target() == diskFile, "Default file launch escaped the workspace or split the argument");
+    Tab("browser");
+    var count = launches.Count;
+    foreach (var denied in new[] { "file:///private", "javascript:alert(1)", "data:text/plain,test", "about:blank",
+        "https://user:password@example.com", "http://example.com/a b" })
+    {
+        Fill("dock-browser-address", denied);
+        Press("browser-external");
+        Check(launches.Count == count && HasText("请输入完整的 HTTP"), "Unsafe launch " + denied);
+    }
+    Fill("dock-browser-address", "https://example.com/a?x=1&y=2#ok");
+    Press("browser-external");
+    Check(launches.Count == count + 1 && Target() == "https://example.com/a?x=1&y=2#ok", "External link changed");
+    Check(Elements(host.Root.RootElement).Count(e => e.HasClass("browser-preset")) == 3, "Missing browser presets");
+    Press("browser-preset");
+    Press("browser-external");
+    Check(Target() == "http://localhost:3000/", "Preset did not update the browser target");
+    failLaunch = true;
+    Press("browser-external");
+    failLaunch = false;
+    Frame();
+    Check(HasText("外部打开失败"), "External launch failure missing");
+    Tab("files");
+}
+CheckExternalTargets();
+void CheckFileTargets()
+{
+    CodeEditor Editor() => Elements(Find(e => e.HasClass("dock-file-editor"))).SelectMany(Owners).OfType<CodeEditor>().First();
+    void Go(string target) { Fill("file-target", target); Press("file-locate"); }
+    int Reads() => commands.OfType<ReadFileCommand>().Count();
+    int before = Reads();
+    Go("../outside.cs:2");
+    Check(Reads() == before && HasText("请输入工作区相对路径"), "Traversal accepted");
+    Go("old.md#L2");
+    var stale = commands.OfType<ReadFileCommand>().Last();
+    Go(diskName + ":3:4");
+    var current = commands.OfType<ReadFileCommand>().Last();
+    Check(stale.Path == "old.md" && current.Path == diskName, "Location suffix leaked into IPC");
+    Reply(new FileReadEvent { Sequence = 211, RequestId = stale.RequestId, Path = stale.Path, TextContent = "stale" });
+    Check(workspace.File == null, "Late file displaced pending location");
+    Reply(new FileReadEvent { Sequence = 212, RequestId = current.RequestId, Path = diskName, TextContent = "one\r\ntwo\r\nthree" });
+    Check(Editor().IsReadOnly && Editor().GetPosition() is { LineNumber: 3, Column: 4 }, $"Pending target lost {Editor().GetPosition()}");
+    Press("file-default");
+    Check((OperatingSystem.IsWindows() ? launches.Last().FileName : launches.Last().ArgumentList.Single()) == diskFile,
+        "Preview did not open on disk");
+    Go(diskName + "#L2");
+    Check(Editor().GetPosition() is { LineNumber: 2, Column: 1 }, "Hash line not applied");
+    Press("dock-edit-file");
+    Go("2:2");
+    window.TypeText("X");
+    Frame();
+    Check(workspace.CanSave && workspace.FileDraft.Contains("tXwo"), "Caret did not update draft " + workspace.FileDraft);
+    var draft = workspace.FileDraft;
+    int requested = Reads();
+    int started = launches.Count;
+    Go("other.cs:1");
+    Press("file-default");
+    Check(Reads() == requested && launches.Count == started && workspace.FileDraft == draft &&
+        HasText("请先保存或放弃修改"), "Dirty draft bypassed");
+    Go("1:2");
+    Check(Editor().GetPosition() is { LineNumber: 1, Column: 2 } && workspace.FileDraft == draft, "In-place jump lost draft");
+    Press("dock-close-file");
+    Press("dock-discard-file");
+}
+CheckFileTargets();
 Click(DiskRow(diskName));
 Reply(new FileReadEvent { Sequence = 211, RequestId = commands.OfType<ReadFileCommand>().Last().RequestId,
     Path = diskName, TextContent = "original" });
@@ -2819,7 +2888,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

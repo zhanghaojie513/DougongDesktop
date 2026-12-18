@@ -9,6 +9,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="BrowserNavigationState.cs" />
+    <Compile Remove="DocumentPreviewKind.cs" />
     <Compile Remove="Columns.cs" />
     <Compile Remove="TrajectoryProjection.cs" />
     <Compile Remove="ProcessActivity.cs" />

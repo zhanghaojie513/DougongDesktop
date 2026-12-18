@@ -1,4 +1,6 @@
 @using AwAUI.WebView
+@using DougongDesktop.App.Services
+@using DougongDesktop.Ui.Core
 <div id="dock-browser" class="browser">
     <div class="actions">
         <Button Variant="ButtonVariant.Ghost" Disabled="@(!CanBack)" @onclick="Back">后退</Button>
@@ -8,6 +10,13 @@
     <div class="actions">
         <Input Id="dock-browser-address" Class="address" Value="@Address" ValueChanged="Edit" Placeholder="https://…" />
         <Button Class="dock-browser-go" @onclick="Navigate">打开</Button>
+    </div>
+    <div class="presets">
+        <Button Class="browser-external" Variant="ButtonVariant.Secondary" @onclick="External">系统浏览器打开</Button>
+        @foreach (var preset in BrowserUrlValidator.DefaultPresets)
+        {
+            <Button @key="preset.Url" Class="browser-preset" Variant="ButtonVariant.Ghost" @onclick="() => Open(preset.Url)">@preset.Label</Button>
+        }
     </div>
     @if (Status is { } status)
     {
@@ -21,6 +30,7 @@
 <style>
     .browser { height: 100%; display: flex; flex-direction: column; gap: 6px; padding: 6px; }
     .actions { display: flex; align-items: center; gap: 4px; }
+    .presets { display: flex; flex-wrap: wrap; gap: 4px; }
     .address { flex: 1; min-width: 0; }
     .surface { flex: 1; min-height: 0; min-width: 0; }
 </style>
@@ -35,7 +45,37 @@
     private bool CanBack { get { _ = _version.Value; return Controller?.CanGoBack == true; } }
     private bool CanForward { get { _ = _version.Value; return Controller?.CanGoForward == true; } }
 
-    private void Edit(string value) => _address.Value = value;
+    public WorkspaceDesktop Desktop { get; set; } = null!;
+    private bool _addressEdited;
+    private void Edit(string value)
+    {
+        _addressEdited = true;
+        _address.Value = value;
+        _status.Value = null;
+    }
+
+    private Uri? Target()
+    {
+        var input = _address.Peek().Trim(' ');
+        if (WorkspaceDesktop.WebAddress(input) is { } uri) return uri;
+        _status.Value = "请输入完整的 HTTP 或 HTTPS 地址，请勿包含凭据、空格或控制字符";
+        return null;
+    }
+
+    private async void External()
+    {
+        if (Target() is not { } uri || Root?.Host?.Dispatcher is not { } dispatcher) return;
+        var address = _address.Peek();
+        _status.Value = null;
+        try { await Desktop.OpenWeb(uri.AbsoluteUri).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            dispatcher.Post(() =>
+            {
+                if (IsMounted && address == _address.Peek()) _status.Value = "外部打开失败 · " + ex.Message;
+            });
+        }
+    }
 
     public Action<WorkspaceBrowser>? Mounted { get; set; }
     protected override void OnMount() => Mounted?.Invoke(this);
@@ -48,20 +88,15 @@
 
     private void Navigate()
     {
-        var input = _address.Peek().Trim();
-        if (input.Length == 0) return;
-        if (!Uri.TryCreate(input, UriKind.Absolute, out var uri) || !Allowed(uri))
-        {
-            _status.Value = "请输入完整的 HTTP 或 HTTPS 地址";
-            return;
-        }
+        if (Target() is not { } uri) return;
         if (_controller.Peek() is not { } controller)
         {
             controller = new WebViewController();
             controller.NavigationStarting += args => args.Cancel = !Allowed(args.Uri);
             controller.NavigationCompleted += args =>
             {
-                if (args.IsSuccess && controller.Source is { } source) _address.Value = source.AbsoluteUri;
+                if (!IsMounted || _addressEdited) return;
+                if (args.IsSuccess && controller.Source is { } source && Allowed(source)) _address.Value = source.AbsoluteUri;
                 _status.Value = args.IsSuccess ? null : "页面加载失败";
                 _version.Value = _version.Peek() + 1;
             };
@@ -69,12 +104,13 @@
             _controller.Value = controller;
         }
         _status.Value = null;
+        _addressEdited = false;
         controller.Navigate(uri);
     }
 
     protected override void OnUnmount() => _controller.Peek()?.Dispose();
-    private static bool Allowed(Uri uri) => uri.IsAbsoluteUri && uri.Scheme is "https" or "http" && uri.Host.Length > 0;
-    private void Back() => _controller.Peek()?.GoBack();
-    private void Forward() => _controller.Peek()?.GoForward();
-    private void Reload() => _controller.Peek()?.Reload();
+    private static bool Allowed(Uri uri) => uri.IsAbsoluteUri && WorkspaceDesktop.WebAddress(uri.OriginalString) != null;
+    private void Back() { _addressEdited = false; _controller.Peek()?.GoBack(); }
+    private void Forward() { _addressEdited = false; _controller.Peek()?.GoForward(); }
+    private void Reload() { _addressEdited = false; _controller.Peek()?.Reload(); }
 }

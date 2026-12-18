@@ -35,6 +35,8 @@ public partial class ConversationWorkspacePage
         Add(files, "file.mention", "引用到输入框 (@)", t => Model.MentionFile(t.TargetId),
             t => !t.IsDirectory, () => Model.CanWriteDraft);
         bool LocalTarget(ContextMenuTarget t) => t.TargetId != null && t.Metadata?.GetValueOrDefault("workspace") == Model.Workspace;
+        Add(files, "file.default", "用默认应用打开", t => FileAction(DiskAction.Default, t.TargetId!, false),
+            t => !t.IsDirectory && LocalTarget(t), CanBrowse);
         Add(files, "file.editor", "在编辑器中打开", t => FileAction(DiskAction.Editor, t.TargetId!, t.IsDirectory), LocalTarget);
         Add(files, "file.reveal", "在文件管理器中显示", t => FileAction(DiskAction.Reveal, t.TargetId!, t.IsDirectory), LocalTarget);
         Add(files, "file.terminal", "在此目录打开终端", t => FileAction(DiskAction.Terminal, t.TargetId!, true),

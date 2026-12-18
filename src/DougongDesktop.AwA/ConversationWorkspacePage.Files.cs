@@ -2,7 +2,7 @@ using DougongDesktop.App.Services;
 
 namespace DougongDesktop.AwAFrontend;
 
-public enum DiskAction { Editor, Reveal, Terminal }
+public enum DiskAction { Editor, Reveal, Terminal, Default }
 
 public partial class ConversationWorkspacePage
 {
@@ -17,6 +17,11 @@ public partial class ConversationWorkspacePage
     {
         try
         {
+            if (action == DiskAction.Default && !directory)
+            {
+                LaunchDiskAction(() => Desktop.OpenDocument(workspace, relative));
+                return;
+            }
             var path = WorkspaceDesktop.Resolve(workspace, relative, directory);
             switch (action)
             {

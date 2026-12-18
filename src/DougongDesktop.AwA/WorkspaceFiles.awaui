@@ -8,6 +8,10 @@
             <text class="path">@(Directory?.Path is { Length: > 0 } path ? path : "工作区根目录")</text>
         }
     </div>
+    <div class="actions">
+        <Input Id="file-target" Class="target" Placeholder="路径:行:列 或当前文件行:列" Value="@_target.Value" ValueChanged="SetTarget" />
+        <Button Class="file-locate" Variant="ButtonVariant.Secondary" Disabled="@(Model.Opening || Model.Saving)" @onclick="Locate">定位</Button>
+    </div>
     @if (File is null && Directory is { Error: null } listing)
     {
         <div class="actions">
@@ -22,6 +26,7 @@
             <Button Class="dock-close-file" Variant="ButtonVariant.Secondary" Disabled="@Model.Saving" @onclick="RequestClose">返回文件列表</Button>
             <Button Class="dock-mention-file" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.MentionFile(file.Path)">引用到输入框</Button>
             <Button Class="file-editor" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Editor, file.Path, false)">编辑器打开</Button>
+            <Button Class="file-default" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || file.Error != null)" @onclick="() => FileAction(DiskAction.Default, file.Path, false)">默认应用打开</Button>
             <Button Class="file-reveal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Reveal, file.Path, false)">文件管理器</Button>
             <text class="path">@file.Path</text>
         </div>
@@ -39,25 +44,23 @@
         }
         else if (file.TextContent is { } text)
         {
-            @if (Editing && file.Truncated is null)
+            @if (!Editing && file.Truncated is null)
             {
-                <Textarea Class="dock-file-editor" Value="@Model.FileDraft" ValueChanged="Edit" Disabled="@Model.Saving" />
-                <Button Class="dock-save-file" Disabled="@(!CanSave)" @onclick="Model.SaveFile">保存文件</Button>
+                <Button Class="dock-edit-file" Variant="ButtonVariant.Secondary" @onclick="StartEditing">编辑</Button>
+            }
+            @if (!Editing && Model.Location == null && IsMarkdown(file.Path))
+            {
+                <Markdown Text="@text" IsPaced="false" />
             }
             else
             {
-                @if (file.Truncated is null)
-                {
-                    <Button Class="dock-edit-file" Variant="ButtonVariant.Secondary" @onclick="StartEditing">编辑</Button>
-                }
-                @if (IsMarkdown(file.Path))
-                {
-                    <Markdown Text="@text" IsPaced="false" />
-                }
-                else
-                {
-                    <text class="code">@text</text>
-                }
+                <CodeEditor @key="file.Path" Class="dock-file-editor" InlineStyle="height:320px;width:100%;" Text="@Model.FileDraft"
+                            LanguageId="@(DocumentPreviewClassifier.LanguageForPath(file.Path) ?? "plaintext")"
+                            IsReadOnly="@(!Editing || Model.Saving || file.Truncated != null)" OnReady="Ready" OnTextChanged="Edit" />
+            }
+            @if (Editing && file.Truncated is null)
+            {
+                <Button Class="dock-save-file" Disabled="@(!CanSave)" @onclick="Model.SaveFile">保存文件</Button>
             }
         }
         else if (file.IsBinary)
@@ -109,7 +112,7 @@
     .path { overflow-wrap: anywhere; color: var(--dg-muted); }
     .dock-file-entry { width: 100%; justify-content: flex-start; }
     .dock-file-editor { min-height: 230px; }
-    .code { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .target { flex: 1; min-width: 100px; }
 </style>
 
 @code {
@@ -146,12 +149,19 @@
         if (!ReferenceEquals(_imageFile, Model.File))
         {
             CancelClose();
+            if (Model.File?.Path != _imageFile?.Path)
+            {
+                _editor = null;
+                _shown = null;
+                if (Model.File == null && _imageFile != null) _target.Value = "";
+            }
             _imageFile = Model.File;
             _image = Model.File is { Base64Content: { } data }
                 ? new AwAUI.UI.Image { Source = ImageSource.FromBytes(Convert.FromBase64String(data)), Style = "width:100%;max-height:480px;object-fit:contain;" }
                 : null;
         }
         _version.Value = _version.Peek() + 1;
+        if (Model.Location != null && !ReferenceEquals(_shown, Model.Location)) Root?.RequestAfterLayout(Reveal);
     }
     private sealed record PendingClose(FileReadEvent File, string Text);
     private readonly State<PendingClose?> _discard = new((PendingClose?)null);
@@ -166,8 +176,31 @@
         if (_discard.Peek() is { } pending) Model.DiscardFile(pending.File, pending.Text);
         CancelClose();
     }
+    private readonly State<string> _target = new("");
+    private CodeEditor? _editor;
+    private ConversationWorkspace.FileLocation? _shown;
+    private void SetTarget(string value) => _target.Value = value;
+    private void Locate() => Model.LocateFile(_target.Peek());
+    private void Ready(CodeEditor editor)
+    {
+        _editor = editor;
+        _shown = null;
+        Root?.RequestAfterLayout(Reveal);
+    }
+
+    private void Reveal()
+    {
+        if (!IsMounted || _editor is not { IsMounted: true } editor || Model.Location is not { } location ||
+            ReferenceEquals(_shown, location) || Model.File?.Path != location.Path || editor.GetPosition() == null) return;
+        _shown = location;
+        editor.SetPosition(new AwA.Arc.Editor.TextPosition(location.Line, location.Column), "dougong.reveal");
+        if (editor.GetPosition() is { } actual) editor.RevealPositionInCenter(actual);
+        editor.FocusEditor();
+    }
+
     private void Edit(string value)
     {
+        if (!Editing || Model.Saving || Model.File is not { Truncated: null }) return;
         CancelClose();
         Model.FileDraft = value;
     }

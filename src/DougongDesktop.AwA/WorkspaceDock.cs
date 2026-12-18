@@ -90,7 +90,7 @@ public sealed partial class WorkspaceDock : Component
                     ? new Text("打开会话后查看参考资料")
                     : new TaskContextPage { ViewModel = session.Context }),
                 Pane("terminal", "终端", () => new WorkspaceTerminalPane { Terminals = Terminals() }),
-                Pane("browser", "浏览器", () => new WorkspaceBrowser { Mounted = browser => Browser = browser }),
+                Pane("browser", "浏览器", () => new WorkspaceBrowser { Desktop = Desktop, Mounted = browser => Browser = browser }),
                 ..Extensions.DockPanels.Select(panel => PluginPane(panel, key))
             ];
             layout = RestoreLayout(key, panes);

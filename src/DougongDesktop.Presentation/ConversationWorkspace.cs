@@ -251,11 +251,42 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
         ReadWorkspaceFile(path);
     }
 
-    private void ReadWorkspaceFile(string path)
+    public sealed record FileLocation(string Path, int Line, int Column);
+    public FileLocation? Location { get; private set; }
+
+    public void LocateFile(string input)
+    {
+        if (Opening || Saving || _deleting != null) return;
+        var raw = input.Trim();
+        // Prefix the current path so even a one-character filename is distinct from a drive letter.
+        if (File != null && raw.Length > 0 && raw.All(c => char.IsAsciiDigit(c) || c == ':'))
+            raw = "./" + File.Path + ":" + raw;
+        var (path, line, column) = Ui.Core.DocumentPreviewClassifier.ParseFileTarget(raw);
+        if (path.StartsWith("./", StringComparison.Ordinal)) path = path[2..];
+        if (line == null || path.Length == 0 || Path.IsPathRooted(path) || path.Contains(':') ||
+            path.IndexOfAny(['\0', '\r', '\n']) >= 0 || path.Split('/', '\\').Contains(".."))
+            FileStatus = "请输入工作区相对路径和行列，例如 src/main.cs:12:3 或 README.md#L5";
+        else if (File?.Path == path && File.TextContent != null)
+        {
+            Location = new(path, line.Value, column ?? 1);
+            FileStatus = File.Truncated;
+        }
+        else if (CanSave) FileStatus = "请先保存或放弃修改，再定位其他文件";
+        else if (!Connected) FileStatus = "请先连接引擎";
+        else
+        {
+            ReadWorkspaceFile(path, new(path, line.Value, column ?? 1));
+            return;
+        }
+        Notify();
+    }
+
+    private void ReadWorkspaceFile(string path, FileLocation? location = null)
     {
         Forget(_directoryRequest);
         _directoryRequest = null;
         CancelFileResponse();
+        Location = location;
         _fileRequest = Id();
         FileStatus = $"正在读取 {path}…";
         Send(new ReadFileCommand { RequestId = _fileRequest, Workspace = Workspace, Path = path });
@@ -517,6 +548,7 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
                 break;
             case FileReadEvent file when _fileRequest is not null && file.RequestId == _fileRequest:
                 _fileRequest = null;
+                if (Location?.Path != file.Path || file.TextContent == null) Location = null;
                 File = file;
                 FileDraft = file.TextContent ?? "";
                 FileStatus = file.Error ?? file.Truncated;
@@ -675,6 +707,7 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
         Forget(_fileRequest);
         _fileRequest = null;
         File = null;
+        Location = null;
         FileDraft = "";
         FileStatus = null;
     }
