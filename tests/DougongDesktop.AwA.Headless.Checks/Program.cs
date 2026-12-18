@@ -231,7 +231,13 @@ void CheckDecisionCards()
             Turns = [new TurnSnapshot("run", start, TurnStatus.Running, [])] } });
         Frame();
     }
+    void Key(PhysicalKey key, KeyModifiers mods = KeyModifiers.None)
+    {
+        window.TypeKey(key, mods);
+        Frame();
+    }
     Open("decisions");
+    Check(HasText("深度求索中，用时 1 秒"), "Missing running snapshot timer");
     var session = model.Current!;
     session.Draft = "保留草稿";
     var approval = new ApprovalRequestedEvent { Sequence = 2, Request = new("a", session.Id, "run", "call",
@@ -251,6 +257,7 @@ void CheckDecisionCards()
     Check(HasText("1 秒后过期"), "Request countdown did not update");
     clock.Advance(TimeSpan.FromSeconds(1));
     Frame();
+    Check(HasText("深度求索中，用时 2 秒"), "Waiting time excluded from turn");
     model.Approve("a", ApprovalDecision.AllowOnce);
     Check(!sent.OfType<RespondApprovalCommand>().Any() && HasText("请求已过期") && HasText("仅保存在本机") &&
         session.DecisionCount == 2, "Expired request was accepted or blocked the question");
@@ -262,12 +269,29 @@ void CheckDecisionCards()
     Pick("question-option", "表格");
     Fill("question-custom", "  补充  ");
     Open("other");
+    clock.Advance(TimeSpan.FromSeconds(3));
+    Frame();
     Check(model.CanWriteDraft && !HasText("选择格式"), "Another session inherited a pending question");
     Open("decisions");
     model.Apply(question);
     Frame();
     Check(HasText("选择格式") && HasText("已答 2 / 2") && session.DecisionCount == 2, "Question replay lost draft or tab");
-    Press("question-send");
+    Check(HasText("深度求索中，用时 5 秒"), "Switching sessions reset the run clock");
+    Click(Find(e => e.Id == "question-custom"));
+    window.HeadlessTextInput.Compose("候选");
+    Frame();
+    Check(host.Root.FocusManager.FocusedElement is InputElement { IsComposing: true }, "IME composition did not begin");
+    Key(PhysicalKey.Enter);
+    window.HeadlessTextInput.Compose("拼音");
+    Key(PhysicalKey.Escape);
+    window.HeadlessTextInput.CancelComposition();
+    Key(PhysicalKey.Enter, KeyModifiers.Shift);
+    window.SendKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Enter, KeyModifiers.None, true, 0, clock.Now, "Enter"));
+    Frame();
+    Check(!sent.OfType<RespondUserQuestionCommand>().Any(), "Composition or modified Enter answered a question");
+    Fill("question-custom", "  补充  ");
+    Key(PhysicalKey.Enter);
+    Key(PhysicalKey.NumpadEnter);
     var answer = sent.OfType<RespondUserQuestionCommand>().Single();
     Check(answer.Response.Answers is [var one, var two] && one.SelectedOptions.SequenceEqual(["本机"]) &&
         two.SelectedOptions.SequenceEqual(["文本", "表格"]) && two.CustomText == "补充", "Structured answers changed");
@@ -276,15 +300,46 @@ void CheckDecisionCards()
     model.TransportFailed(answer, "离线");
     Frame();
     Check(HasText("答复发送失败") && model.CanRespond, "Question cannot retry");
+    Click(Find(e => e.Id == "question-custom"));
+    Key(PhysicalKey.NumpadEnter);
+    Check(sent.OfType<RespondUserQuestionCommand>().Count() == 2, "Keypad Enter did not retry");
+    model.TransportFailed(sent.Last(), "重试");
+    Frame();
     Press("question-send");
+    Check(sent.OfType<RespondUserQuestionCommand>().Count() == 3, "Button retry stopped working after keyboard submission");
     model.Delivered(sent.Last());
     model.Apply(question);
     Frame();
     Check(session.Decision?.Id == "q2" && HasText("已答 0 / 2"), "Answer replayed or leaked into another request");
-    Press("question-cancel");
+    Pick("question-tab", "格式");
+    Fill("question-custom", "还缺一题");
+    Key(PhysicalKey.Enter);
+    Check(sent.OfType<RespondUserQuestionCommand>().Count() == 3, "Incomplete multi-question draft submitted");
+    Key(PhysicalKey.Escape);
     Check(sent.Last() is RespondUserQuestionCommand { Response.Cancelled: true }, "Cancellation lost");
+    model.TransportFailed(sent.Last(), "重试");
+    Frame();
+    Press("question-cancel");
+    Check(sent.OfType<RespondUserQuestionCommand>().Count() == 5 && sent.Last() is RespondUserQuestionCommand { Response.Cancelled: true },
+        "Button cancellation stopped working after keyboard cancellation");
     model.Delivered(sent.Last());
     model.Apply(approval with { Request = approval.Request with { RequestId = "deny", ExpiresAt = start.AddMinutes(1) } });
+    Frame();
+    Click(Find(e => e.Id == "session-query"));
+    Key(PhysicalKey.Escape);
+    var allow = Find(e => e.HasClass("allow-once"));
+    Check(allow.Focus(), "Could not focus approval");
+    Key(PhysicalKey.KeyK, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
+    Check(PaletteVisible(), "Palette failed to open above pending approval");
+    Key(PhysicalKey.Escape);
+    Check(!PaletteVisible(), "Escape did not close the topmost palette");
+    Check(!sent.OfType<RespondApprovalCommand>().Any(), "Escape in sidebar or palette rejected a pending request");
+    Find(e => e.HasClass("allow-once")).Focus();
+    Key(PhysicalKey.Escape);
+    Check(sent.Last() is RespondApprovalCommand { Response.Decision: ApprovalDecision.Deny },
+        "Escape on approval did not deny just this invocation");
+    model.Delivered(sent.Last());
+    model.Apply(approval with { Request = approval.Request with { RequestId = "stop", ExpiresAt = start.AddMinutes(1) } });
     Frame();
     Press("deny-stop");
     Check(sent.Last() is RespondApprovalCommand { Response.Decision: ApprovalDecision.DenyAndStop }, "Wrong approval decision");
@@ -294,7 +349,7 @@ void CheckDecisionCards()
     model.Apply(question with { Request = question.Request with { RequestId = "detached" } });
     model.ConfigureConnection(false, "连接已断开");
     Frame();
-    Check(session.DecisionCount == 0 && !HasText("选择目标"), "Disconnected request survived engine cancellation");
+    Check(!HasText("深度求索中，用时") && session.DecisionCount == 0 && !HasText("选择目标"), "Disconnected request survived engine cancellation");
     model.ConfigureConnection(true, "已重连");
     Open("stream");
     model.Apply(new ItemAddedEvent { Sequence = 7, SessionId = "stream", TurnId = "run",
@@ -308,6 +363,26 @@ void CheckDecisionCards()
     Check(model.Current!.Items[0].Item is ReasoningItem { IsStreaming: false } &&
         Find(e => e.HasClass("feedback-up")).IsAttached && Find(e => e.HasClass("branch-assistant")).IsAttached,
         "Turn end failed to finalize reasoning and reply");
+    Check(!HasText("深度求索中，用时"), "Timer survived completion");
+    var started = new TurnStartedEvent { Sequence = 10, SessionId = "stream", TurnId = "clock" };
+    model.Apply(started);
+    Frame();
+    clock.Advance(TimeSpan.FromMilliseconds(61090));
+    model.Apply(started);
+    Frame();
+    Check(HasText("深度求索中，用时 1 分 1 秒"), "Repeated turn start reset the clock or rounded duration");
+    clock.Advance(TimeSpan.FromSeconds(3600));
+    Frame();
+    Check(HasText("深度求索中，用时 1 小时 1 分 1 秒"), "Hour duration missing");
+    model.Apply(new TurnCompletedEvent { Sequence = 11, SessionId = "stream", TurnId = "clock", Status = TurnStatus.Failed });
+    Frame();
+    Check(!HasText("深度求索中，用时"), "Timer survived failure");
+    model.Apply(started with { TurnId = "cancel", Sequence = 12 });
+    Frame();
+    Check(HasText("深度求索中，用时 1 秒"), "Next run inherited the previous elapsed time");
+    model.Apply(new TurnCompletedEvent { Sequence = 13, SessionId = "stream", TurnId = "cancel", Status = TurnStatus.Cancelled });
+    Frame();
+    Check(!HasText("深度求索中，用时"), "Timer survived cancellation");
     var turns = Enumerable.Range(1, 60).Select(i => new TurnSnapshot("turn" + i, start, TurnStatus.Completed,
         [new UserMessageItem { Id = "prompt" + i, At = start, Text = "首条问题 " + i }])).ToArray();
     model.Open("many");
@@ -3378,7 +3453,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

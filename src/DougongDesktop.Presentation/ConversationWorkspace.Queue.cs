@@ -77,7 +77,7 @@ public sealed partial class ConversationWorkspace
         var advance = session.Stopping
             ? session.PriorityId != null && completed.Status is TurnStatus.Completed or TurnStatus.Cancelled
             : completed.Status == TurnStatus.Completed;
-        session.Complete(completed);
+        session.Complete(completed, DecisionClock.GetUtcNow());
         session.Stopping = false;
         session.PriorityId = null;
         if (advance) DispatchNext(session);

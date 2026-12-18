@@ -210,12 +210,41 @@ public partial class ConversationWorkspacePage
         if (pane == "files" && Model.File is null) Model.RefreshDirectory();
     }
 
+    private bool DecisionShortcut(PhysicalKey key, Element? focus)
+    {
+        if (key is not (PhysicalKey.Escape or PhysicalKey.Enter or PhysicalKey.NumpadEnter) || Active != null ||
+            Model.Current?.Decision is not { } decision || !Model.CanRespond) return false;
+
+        // Use the focused component and the exact queued request. A stale card must never
+        // dismiss the next request, even if the engine advances before the next frame.
+        for (var owner = focus?.Owner; owner != null; owner = owner.ParentComponent)
+        {
+            if (owner is ConversationApproval approval && ReferenceEquals(approval.Request, decision.Approval))
+            {
+                if (key != PhysicalKey.Escape) return false;
+                approval.Deny();
+                return true;
+            }
+            if (owner is ConversationQuestion question && ReferenceEquals(question.Request, decision.Question))
+            {
+                if (key == PhysicalKey.Escape) question.Cancel();
+                else if (focus?.Id == "question-custom") question.Answer();
+                else return false;
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void OnShortcut(KeyEvent e)
     {
         if (_palette.Peek() || e.DefaultPrevented || e.IsRepeat || HasBlockingOverlay) return;
+        var focus = Root?.FocusManager.FocusedElement;
+        if (focus is InputElement { IsComposing: true }) return;
         var key = e.PhysicalKey;
         var primary = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
-        if (WorkspaceActionsAvailable && e.Modifiers == KeyModifiers.None && NavigateResults(key))
+        if (WorkspaceActionsAvailable && e.Modifiers == KeyModifiers.None &&
+            (DecisionShortcut(key, focus) || NavigateResults(key)))
         {
             e.PreventDefault();
             e.StopPropagation();

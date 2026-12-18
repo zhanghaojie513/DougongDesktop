@@ -1,6 +1,6 @@
 # 会话工作台功能差异清单
 
-全面复检以 `409ceed` 为基线，后续增量更新至 P1-6，对照同一工作树中保留的 [Avalonia 主窗](../src/DougongDesktop.App/Views/MainWindow.cs)、[旧 Shell](../src/DougongDesktop.App/Shell)、[AwAUI 页面](../src/DougongDesktop.AwA)、[共享状态](../src/DougongDesktop.Presentation) 和[无头检查](../tests/DougongDesktop.AwA.Headless.Checks/Program.cs)。范围包括 11 个功能区域、13 组快捷键及 IPC 命令引用。清单按功能入口、剩余交互和平台验证分别记录。
+全面复检以 `409ceed` 为基线，后续增量更新至 P2 审批、提问键盘操作和回合计时，对照同一工作树中保留的 [Avalonia 主窗](../src/DougongDesktop.App/Views/MainWindow.cs)、[旧 Shell](../src/DougongDesktop.App/Shell)、[AwAUI 页面](../src/DougongDesktop.AwA)、[共享状态](../src/DougongDesktop.Presentation) 和[无头检查](../tests/DougongDesktop.AwA.Headless.Checks/Program.cs)。范围包括 11 个功能区域、13 组工作台快捷键、卡片局部快捷键及 IPC 命令引用。清单按功能入口、剩余交互和平台验证分别记录。
 
 P1-1 已接入独立智能体编队、主控摘要、成员和跨轮活动详情。P1-2 已接入上下文构成、消息双向定位与实时快照。P1-3 已接入三类泳道、范围框选、时长切换和批量折叠。P1-4 已接入行列定位、默认应用、浏览器预设及外部跳转。Windows、Linux 已接入默认麦克风录制，实体设备权限、拔插和录音质量列入平台实测。P2 已接入会话标签管理、市场快捷入口、插件创建引导、[临时提示与扩展菜单](awaui-migration.md#临时提示与扩展菜单)。
 
@@ -11,7 +11,7 @@ P1-1 已接入独立智能体编队、主控摘要、成员和跨轮活动详情
 | 窗口与标题栏 · AppShell | 新建、选择工作区、切换两栏、重连、进入设置和插件管理、命令面板、macOS 文件与编辑及视图菜单、[窗口位置与尺寸恢复、两栏宽度持久化、右栏最大化](awaui-migration.md#窗口与分栏布局)、[全窗文件拖放与反馈](awaui-migration.md#全窗拖放与附件草稿) | 见平台矩阵 |
 | 侧栏 · SidebarView | 会话列表、切换、标题和工作区即时过滤、主动搜索历史正文、命中片段、清除、归档三态筛选、恢复和撤销、会话管理与删除确认、[置顶、最近工作区和搜索结果键盘导航](awaui-migration.md#侧栏导航与文件操作)、工作区分组和树、手动排序、工作区重命名和移除确认、非当前会话的重命名、分叉和归档 | 已补待答标记、归档恢复和目标工作区的应用子菜单 |
 | 会话标题与操作 · MainWindow | 重命名改用标题下方表单，可取消。分叉等待匹配的打开事件。归档保留原配置文件字段，侧栏可撤销。命令面板支持复制整段会话 Markdown。会话管理支持 ZIP 对话导入、ZIP 与 JSONL 日志导出和结果提示、[更多操作与分类反馈](awaui-migration.md#会话轨迹与快捷操作)、[会话标签管理](awaui-migration.md#会话标签与插件创建) | 已接入归档提示和撤销 |
-| 消息流 · ConversationView、MessageActions | Markdown、加载更早消息、跟随最新、推理和工具详情展开、用户与助手消息复制、审批与提问、推理翻译、助手消息反馈与撤销、技能调用卡片、交付文件跳转、[单轮用量和会话上下文明细](awaui-migration.md#用量明细)、右键引用消息、[计划评审与指定消息分叉](awaui-migration.md#计划评审与指定消息分叉)、[阅读位置恢复、消息朗读和工具卡片](awaui-migration.md#阅读位置朗读和工具卡片) | 已补[审批提问与回合收尾](awaui-migration.md#审批提问与回合收尾)、[轮次导航与后台任务栏](awaui-migration.md#轮次导航与后台任务栏)。快捷键及计时见下文 |
+| 消息流 · ConversationView、MessageActions | Markdown、加载更早消息、跟随最新、推理和工具详情展开、用户与助手消息复制、审批与提问、推理翻译、助手消息反馈与撤销、技能调用卡片、交付文件跳转、[单轮用量和会话上下文明细](awaui-migration.md#用量明细)、右键引用消息、[计划评审与指定消息分叉](awaui-migration.md#计划评审与指定消息分叉)、[阅读位置恢复、消息朗读和工具卡片](awaui-migration.md#阅读位置朗读和工具卡片) | 已补[审批提问与回合收尾](awaui-migration.md#审批提问与回合收尾)、[轮次导航与后台任务栏](awaui-migration.md#轮次导航与后台任务栏)。[卡片快捷键和回合计时](awaui-migration.md#审批与提问快捷键及回合计时)已接入 |
 | 输入区 · Composer、GoalStripBar | 文本、附件多选与移除、仅发送附件、按会话保存草稿和恢复发送失败的附件、发送、停止、[运行中追加消息、排队和取消排队](awaui-migration.md#运行中追加消息与队列)、模型切换、推理强度、全局权限、技能补全、目标编辑及状态操作、会话压缩与自定义重点、进度和重试、语音录制与 WAV 转写、[智能体预设快捷切换、团队模式和内置斜杠命令](awaui-migration.md#智能体预设与内置命令) | 麦克风实测见平台矩阵 |
 | 扩展视图 · ConversationChromePanels、TrajectoryPanel | 会话正文、插件视图、参考资料预览与排除、任务交接与接续、项目决策与证据、后台任务输出与停止、子智能体取消和领取结果、自动化任务编辑与执行、执行会话跳转、[会话轨迹、泳道分析与交接](awaui-migration.md#会话轨迹与快捷操作)、[智能体编队](awaui-migration.md#智能体编队)、[DSH 上下文构成、消息定位和实时快照](awaui-migration.md#插件市场详情和上下文洞察) | 平台实测见下表 |
 | 文件与改动 · RightDock、DocumentPreviewPanel | 目录浏览、图片和 Markdown 预览、文本编辑保存、[行列定位与默认应用](awaui-migration.md#文件定位与浏览器)、改动列表和预览、引用到输入区、放弃编辑确认、[行内和并排差异、编辑器选择、文件管理器定位和目录终端](awaui-migration.md#差异阅读编辑器和目录终端) | 默认应用关联待实测 |
@@ -42,12 +42,15 @@ P1-1 已接入独立智能体编队、主控摘要、成员和跨轮活动详情
 
 ## 剩余验证与兼容性
 
-P1-5 已通过 AwAUI.Headless，覆盖获取候选、增删与排序、能力校验、保存失败重试、切换提供商和恢复内置目录。真实提供商接口、凭据读写及请求重试次数仍需联调。P1-6 已通过 AwAUI.Headless 和 macOS WKWebView 慢页停止、重定向与历史导航验证。下列差异仍需开发，不能用 IPC 命令覆盖率或平台复测代替。
+P1-5 已通过 AwAUI.Headless，覆盖获取候选、增删与排序、能力校验、保存失败重试、切换提供商和恢复内置目录。真实提供商接口、凭据读写及请求重试次数仍需联调。P1-6 已通过 AwAUI.Headless 和 macOS WKWebView 慢页停止、重定向与历史导航验证。本次 P2 已补齐上次复检列出的两项交互缺口。当前清单没有已知的待开发条目，跨平台实测仍见下表。
 
-| 顺序 | 旧版行为与当前差异 | 验收条件 |
+| 焦点所在位置 | 按键 | 行为 |
 | --- | --- | --- |
-| P2 审批和提问键盘操作 | `ApprovalCard`、`AskUserQuestionCard` 支持 Esc 拒绝或取消，完整答案可从自定义输入框按 Enter 提交。新卡片已提供按钮 | 仅处理焦点所在卡片，输入法组字、上层弹窗、超时或正在提交时不得误答 |
-| P2 回合用时 | `RunStatusLine` 统计扣除暂停的整轮耗时。当前工具耗时和请求倒计时无法反映整轮用时 | 用可控时钟复验等待答复、恢复、切换会话和结束时的累计值 |
+| 审批卡片 | Esc | 拒绝本次，不要求停止整轮 |
+| 提问卡片 | Esc | 取消当前提问 |
+| 自定义答案输入框 | Enter 或小键盘回车 | 所有题目已答完时提交 |
+
+卡片快捷键只作用于当前队首，组字中、按键自动重复、有修饰键、请求过期或提交中均不会通过这些快捷键答复。命令面板等上层界面优先处理退出。回合计时按旧版及 `run-clock-counts-waiting` 守卫计入等待答复的时间。当前 IPC 没有独立的回合暂停事件，目标暂停不会冻结正在进行的回合。
 
 全面复检时在独立代码快照上通过 Release 构建（0 警告、0 错误）、AwAUI.Headless、98 项架构检查、37 项任务交接检查、96 项 Avalonia 无头检查及 macOS 原生 WebView 脚本。旧端检查用于确认基线，未将其折算成新端覆盖率。
 

@@ -500,7 +500,7 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
             case TurnStartedEvent started:
                 foreach (var request in _pending.Values.OfType<StartTurnCommand>().Where(x => x.SessionId == started.SessionId).ToArray())
                     Forget(request.RequestId);
-                Get(started.SessionId).Start(started.TurnId);
+                Get(started.SessionId).Start(started.TurnId, DecisionClock.GetUtcNow());
                 break;
             case ItemAddedEvent added:
                 var addedSession = Get(added.SessionId);

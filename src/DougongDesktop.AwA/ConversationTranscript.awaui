@@ -44,6 +44,10 @@
                     }
                 </div>
             }
+            @if (WorkspaceVisible && Model.Connected && Session.Running && Session.TurnStartedAt is { } started)
+            {
+                <ConversationRunTime @key="started" StartedAt="@started" Clock="@Model.DecisionClock" />
+            }
             @if (Session.Diagnostic is { } diagnostic)
             {
                 <text class="muted">@diagnostic</text>

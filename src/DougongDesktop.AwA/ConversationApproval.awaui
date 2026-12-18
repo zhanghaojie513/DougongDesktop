@@ -28,6 +28,6 @@
     public bool Enabled { get; set; }
     private void Allow() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowOnce);
     private void AllowSession() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowForSession);
-    private void Deny() => Workspace.Approve(Request.RequestId, ApprovalDecision.Deny);
+    internal void Deny() => Workspace.Approve(Request.RequestId, ApprovalDecision.Deny);
     private void DenyAndStop() => Workspace.Approve(Request.RequestId, ApprovalDecision.DenyAndStop);
 }

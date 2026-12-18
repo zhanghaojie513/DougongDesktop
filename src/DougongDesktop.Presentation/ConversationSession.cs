@@ -23,6 +23,7 @@ public sealed partial class ConversationSession(string id)
     public string? Model { get; private set; }
     public bool Running { get; internal set; }
     internal string? ActiveTurn => _turn;
+    public DateTimeOffset? TurnStartedAt { get; private set; }
     internal List<QueuedMessage> Queue { get; } = [];
     public IReadOnlyList<QueuedMessage> Queued => Queue;
     public bool Stopping { get; internal set; }
@@ -112,7 +113,9 @@ public sealed partial class ConversationSession(string id)
             foreach (var item in turn.Items)
                 Put(turn.Id, item);
         }
-        var activeTurn = snapshot.Turns.LastOrDefault(turn => turn.Status == TurnStatus.Running)?.Id;
+        var active = Running ? snapshot.Turns.LastOrDefault(turn => turn.Status == TurnStatus.Running) : null;
+        var activeTurn = active?.Id;
+        TurnStartedAt = active?.StartedAt;
         if (Running && activeTurn is not null && (workspaceChanged || _turn != activeTurn))
             Context.SetRunning(true, activeTurn);
         if (!Running && _turn is { } finished)
@@ -126,7 +129,7 @@ public sealed partial class ConversationSession(string id)
         _turn = activeTurn;
     }
 
-    internal void Start(string turnId)
+    internal void Start(string turnId, DateTimeOffset now)
     {
         if (_turn == turnId) return;
         if (Approving is { } approval)
@@ -137,7 +140,8 @@ public sealed partial class ConversationSession(string id)
         Dispatching = null;
         SubmittedAttachments = null;
         SubmittedDraft = null;
-        Trajectory.OnTurnStarted(turnId, DateTimeOffset.UtcNow);
+        TurnStartedAt = now;
+        Trajectory.OnTurnStarted(turnId, now);
         _statuses[turnId] = TurnStatus.Running;
         RetainTurn(turnId);
         _turn = turnId;
@@ -178,9 +182,9 @@ public sealed partial class ConversationSession(string id)
         if (_itemIndices.TryGetValue(item.Id, out var index)) Put(_items[index].TurnId, item);
     }
 
-    internal void Complete(TurnCompletedEvent completed)
+    internal void Complete(TurnCompletedEvent completed, DateTimeOffset now)
     {
-        Trajectory.OnTurnCompleted(completed.TurnId, completed.Status, DateTimeOffset.UtcNow);
+        Trajectory.OnTurnCompleted(completed.TurnId, completed.Status, now);
         _statuses[completed.TurnId] = completed.Status;
         // A terminal event can arrive without a final non-streaming ItemUpdated event.
         if (completed.Status != TurnStatus.Running)
@@ -197,6 +201,7 @@ public sealed partial class ConversationSession(string id)
         }
         if (_turn != completed.TurnId) return;
         _turn = null;
+        TurnStartedAt = null;
         Running = false;
         Diagnostic = completed.Diagnostic ?? (completed.Status == TurnStatus.Cancelled ? "本轮已停止" : null);
         RetainTurn(null);

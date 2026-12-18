@@ -64,9 +64,9 @@
         Draft.ToggleOption(prompt.Id, option.Label, prompt.MultiSelect);
         Invalidate();
     }
-    private void Answer()
+    internal void Answer()
     {
         if (Draft.IsComplete(Request.Questions)) Workspace.Answer(Draft.BuildResponse(Request.RequestId, Request.Questions));
     }
-    private void Cancel() => Workspace.Answer(new(Request.RequestId, [], Cancelled: true, CancelReason: "用户取消"));
+    internal void Cancel() => Workspace.Answer(new(Request.RequestId, [], Cancelled: true, CancelReason: "用户取消"));
 }
