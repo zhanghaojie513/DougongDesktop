@@ -12,7 +12,7 @@ public partial class ConversationWorkspacePage
     private void BindComposer(ChatComposer composer) => _composer = composer;
     private ConversationSession? _dropTarget;
 
-    private bool DropBlocked => Panel != 0 || _palette.Peek() || _renaming != null || Root?.Overlay.Layers.Count > 0;
+    private bool DropBlocked => Panel != 0 || _palette.Peek() || _renaming != null || HasBlockingOverlay;
 
     private static bool LocalFile(Uri uri) => uri.IsAbsoluteUri && uri.IsFile && uri.IsLoopback;
 

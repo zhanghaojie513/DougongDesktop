@@ -1,6 +1,6 @@
 # Dougong Desktop 渐进迁移到 AwAUI
 
-本轮以提交 `6653359` 为盘点基线，使用 NuGet 的 AwAUI 0.2.20 和 AwA.Arc 0.1.11。AwA.Arc 的包名前缀是 `AwAUI.Arc`，C# 命名空间是 `AwA.Arc`。
+本轮以提交 `6653359` 为盘点基线，使用 NuGet 的 AwAUI 0.2.25 和 AwA.Arc 0.1.14。AwA.Arc 的包名前缀是 `AwAUI.Arc`，C# 命名空间是 `AwA.Arc`。
 
 参考 [AwAUI 编码规则](https://awaui.com/llms/rules.txt)、[Avalonia 迁移手册](https://awaui.com/llms/migration.txt)和 [TKCode.Arc → AwA.Arc 控件与设计令牌迁移对照指南](https://github.com/AwAUI/AwA.Arc/blob/main/docs/migration-from-tkcode-arc.md)。
 
@@ -279,7 +279,7 @@ AwAUI.Headless 使用模拟 IPC 验证版本匹配、无文档、Markdown 渲染
 
 [ArcExtensionHost](../src/DougongDesktop.AwA/ArcExtensionHost.cs)扫描插件目录的顶层 DLL 与安装清单目录。每个程序集最多一个入口。每个扩展使用独立的可回收加载上下文，宿主共享契约与 AwAUI 类型。卸载会撤销面板和菜单，释放实现了 `IDisposable` 的实例。重载时面板使用新的挂载标识，避免旧回调残留。加载上下文只隔离依赖，插件具有宿主进程的访问权限。
 
-菜单沿用 `IContextMenuContributor` 和 `ContextMenuRegistry`，支持条件、禁用、分组、优先级和快捷键提示。子菜单以带父级名称的扁平菜单项展示。助手 Markdown 通过捕获阶段打开 Arc 下拉菜单，其他目标使用 Arc ContextMenu。
+菜单沿用 `IContextMenuContributor` 和 `ContextMenuRegistry`，支持条件、禁用、分组、优先级和快捷键提示。子菜单按需加载，在同一位置逐层展开，见[临时提示与扩展菜单](#临时提示与扩展菜单)。助手 Markdown 通过捕获阶段打开 Arc 下拉菜单，其他目标使用 Arc ContextMenu。
 
 DSH 的 `conversation.view`、`sidebar.panellist`、`sidebar.right.pane.tab` 和 `plugins.bundle.config` 由 [DshSlotView](../src/DougongDesktop.AwA/DshSlotView.cs)接入。原插件的 Web 内容由 AwAUI WebView 显示，宿主只连接本机插件服务。桌面入口按运行平台显式注册 WebView 后端。同一插件槽位切换主题或会话时，宿主通过 `__DSH_HOST_UPDATE__` 更新页面。接口缺失或调用失败时，宿主按最新参数重新导航。
 
@@ -362,3 +362,13 @@ STOP_RUNNING_APPS=0 bash scripts/all-checks.sh
 `AwAUI.Headless` 覆盖组件布局、真实指针和文字输入、ViewModel 双向同步、Markdown 内容、CSS 主题解析、预览 IPC 请求、来源和预算显示、精确交接关联以及迟到响应隔离。会话检查覆盖发送、流式更新、停止、断线重连入口、文件预览、差异、计划、终端挂载、浏览器地址校验和跨会话标签恢复。设置与插件测试模拟 IPC 回复，并在临时目录实际搜索、安装、重载和卸载包含 UI 扩展的本地技能包，验证升级失败回滚和四类真实右键点击。原任务上下文集成测试继续验证共享逻辑与实际引擎事件的交互。旧 UI 与新切片的检查并入同一脚本。
 
 macOS arm64 的 NativeAOT 发布在现有 IPC 的反射 JSON 序列化处报 `IL2026`、`IL3050`。需要迁移 `ClientCommand`、`ServerEvent` 与嵌套多态类型到 `JsonSerializerContext`，保留现有判别器、键名、顺序和未知事件处理，并重新运行协议兼容检查。后续还需要在真实窗口验证系统 IME、剪贴板、文件选择、Dock 和 Linux/Windows 包；这些属于平台验证。
+
+## 临时提示与扩展菜单
+
+工作台与管理页共用 Arc `ToastStore`。复制、归档、设置保存和插件操作等结果在窗口顶部显示，同类提示更新时重新计时。默认 5 秒后关闭，悬停或聚焦时暂停，也可以按关闭按钮。归档提示支持撤销，超时后仍可从侧栏撤销。进行中的操作保留行内进度，系统通知继续使用独立的授权和偏好。
+
+提示层不拦截工作台快捷键、拖放和焦点恢复。提示清空时卸载 `ToastStack`，避免下一条提示沿用上一条的暂停状态，见 [AwA.Arc #15](https://github.com/AwAUI/AwA.Arc/issues/15)。
+
+扩展菜单沿用 Arc 右键菜单和下拉菜单的定位、外部点击关闭与焦点管理。点击父项、按右箭头或 Enter 打开下一层，点击返回项或按左箭头回到上层并聚焦原父项。上下方向键循环选择可用项，Home 和 End 跳到首尾，Enter 执行，Esc 关闭整个菜单。子项按需计算，最多展开六层。目标变化或扩展重载后旧菜单失效。
+
+无头检查使用 SampleAwAPlugin 的工作区菜单验证逐层展开、跳过禁用项、返回焦点、取消和目标传递。通过手动时钟验证提示在关闭后重新出现时正常到期。

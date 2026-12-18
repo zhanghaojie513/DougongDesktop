@@ -618,11 +618,23 @@ Check(save.Model == "model-next" && save.ProviderId == "test" && save.ApiKey is 
     "Editing a provider changed the stored key or lost the model");
 Reply(new ProviderConfigEvent { Sequence = 24, RequestId = save.RequestId, Config = config, Error = "地址不可用" });
 Check(HasText("地址不可用"), "Provider error missing");
+Element Notice() => Find(e => e.GetAttribute("data-slot") == "arc-toast");
+Click(Elements(Notice()).Single(e => e.IsFocusable));
+Check(!Elements(host.Root.RootElement).Any(e => e.GetAttribute("data-slot") == "arc-toast"), "Dismissed toast still visible");
 Press("provider-save");
 var retrySave = commands.OfType<UpdateProviderConfigCommand>().Last();
 Check(retrySave.Model == "model-next", "Failed save lost edits");
+var originalClock = host.Root.Clock;
+var noticeClock = new ManualUIClock();
+host.Root.Clock = noticeClock;
 Reply(new ProviderConfigEvent { Sequence = 25, RequestId = retrySave.RequestId, Saved = true, Config = config });
-Check(HasText("已保存"), "Provider update was not acknowledged");
+Check(Notice().TextContent?.Contains("已保存") == true, "Provider update was not acknowledged");
+Check(Find(e => e.GetAttribute("data-slot") == "arc-toast-stack").GetAttribute("data-paused") == "false",
+    "New notification inherited hover from the dismissed card");
+noticeClock.Advance(TimeSpan.FromSeconds(5));
+Frame();
+host.Root.Clock = originalClock;
+Check(!Elements(host.Root.RootElement).Any(e => e.GetAttribute("data-slot") == "arc-toast"), "Completed status did not expire");
 Press("admin-Appearance");
 Press("theme-Dark");
 Check(Theme() == "dark", "Management theme did not apply");
@@ -1066,6 +1078,40 @@ void Mark(Element target, string expected)
     ChooseContext(target, "在查看器中标记");
     Check(Find(e => e.HasClass("extension-bottom")).TextContent == "已选择 " + expected, "Incorrect context menu dispatch for " + expected + " actual " + Find(e => e.HasClass("extension-bottom")).TextContent);
 }
+void MenuKey(PhysicalKey key) => Shortcut(key, KeyModifiers.None);
+void FocusedRow(string text) => Check(host.Root.FocusManager.FocusedElement is { Role: Role.MenuItem } row &&
+    row.TextContent?.Contains(text) == true, $"Expected focus on {text}, found {host.Root.FocusManager.FocusedElement?.TextContent}");
+Click(Find(e => e.HasClass("workspace-path")), PointerButtons.Right);
+Check(!HasText("来源信息"), "Submenu was flattened");
+MenuKey(PhysicalKey.End);
+FocusedRow("查看目标字段");
+MenuKey(PhysicalKey.ArrowRight);
+FocusedRow("显示名称");
+MenuKey(PhysicalKey.ArrowDown);
+FocusedRow("来源信息");
+MenuKey(PhysicalKey.Enter);
+FocusedRow("菜单位置");
+MenuKey(PhysicalKey.ArrowLeft);
+FocusedRow("来源信息");
+MenuKey(PhysicalKey.ArrowRight);
+MenuKey(PhysicalKey.End);
+FocusedRow("目标标识");
+MenuKey(PhysicalKey.Enter);
+Check(HasText("标识 · /workspace"), "Nested action lost its target");
+Frame();
+Element WorkspaceMenuRow(string label) => Find(e => e.Role == Role.MenuItem && e.TextContent?.Contains(label) == true);
+Click(Find(e => e.HasClass("workspace-path")), PointerButtons.Right);
+Click(WorkspaceMenuRow("查看目标字段"));
+Click(WorkspaceMenuRow("返回 · 查看目标字段"));
+FocusedRow("查看目标字段");
+MenuKey(PhysicalKey.ArrowRight);
+MenuKey(PhysicalKey.Home);
+FocusedRow("返回");
+MenuKey(PhysicalKey.ArrowUp);
+FocusedRow("来源信息");
+MenuKey(PhysicalKey.Escape);
+Check(!Elements(host.Root.Overlay.Element).Any(e => e.Role == Role.Menu && e.GetAttribute("data-state") == "open") &&
+    HasText("标识 · /workspace"), "Escape did not cancel the submenu");
 Mark(Find(e => e.HasClass("workspace-path")), "sidebar.workspace · /workspace");
 Reply(new ItemAddedEvent { Sequence = 40, SessionId = "first", TurnId = "turn-1",
     Item = new AssistantMessageItem { Id = "answer-2", At = now, Text = "插件消息", IsStreaming = true } });
@@ -1275,7 +1321,7 @@ ChooseContext(SecondRow(), "归档会话");
 Check(!HasText(otherRename.Title) && new DesktopPreferences(sandbox.Settings).Archived.SetEquals(["second"]) &&
     workspace.Current == activeBeforeMenu && activeBeforeMenu.Draft == "保留当前会话草稿" &&
     commands.OfType<OpenSessionCommand>().Count() == opensBeforeMenu, "Background action switched or archived the active session");
-Press("session-undo");
+Click(Elements(Notice()).Single(e => e.IsFocusable && e.TextContent == "撤销"));
 Check(HasText(otherRename.Title) && !new DesktopPreferences(sandbox.Settings).Archived.Contains("second") &&
     workspace.Current == activeBeforeMenu, "Undo did not restore only the inactive row");
 activeBeforeMenu.Draft = "";
@@ -2985,7 +3031,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

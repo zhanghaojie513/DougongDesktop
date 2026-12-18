@@ -33,5 +33,19 @@ public sealed class SampleExtension : IAwAUiExtension, IContextMenuContributor
         yield return new("sample.inspect", ContextMenuSurfaces.Any, "在查看器中标记",
             target => _selection.Value = $"已选择 {target.Surface} · {target.TargetId}",
             IsEnabled: target => target.TargetId is not null);
+        const string workspace = ContextMenuSurfaces.SidebarWorkspace;
+        yield return new("sample.fields", workspace, "查看目标字段", _ => { }, Order: 200,
+            SubItemsProvider: _ =>
+            [
+                new("sample.name", workspace, "显示名称", t => _selection.Value = t.DisplayText ?? "",
+                    IsEnabled: t => !string.IsNullOrEmpty(t.DisplayText)),
+                new("sample.role", workspace, "消息角色", t => _selection.Value = t.Role ?? "",
+                    IsEnabled: t => t.Role != null),
+                new("sample.source", workspace, "来源信息", _ => { }, SubItemsProvider: _ =>
+                [
+                    new("sample.surface", workspace, "菜单位置", t => _selection.Value = "位置 · " + t.Surface),
+                    new("sample.id", workspace, "目标标识", t => _selection.Value = "标识 · " + t.TargetId)
+                ])
+            ]);
     }
 }

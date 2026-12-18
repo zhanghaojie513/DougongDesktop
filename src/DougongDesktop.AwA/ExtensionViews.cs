@@ -55,7 +55,6 @@ public sealed class ExtensionMenu : Component
 {
     public ArcExtensionHost Extensions { get; set; } = null!;
     public ContextMenuTarget? Target { get; set; }
-    private readonly State<bool> _open = new(false);
     private string _anchor = "";
     public NodeList Children { get; set; } = [];
 
@@ -73,44 +72,141 @@ public sealed class ExtensionMenu : Component
         Children = next.Children;
     }
 
+    private sealed record Level(List<ArcMenuItem> Items, Level? Parent = null, string? ParentId = null)
+    {
+        public HashSet<string> Branches { get; } = [];
+    }
+    private readonly State<Level?> _level = new((Level?)null);
+    private int _revision;
+    private ContextMenuTarget? _target;
+
+    protected override void OnUnmount() => Root!.Input.PreviewKeyDown -= Navigate;
+
+    private void ShowLevel(Level? level, string? focusId = null)
+    {
+        Root!.Input.PreviewKeyDown -= Navigate;
+        _level.Value = level;
+        if (level == null) return;
+        Root.Input.PreviewKeyDown += Navigate;
+        Root.RequestAfterLayout(() =>
+        {
+            if (!IsMounted || _level.Peek() != level) return;
+            var rows = Rows();
+            var index = Array.FindIndex(rows, row => row.Item.Id == focusId);
+            if (rows.Length > 0) rows[index >= 0 ? index : 0].Button.Focus();
+        });
+    }
+
+    private (Element Button, ArcMenuItem Item)[] Rows()
+    {
+        static IEnumerable<Element> Walk(Element node)
+        {
+            yield return node;
+            foreach (var child in node.Children)
+                foreach (var element in Walk(child)) yield return element;
+        }
+
+        if (_level.Peek() is not { } level) return [];
+        var menu = Walk(Root!.Overlay.Element).FirstOrDefault(e => e.Role == Role.Menu &&
+            e.HasClass("extension-context") && e.GetAttribute("data-state") == "open");
+        if (menu == null) return [];
+        return Walk(menu).Where(e => e.Role == Role.MenuItem)
+            .Zip(level.Items.Where(item => !item.IsSeparator), (button, item) => (Button: button, Item: item))
+            .Where(row => row.Item.IsEnabled).ToArray();
+    }
+
+    private void Navigate(KeyEvent e)
+    {
+        if (e.DefaultPrevented || e.Modifiers != KeyModifiers.None || _level.Peek() is not { } level) return;
+        var key = e.PhysicalKey;
+        if (key is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown or PhysicalKey.ArrowLeft or
+            PhysicalKey.ArrowRight or PhysicalKey.Home or PhysicalKey.End or PhysicalKey.Escape)) return;
+        var rows = Rows();
+        if (rows.Length == 0) return;
+        var index = Array.FindIndex(rows, row => row.Button == Root!.FocusManager.FocusedElement);
+        e.PreventDefault();
+        e.StopPropagation();
+        switch (key)
+        {
+            case PhysicalKey.Escape: ShowLevel(null); break;
+            case PhysicalKey.ArrowLeft:
+                if (level.Parent != null) ShowLevel(level.Parent, level.ParentId);
+                break;
+            case PhysicalKey.ArrowRight:
+                if (index >= 0 && rows[index].Item.Id is { } id && level.Branches.Contains(id)) rows[index].Item.OnClick?.Invoke();
+                break;
+            case PhysicalKey.Home: rows[0].Button.Focus(); break;
+            case PhysicalKey.End: rows[^1].Button.Focus(); break;
+            case PhysicalKey.ArrowDown: rows[(index + 1) % rows.Length].Button.Focus(); break;
+            case PhysicalKey.ArrowUp: rows[(index <= 0 ? rows.Length : index) - 1].Button.Focus(); break;
+        }
+    }
+
     protected override Node Build()
     {
         var revision = Extensions.Revision;
-        var items = new List<ArcMenuItem>();
+        if (_target != Target || _revision != revision)
+        {
+            if (_level.Peek() != null) ShowLevel(null);
+            _target = Target;
+            _revision = revision;
+        }
+        var root = new Level([]);
         if (Target is { } target)
         {
             foreach (var group in Extensions.Menus.ResolveGroups(target, ArcExtensionHost.Report))
             {
-                if (items.Count > 0) items.Add(ArcMenuItem.Separator());
+                if (root.Items.Count > 0) root.Items.Add(ArcMenuItem.Separator());
                 foreach (var resolved in group)
-                    Add(resolved.Contribution, resolved.Enabled, "", 0);
+                    Add(root, resolved.Contribution, resolved.Enabled, 0);
             }
 
-            void Add(ContextMenuContribution item, bool enabled, string prefix, int depth)
+            void Add(Level level, ContextMenuContribution item, bool enabled, int depth)
             {
-                if (depth > 6) return;
-                if (item.SubItemsProvider is { } children)
-                {
-                    try
+                var provider = item.SubItemsProvider;
+                if (provider != null) level.Branches.Add(item.Id);
+                enabled &= provider == null || depth < 6;
+                level.Items.Add(new ArcMenuItem(item.Id, item.Label, provider == null ? item.ShortcutText : "›",
+                    Danger: item.IsDanger, IsEnabled: enabled, OnClick: () =>
                     {
-                        foreach (var child in children(target).OrderBy(x => x.Order))
-                            if (child.When?.Invoke(target) != false)
-                                Add(child, enabled && child.IsEnabled?.Invoke(target) != false, prefix + item.Label + " › ", depth + 1);
-                    }
-                    catch (Exception ex) { ArcExtensionHost.Report(item.Id, ex); }
-                    return;
-                }
-                items.Add(new ArcMenuItem(item.Id, prefix + item.Label, item.ShortcutText, Danger: item.IsDanger,
-                    IsEnabled: enabled, OnClick: () =>
-                    {
-                        if (enabled && Extensions.Revision == revision)
+                        if (!enabled || !IsMounted || Extensions.Revision != revision || Target != target) return;
+                        if (provider == null)
+                        {
                             ContextMenuRegistry.ExecuteSafely(item, target, ArcExtensionHost.Report);
+                            return;
+                        }
+                        // Arc closes the controlled menu before invoking OnClick. Keep its anchor
+                        // and replace the rows in the same frame, including a pointer route back.
+                        var next = new Level([], level, item.Id);
+                        next.Items.Add(new ArcMenuItem("back/" + depth, "返回 · " + item.Label, "←",
+                            OnClick: () => ShowLevel(level, item.Id)));
+                        next.Items.Add(ArcMenuItem.Separator());
+                        try
+                        {
+                            foreach (var child in provider(target).OrderBy(x => x.Order))
+                            {
+                                try
+                                {
+                                    if (child.When?.Invoke(target) != false)
+                                        Add(next, child, child.IsEnabled?.Invoke(target) != false, depth + 1);
+                                }
+                                catch (Exception ex) { ArcExtensionHost.Report(child.Id, ex); }
+                            }
+                        }
+                        catch (Exception ex) { ArcExtensionHost.Report(item.Id, ex); }
+                        if (next.Items.Count == 2)
+                            next.Items.Add(new ArcMenuItem(Label: "没有可用操作", IsEnabled: false));
+                        ShowLevel(next, next.Items.Skip(2).FirstOrDefault(i => i.IsEnabled)?.Id);
                     }));
             }
         }
-        if (items.Count == 0) return new Div { Children = Children };
+        if (root.Items.Count == 0) return new Div { Children = Children };
+        var current = _level.Value;
+        var items = (current ?? root).Items;
+        void Changed(bool open) => ShowLevel(open ? root : null);
         if (Target?.Role != "assistant")
-            return new ContextMenu { Items = items, Children = Children };
+            return new ContextMenu { Class = "extension-context", Items = items, Children = Children,
+                Open = current != null, OpenChanged = Changed };
 
         // StreamMark consumes secondary pointer downs. Capture before the markdown surface
         // and anchor the same Arc menu at the pointer without interfering with left selection.
@@ -125,12 +221,12 @@ public sealed class ExtensionMenu : Component
                 e.PreventDefault();
                 var rect = element.GetBoundingClientRect();
                 _anchor = FormattableString.Invariant($"left:{e.Position.X - rect.X}px;top:{e.Position.Y - rect.Y}px;");
-                _open.Value = true;
+                ShowLevel(root);
             },
             Children = [..Children, new DropdownMenu
             {
                 Trigger = new Div { Style = "position:absolute;width:1px;height:1px;pointer-events:none;" + _anchor },
-                Items = items, Open = _open.Value, OpenChanged = value => _open.Value = value, SideOffset = 2
+                Class = "extension-context", Items = items, Open = current != null, OpenChanged = Changed, SideOffset = 2
             }]
         };
     }

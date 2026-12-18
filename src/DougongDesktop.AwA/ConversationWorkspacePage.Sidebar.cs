@@ -82,7 +82,8 @@ public partial class ConversationWorkspacePage
         try { save(); _sidebarError = null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
         {
-            _sidebarError = ex.Message;
+            if (_editPath == null) CommandNotice("无法保存侧栏设置：" + ex.Message);
+            else _sidebarError = ex.Message;
         }
         Refresh();
     }

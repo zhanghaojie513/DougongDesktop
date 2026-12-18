@@ -11,8 +11,11 @@ public partial class ConversationWorkspacePage
     private NativeMenu? _previousMenu;
     private readonly List<(NativeMenuItem Item, Func<bool> Enabled)> _menuStates = [];
 
+    private bool HasBlockingOverlay => Root?.Overlay.Layers.Any(layer =>
+        !layer.Children.Any(node => node.GetAttribute("data-slot") == "arc-toast-stack")) == true;
+
     private bool WorkspaceActionsAvailable => Panel == 0 && _renaming == null &&
-        Active?.Slot != ReservedSlots.Overlay && !_palette.Peek() && Root?.Overlay.Layers.Count == 0;
+        Active?.Slot != ReservedSlots.Overlay && !_palette.Peek() && !HasBlockingOverlay;
 
     internal void InstallMenu(NativeMenuBar bar)
     {

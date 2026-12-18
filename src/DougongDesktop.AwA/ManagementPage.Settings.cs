@@ -19,7 +19,7 @@ public sealed partial class ManagementPage
             Root?.Host?.Dispatcher is not { } dispatcher) return;
         var section = _section;
         _openingConfig = true;
-        if (_status == ConfigError) _status = "";
+        if (Notices.Peek().Any(n => n.Id == "management" && n.Title == ConfigError)) Notices.Dismiss("management");
         Refresh();
         string? error = null;
         try { await Desktop.OpenProviderConfig(path); }

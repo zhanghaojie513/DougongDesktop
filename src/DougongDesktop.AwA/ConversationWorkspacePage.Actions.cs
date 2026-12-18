@@ -48,7 +48,6 @@ public partial class ConversationWorkspacePage
 
     private string? _renaming;
     private readonly State<string> _title = new("");
-    private string? _archiveError;
     private string? _undoArchive;
     private bool Archived(string id) => Preferences.Archived.Contains(id);
     private string ArchiveLabel => Preferences.ArchiveFilter switch
@@ -67,13 +66,12 @@ public partial class ConversationWorkspacePage
         try
         {
             Preferences.SaveArchive(id, filter);
-            _archiveError = null;
             Refresh();
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            _archiveError = "无法保存归档设置：" + ex.Message;
+            CommandNotice("无法保存归档设置：" + ex.Message);
             Refresh();
             return false;
         }
@@ -88,6 +86,11 @@ public partial class ConversationWorkspacePage
         if (current && (Model.Saving || Model.CanSave)) return;
         if (!SaveArchive(id, Preferences.ArchiveFilter)) return;
         _undoArchive = id;
+        _notices.Show(new AwA.Arc.ToastOptions
+        {
+            Id = "archive", Title = "会话已归档", ActionLabel = "撤销",
+            OnAction = () => Restore(id)
+        });
         _sidebar.Value = true;
         SaveVisibility();
         if (current)
@@ -101,7 +104,7 @@ public partial class ConversationWorkspacePage
     private void Restore(string id)
     {
         if (!Archived(id) || !SaveArchive(id, Preferences.ArchiveFilter)) return;
-        if (_undoArchive == id) _undoArchive = null;
+        if (_undoArchive == id) { _undoArchive = null; _notices.Dismiss("archive"); }
     }
 
     private void StartRename() => RenameSession(Model.Current?.Id);
@@ -209,7 +212,7 @@ public partial class ConversationWorkspacePage
 
     private void OnShortcut(KeyEvent e)
     {
-        if (_palette.Peek() || e.DefaultPrevented || e.IsRepeat || Root?.Overlay.Layers.Count > 0) return;
+        if (_palette.Peek() || e.DefaultPrevented || e.IsRepeat || HasBlockingOverlay) return;
         var key = e.PhysicalKey;
         var primary = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
         if (WorkspaceActionsAvailable && e.Modifiers == KeyModifiers.None && NavigateResults(key))

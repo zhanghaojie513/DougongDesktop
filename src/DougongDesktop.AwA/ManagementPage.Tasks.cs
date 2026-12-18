@@ -86,7 +86,7 @@ public sealed partial class ManagementPage
         {
             _pending = resume.RequestId;
             _confirm = null;
-            Status("正在重新核验交接…");
+            Progress("正在重新核验交接…");
             Model.Resume(resume);
         }
         else Send(command);

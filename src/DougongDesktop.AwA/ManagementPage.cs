@@ -32,11 +32,25 @@ public sealed partial class ManagementPage : Component
     private ServerEvent? _data;
     private string? _pending;
     private string? _confirm;
-    private string _status = "";
+    public ToastStore Notices { get; set; } = new();
+    private string _progress = "";
     private bool Busy => _pending is not null || _nativeOperation is not null;
     private static string Id() => Guid.NewGuid().ToString("N");
     private void Refresh() => _version.Value = _version.Peek() + 1;
-    private void Status(string message) { _status = message; Refresh(); }
+    private void Progress(string message)
+    {
+        Notices.Dismiss("management");
+        _progress = message;
+        Refresh();
+    }
+
+    private void Status(string message)
+    {
+        _progress = "";
+        if (string.IsNullOrWhiteSpace(message)) Notices.Dismiss("management");
+        else Notices.Show(new ToastOptions { Id = "management", Title = message });
+        Refresh();
+    }
 
     protected override void OnMount()
     {
@@ -63,6 +77,7 @@ public sealed partial class ManagementPage : Component
 
     protected override void OnUnmount()
     {
+        Notices.Dismiss("management");
         StopPolling();
         BindTrace?.Invoke(null);
         Model.ManagementReply -= Receive;
@@ -128,7 +143,8 @@ public sealed partial class ManagementPage : Component
         _selection = null;
         _detail = null;
         _versions = null;
-        _status = "";
+        _progress = "";
+        Notices.Dismiss("management");
         if (section == Section.Notifications)
         {
             CheckNotifications();
@@ -180,7 +196,7 @@ public sealed partial class ManagementPage : Component
         if (_section == Section.ComputerUse) _cuaRequest = command;
         _pending = command.RequestId;
         if (command is InstallDshBundleCommand) _installing = command.RequestId;
-        Status("正在处理…");
+        Progress("正在处理…");
         Model.RequestManagement(command);
     }
 
@@ -199,7 +215,7 @@ public sealed partial class ManagementPage : Component
         if (_pending is null) return;
         if (reply is DshInstallProgressEvent progress && progress.TargetRequestId == _pending)
         {
-            Status(progress.Stage);
+            Progress(progress.Stage);
             return;
         }
         if (reply.RequestId != _pending) return;
@@ -298,7 +314,7 @@ public sealed partial class ManagementPage : Component
         return Box("dg-admin", Box("dg-admin-nav", [..nav]),
             Box("dg-admin-main",
                 Row(Heading(Titles[(int)_section]), Btn("刷新", () => Open(_section), "admin-refresh", disabled: Busy || Model.Opening)),
-                Note(_status),
+                Note(_progress),
                 Box("dg-admin-scroll", Box("dg-admin-stack", [..content]))));
     }
 

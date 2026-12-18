@@ -136,7 +136,7 @@ public sealed partial class ManagementPage
         if (Busy || Root?.Host?.Dispatcher is not { } dispatcher) return;
         var token = _nativeOperation = new();
         _confirm = null;
-        Status("正在处理…");
+        Progress("正在处理…");
         try
         {
             var result = await Task.Run(work).ConfigureAwait(false);

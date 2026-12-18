@@ -1,4 +1,5 @@
 using AwAUI.UI;
+using AwA.Arc;
 using DougongDesktop.Presentation;
 
 namespace DougongDesktop.AwAFrontend;
@@ -6,7 +7,7 @@ namespace DougongDesktop.AwAFrontend;
 public partial class ConversationWorkspacePage
 {
     private readonly State<bool> _palette = new(false);
-    private string? _commandNotice;
+    private readonly ToastStore _notices = new();
     private Element? _paletteOrigin;
     private static string ModifierLabel => OperatingSystem.IsMacOS() ? "⌘" : "Ctrl+";
     private static string PaletteLabel => $"命令 {ModifierLabel}K";
@@ -15,7 +16,7 @@ public partial class ConversationWorkspacePage
     {
         if (Panel != 0 || _renaming != null || Active?.Slot == DougongDesktop.Ui.Core.ReservedSlots.Overlay) return;
         _paletteOrigin = Root?.FocusManager.FocusedElement;
-        _commandNotice = null;
+        _notices.Clear();
         _palette.Value = true;
     }
 
@@ -27,7 +28,7 @@ public partial class ConversationWorkspacePage
         Root?.Host?.Dispatcher?.Post(() =>
         {
             if (IsMounted && !_palette.Peek() && Panel == 0 && !Model.Opening &&
-                Root?.Overlay.Layers.Count == 0 && origin is { IsAttached: true }) origin.Focus();
+                !HasBlockingOverlay && origin is { IsAttached: true }) origin.Focus();
         });
     }
 
@@ -85,7 +86,8 @@ public partial class ConversationWorkspacePage
         catch (Exception ex) { CommandNotice("外观设置保存失败：" + ex.Message); }
     }
 
-    private void CommandNotice(string message) { _commandNotice = message; Refresh(); }
+    private void CommandNotice(string message) =>
+        _notices.Show(new ToastOptions { Id = "workspace", Title = message });
 
     private async void CopySession()
     {

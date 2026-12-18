@@ -91,7 +91,7 @@ public sealed partial class ManagementPage
         }
         var operation = _nativeOperation = new object();
         _permission = null;
-        Status("正在检查通知权限…");
+        Progress("正在检查通知权限…");
         NotificationPermission? result = null;
         string status = "";
         try

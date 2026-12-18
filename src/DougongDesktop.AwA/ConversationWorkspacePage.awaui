@@ -34,10 +34,6 @@
                     <Button Class="session-mode" Variant="ButtonVariant.Ghost" @onclick="CycleMode">@ModeLabel</Button>
                     <Button Class="session-order" Variant="ButtonVariant.Ghost" @onclick="ToggleOrder">@OrderLabel</Button>
                 </div>
-                @if (_editPath == null && _sidebarError != null)
-                {
-                    <text class="wrap">@_sidebarError</text>
-                }
                 @if (Model.Query.Length > 0)
                 {
                     <Button Class="session-clear" Variant="ButtonVariant.Ghost" @onclick="ClearSearch">清除搜索</Button>
@@ -49,10 +45,6 @@
                 @if (Model.SearchResults?.HasMore == true)
                 {
                     <text class="muted">还有更多结果，请缩小搜索范围</text>
-                }
-                @if (_archiveError is { } error)
-                {
-                    <text class="wrap">@error</text>
                 }
                 @if (_undoArchive is { } archived)
                 {
@@ -141,10 +133,6 @@
                 <Button Class="open-palette" Variant="ButtonVariant.Ghost" @onclick="OpenPalette">@PaletteLabel</Button>
                 <Button Class="workspace-toggle-dock" Variant="ButtonVariant.Secondary" @onclick="ToggleDock">@DockLabel</Button>
             </div>
-            @if (_commandNotice is { } notice)
-            {
-                <text class="muted wrap">@notice</text>
-            }
             @if (Model.Current is { } selected && Active is null)
             {
                 <div class="session-actions">
@@ -227,9 +215,13 @@
             </div>
         }
     </div>
+    @if (_notices.Entries.Length > 0)
+    {
+        <ToastStack Store="@_notices" Position="ToastPosition.TopCenter" />
+    }
     @if (Panel != 0)
     {
-        <ManagementPage StartMarket="@(Panel == 8)" BindTrace="BindTrace" StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
+        <ManagementPage Notices="@_notices" StartMarket="@(Panel == 8)" BindTrace="BindTrace" StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
     }
     @if (_dropMessage.Value is { } dropMessage && !DropBlocked)
     {
@@ -425,7 +417,7 @@
     private void Deleted(string id)
     {
         if (Preferences.Pinned.Contains(id)) SetPinned(id, false);
-        if (_undoArchive == id) _undoArchive = null;
+        if (_undoArchive == id) { _undoArchive = null; _notices.Dismiss("archive"); }
         if (Archived(id)) SaveArchive(id, Preferences.ArchiveFilter);
     }
     private void OpenFleet() { ClosePanel(); ShowManagement(7); }
@@ -447,7 +439,7 @@
         _managementOrigin = null;
         Root?.RequestAfterLayout(() =>
         {
-            if (!IsMounted || Panel != 0 || Model.Opening || Active != null || Root?.Overlay.Layers.Count > 0) return;
+            if (!IsMounted || Panel != 0 || Model.Opening || Active != null || HasBlockingOverlay) return;
             if (origin is { IsAttached: true, IsFocusable: true } && origin.GetBoundingClientRect().Width > 0 && origin.Focus()) return;
             _composer?.FocusInput();
         });

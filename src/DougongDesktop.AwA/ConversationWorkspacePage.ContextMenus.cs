@@ -81,7 +81,11 @@ public partial class ConversationWorkspacePage
     {
         if (string.IsNullOrEmpty(text) || Root?.Host?.Dispatcher is not { } dispatcher) return;
         if (Root.Input.Clipboard is not { } clipboard) { CommandNotice("剪贴板不可用"); return; }
-        try { await clipboard.SetTextAsync(text); }
+        try
+        {
+            await clipboard.SetTextAsync(text);
+            dispatcher.Post(() => { if (IsMounted) CommandNotice("已复制到剪贴板"); });
+        }
         catch (Exception ex) { dispatcher.Post(() => { if (IsMounted) CommandNotice("复制失败：" + ex.Message); }); }
     }
 }
