@@ -15,58 +15,75 @@
             }
         </div>
     }
-    <div id="conversation-history" class="history" @ref="_history">
-        @if (FirstItem > 0)
-        {
-            <Button Class="conversation-earlier" Variant="ButtonVariant.Secondary" @onclick="LoadEarlier">加载更早</Button>
-        }
-        @foreach (var entry in VisibleRows())
-        {
-            <div @key="entry.Row.Item.Id" data-message="@entry.Row.Item.Id">
-                @if (entry.Header is { } header)
-                {
-                    <Button Class="work-toggle" Variant="ButtonVariant.Ghost" @onclick="() => ToggleWork(entry)">@header</Button>
-                    @if (entry.Preview is { } preview)
+    <div class="history-frame">
+        <div id="conversation-history" class="history" @ref="_history">
+            @if (FirstItem > 0)
+            {
+                <Button Class="conversation-earlier" Variant="ButtonVariant.Secondary" @onclick="LoadEarlier">加载更早</Button>
+            }
+            @foreach (var entry in VisibleRows())
+            {
+                <div @key="entry.Row.Item.Id" data-message="@entry.Row.Item.Id">
+                    @if (entry.Header is { } header)
                     {
-                        <text class="muted">@preview</text>
+                        <Button Class="work-toggle" Variant="ButtonVariant.Ghost" @onclick="() => ToggleWork(entry)">@header</Button>
+                        @if (entry.Preview is { } preview)
+                        {
+                            <text class="muted">@preview</text>
+                        }
                     }
-                }
-                @if (entry.Visible)
-                {
-                    <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(entry.Row.Item)">
-                        <ConversationMessage Policy="@Policy" ReadAloud="@ReadAloud" Speaking="@(SpeakingId == entry.Row.Item.Id)" Turn="@Session.UsageFor(entry.Row.TurnId)" Item="@entry.Row.Item" Session="@Session" Model="@Model" Revision="@Revision" />
-                    </ExtensionMenu>
-                    @if (Inspect != null && entry.Row.Item is AssistantMessageItem)
+                    @if (entry.Visible)
                     {
-                        <Button Class="context-inspect" Variant="ButtonVariant.Ghost" @onclick="() => Inspect?.Invoke(entry.Row.Item.Id)">查看上下文</Button>
+                        <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(entry.Row.Item)">
+                            <ConversationMessage Policy="@Policy" ReadAloud="@ReadAloud" Speaking="@(SpeakingId == entry.Row.Item.Id)" Turn="@Session.UsageFor(entry.Row.TurnId)" Item="@entry.Row.Item" Session="@Session" Model="@Model" Revision="@Revision" />
+                        </ExtensionMenu>
+                        @if (Inspect != null && entry.Row.Item is AssistantMessageItem)
+                        {
+                            <Button Class="context-inspect" Variant="ButtonVariant.Ghost" @onclick="() => Inspect?.Invoke(entry.Row.Item.Id)">查看上下文</Button>
+                        }
                     }
-                }
-            </div>
-        }
-        @if (Session.Diagnostic is { } diagnostic)
-        {
-            <text class="muted">@diagnostic</text>
-        }
+                </div>
+            }
+            @if (Session.Diagnostic is { } diagnostic)
+            {
+                <text class="muted">@diagnostic</text>
+            }
+        </div>
+        <ConversationTurnRail Session="@Session" History="@_history" Revision="@Revision" First="@FirstItem" Jump="@JumpTurn" />
     </div>
     @if (SpeechError is { } error)
     {
         <text class="muted" aria-live="polite">@error</text>
     }
+    @if (WorkspaceVisible && Session.Tasks.Jobs.TotalCount > 0)
+    {
+        <ConversationJobs @key="Session.Id" Model="@Model" Session="@Session" Revision="@Revision" />
+    }
     <ComposerTools Model="@Model" Session="@Session" Revision="@Revision" OnSkill="InsertSkill" />
     <div class="composer">
-        @foreach (var approval in Session.Approvals)
+        @if (Session.DecisionNotice is { } expired)
         {
-            <div @key="approval.RequestId">
-                <ConversationApproval Request="@approval" Workspace="@Model" />
+            <text aria-live="polite">@expired</text>
+        }
+        @if (Session.Decision is { } decision)
+        {
+            <div @key="decision.Id" class="decision">
+                <DecisionCountdown Model="@Model" ExpiresAt="@decision.ExpiresAt" Count="@Session.DecisionCount" />
+                @if (decision.Error is { } failure)
+                {
+                    <text aria-live="polite">@failure</text>
+                }
+                @if (decision.Approval is { } approval)
+                {
+                    <ConversationApproval Request="@approval" Workspace="@Model" Enabled="@Model.CanRespond" />
+                }
+                @if (decision.Question is { } question)
+                {
+                    <ConversationQuestion Request="@question" Workspace="@Model" Draft="@decision.Draft" Enabled="@Model.CanRespond" />
+                }
             </div>
         }
-        @if (Session.Question is { } question)
-        {
-            <div @key="question.RequestId">
-                <ConversationQuestion Request="@question" Workspace="@Model" />
-            </div>
-        }
-        @if (Model.VoiceEnabled && VoiceVisible)
+        @if (Model.VoiceEnabled && WorkspaceVisible)
         {
             <VoiceInput Model="@Model" Session="@Session" CreateRecorder="@CreateRecorder" />
         }
@@ -125,7 +142,7 @@
                 {
                     <Button Class="queue-interrupt" Variant="ButtonVariant.Secondary" @onclick="Interrupt">停止并发送</Button>
                 }
-                <Button Class="conversation-stop" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanWriteDraft || Session.Stopping)" @onclick="Model.Stop">@(Session.Stopping ? "正在停止…" : "停止本轮")</Button>
+                <Button Class="conversation-stop" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanStop)" @onclick="Model.Stop">@(Session.Stopping ? "正在停止…" : "停止本轮")</Button>
             }
             <Button Class="conversation-latest" Variant="ButtonVariant.Ghost" @onclick="FollowLatest">跳到最新</Button>
         </div>
@@ -150,8 +167,10 @@
 
 <style>
     .transcript { width: 100%; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+    .history-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; width: 100%; }
     .history { width: 100%; min-width: 0; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; padding: 16px; gap: 14px; }
     .composer { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--dg-border); max-height: 48%; overflow-y: auto; }
+    .decision { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
     .queue-header { display: flex; align-items: center; justify-content: space-between; }
     .attachments { display: flex; flex-direction: column; max-height: 104px; overflow-y: auto; }
     .attachment { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
@@ -166,7 +185,7 @@
     public ArcExtensionHost Extensions { get; set; } = null!;
     public Func<DougongDesktop.App.Platform.IVoiceRecorder> CreateRecorder { get; set; } = null!;
     public Action<string>? Inspect { get; set; }
-    public bool VoiceVisible { get; set; }
+    public bool WorkspaceVisible { get; set; }
     public ConversationSession Session { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;
     public int Revision

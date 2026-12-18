@@ -4,11 +4,10 @@ public sealed record ConversationRow(string TurnId, ConversationItem Item);
 
 public sealed record ReadingPosition(string ItemId, float Top, int PrecedingRows);
 
-public sealed class ConversationSession(string id)
+public sealed partial class ConversationSession(string id)
 {
     private readonly List<ConversationRow> _items = [];
     private readonly Dictionary<string, int> _itemIndices = new(StringComparer.Ordinal);
-    private readonly List<ApprovalRequest> _approvals = [];
     private string? _turn;
     private readonly Dictionary<string, TurnStatus> _statuses = new();
     public TurnStatus? StatusFor(string turnId) => _statuses.TryGetValue(turnId, out var status) ? status : null;
@@ -46,8 +45,6 @@ public sealed class ConversationSession(string id)
     } = "";
     public string? Diagnostic { get; internal set; }
     public IReadOnlyList<ConversationRow> Items => _items;
-    public IReadOnlyList<ApprovalRequest> Approvals => _approvals;
-    public UserQuestionRequest? Question { get; internal set; }
     public ConversationItem? LatestPlan { get; private set; }
     internal (string RequestId, string ItemId)? Approving { get; set; }
     public Dictionary<string, string> Reviews { get; } = new(StringComparer.Ordinal);
@@ -125,6 +122,7 @@ public sealed class ConversationSession(string id)
             Stopping = false;
             PriorityId = null;
         }
+        RetainTurn(Running ? activeTurn : null);
         _turn = activeTurn;
     }
 
@@ -141,6 +139,7 @@ public sealed class ConversationSession(string id)
         SubmittedDraft = null;
         Trajectory.OnTurnStarted(turnId, DateTimeOffset.UtcNow);
         _statuses[turnId] = TurnStatus.Running;
+        RetainTurn(turnId);
         _turn = turnId;
         Running = true;
         Diagnostic = null;
@@ -169,10 +168,8 @@ public sealed class ConversationSession(string id)
         }
         if (item is ToolCallItem tool && tool.Status != ToolCallStatus.AwaitingApproval)
         {
-            _approvals.RemoveAll(approval => approval.InvocationId == tool.InvocationId);
-            if (Question?.InvocationId == tool.InvocationId && tool.Status is
-                ToolCallStatus.Succeeded or ToolCallStatus.Failed or ToolCallStatus.Cancelled or ToolCallStatus.Rejected)
-                Question = null;
+            _decisions.RemoveAll(d => d.InvocationId == tool.InvocationId && (d.Approval != null ||
+                tool.Status is ToolCallStatus.Succeeded or ToolCallStatus.Failed or ToolCallStatus.Cancelled or ToolCallStatus.Rejected));
         }
     }
 
@@ -185,19 +182,24 @@ public sealed class ConversationSession(string id)
     {
         Trajectory.OnTurnCompleted(completed.TurnId, completed.Status, DateTimeOffset.UtcNow);
         _statuses[completed.TurnId] = completed.Status;
+        // A terminal event can arrive without a final non-streaming ItemUpdated event.
+        if (completed.Status != TurnStatus.Running)
+        {
+            for (int i = 0; i < _items.Count; ++i)
+            {
+                var row = _items[i];
+                if (row.TurnId != completed.TurnId) continue;
+                if (row.Item is AssistantMessageItem { IsStreaming: true } reply)
+                    _items[i] = row with { Item = reply with { IsStreaming = false } };
+                else if (row.Item is ReasoningItem { IsStreaming: true } reasoning)
+                    _items[i] = row with { Item = reasoning with { IsStreaming = false } };
+            }
+        }
         if (_turn != completed.TurnId) return;
         _turn = null;
         Running = false;
         Diagnostic = completed.Diagnostic ?? (completed.Status == TurnStatus.Cancelled ? "本轮已停止" : null);
-        _approvals.RemoveAll(approval => approval.TurnId == completed.TurnId);
-        if (Question?.TurnId == completed.TurnId) Question = null;
+        RetainTurn(null);
         Context.SetRunning(false, completed.TurnId);
-    }
-
-    internal void RemoveApproval(string requestId) => _approvals.RemoveAll(item => item.RequestId == requestId);
-
-    internal void AddApproval(ApprovalRequest approval)
-    {
-        if (!_approvals.Any(item => item.RequestId == approval.RequestId)) _approvals.Add(approval);
     }
 }

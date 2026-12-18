@@ -70,11 +70,17 @@
                                     <div @key="session.Id">
                                         @if (Archived(session.Id))
                                         {
-                                            <text class="wrap">@session.Title</text>
+                                            <ExtensionMenu Extensions="@Extensions" Target="@SessionTarget(session)">
+                                                <text class="wrap archived-title">@session.Title</text>
+                                            </ExtensionMenu>
                                             <Button Class="session-restore" Variant="ButtonVariant.Secondary" @onclick="() => Restore(session.Id)">取消归档</Button>
                                         }
                                         else
                                         {
+                                            @if (Model.NeedsResponse(session))
+                                            {
+                                                <Badge Variant="BadgeVariant.Danger">待答复</Badge>
+                                            }
                                             @if (Preferences.Pinned.Contains(session.Id))
                                             {
                                                 <text class="muted">已置顶</text>
@@ -182,7 +188,7 @@
                 @if (Model.Current is { } current)
                 {
                     <div @key="current.Id" class="conversation-body">
-                        <ConversationTranscript Inspect="@(ContextTab == null ? null : InspectMessage)" Policy="@Preferences.WorkDetail" Speak="@Desktop.Speak" ComposerReady="@BindComposer" CreateRecorder="@CreateRecorder" VoiceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
+                        <ConversationTranscript Inspect="@(ContextTab == null ? null : InspectMessage)" Policy="@Preferences.WorkDetail" Speak="@Desktop.Speak" ComposerReady="@BindComposer" CreateRecorder="@CreateRecorder" WorkspaceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
                     </div>
                 }
                 else
@@ -460,6 +466,7 @@
         DockVisible = Preferences.DockVisible;
         _dockMax.Value = Preferences.DockMaximized;
         RegisterContextMenus();
+        Extensions.Watch(Root?.Host, Preferences.PluginDirectory);
         Mounted?.Invoke(this);
         Root!.Input.PreviewKeyDown += OnShortcut;
         Preferences.Changed += Refresh;
@@ -480,6 +487,7 @@
     {
         foreach (var handle in _builtIns) handle.Dispose();
         _builtIns.Clear();
+        Extensions.Watch(null, null);
         RemoveMenu();
         Mounted?.Invoke(null);
         Root!.Input.PreviewKeyDown -= OnShortcut;

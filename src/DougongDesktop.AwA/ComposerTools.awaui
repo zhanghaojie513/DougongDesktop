@@ -64,7 +64,10 @@
                 <Input Id="composer-model-query" Placeholder="筛选服务商或模型" Value="@Filter" ValueChanged="FilterModels" />
                 @foreach (var model in Matches)
                 {
-                    <Button @key="ModelLabel(model)" Class="choose-model" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanCompose || model == Model.ActiveModel)" @onclick="() => PickModel(model)">@ModelLabel(model)</Button>
+                    <div @key="ModelLabel(model)">
+                        <Button Class="choose-model" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanCompose || model == Model.ActiveModel)" @onclick="() => PickModel(model)">@ModelLabel(model)</Button>
+                        <text class="hint">@Capabilities(model)</text>
+                    </div>
                 }
                 @if (!Matches.Any())
                 {
@@ -263,6 +266,9 @@
     }
     private IEnumerable<ModelInfo> Matches => Model.Models.Where(m => ModelLabel(m).Contains(Filter.Trim(), StringComparison.OrdinalIgnoreCase));
     private static string ModelLabel(ModelInfo m) => $"{m.ProviderId} · {m.DisplayName ?? m.Id}" + (m.DisplayName != null && m.Id != m.DisplayName ? $" ({m.Id})" : "");
+    private static string Capabilities(ModelInfo model) =>
+        $"上下文 {model.ContextWindow} · 最大输出 {model.MaxOutputTokens} tokens" +
+        (model.SupportsReasoning ? " · 推理" : "") + (model.SupportsImageInput ? " · 图片输入" : "");
     private void PickModel(ModelInfo model) { Model.SwitchModel(model); Close(); }
     private static string EffortClass(string key) => "effort-" + key;
     private static string EffortName(string? key) => key switch

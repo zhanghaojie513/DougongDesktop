@@ -56,6 +56,7 @@ public sealed partial class ManagementPage : Component
     {
         Root?.RequestAfterLayout(() => { if (IsMounted) _backButton.Current?.Focus(); });
         BindTrace?.Invoke(this);
+        Extensions.DirectoryChanged += DirectoryChanged;
         Model.ManagementReply += Receive;
         Model.Changed += ConnectionChanged;
         Open(StartMarket ? Section.Market : StartFleet ? Section.Fleet : StartTrajectory ? Section.Trajectory : StartAutomation ? Section.Automation : Sessions ? Section.Sessions : Tasks ? Section.Handoffs : Plugins ? Section.Installed : Route(SettingsRoute));
@@ -80,6 +81,7 @@ public sealed partial class ManagementPage : Component
         Notices.Dismiss("management");
         StopPolling();
         BindTrace?.Invoke(null);
+        Extensions.DirectoryChanged -= DirectoryChanged;
         Model.ManagementReply -= Receive;
         Model.Changed -= ConnectionChanged;
         _nativeOperation = null;

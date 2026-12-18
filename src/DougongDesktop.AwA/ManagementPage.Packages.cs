@@ -26,7 +26,12 @@ public sealed partial class ManagementPage
                 Confirm("install/" + entry.PackageId, "安装", () => InstallPackage(entry, directory))));
         content.Add(Row(Heading($"已加载 UI 扩展 · {Extensions.Loaded.Count}"),
             Btn("重新加载扩展", () => { Extensions.Reload(directory); Refresh(); }, "extensions-reload", disabled: Busy)));
-        foreach (var name in Extensions.Names) content.Add(Note(name));
+        foreach (var (name, extension) in Extensions.ActiveExtensions)
+            content.Add(Row(Note(name), Btn("卸载扩展", () =>
+            {
+                Extensions.Unload(extension);
+                Status("已卸载扩展，保留安装文件。重新加载后可恢复。");
+            }, "extension-unload", disabled: Busy)));
         foreach (var issue in Extensions.Diagnostics.Where(x => x.Status != ExtensionLoadStatus.Loaded))
             content.Add(Note($"{issue.AssemblyFile} · {issue.Reason}"));
         content.Add(Heading($"已安装原生包 · {_packages.Count}"));
@@ -44,8 +49,11 @@ public sealed partial class ManagementPage
             OnDispatcher(dispatcher, () =>
             {
                 EnsureActiveDirectory(directory);
-                if (!NuGetPluginInstaller.Uninstall(directory, id, Extensions))
-                    throw new IOException("卸载失败，请检查目录权限及文件占用");
+                Extensions.ChangePackages(() =>
+                {
+                    if (!NuGetPluginInstaller.Uninstall(directory, id, Extensions))
+                        throw new IOException("卸载失败，请检查目录权限及文件占用");
+                });
             });
             return Task.FromResult(NuGetPluginInstaller.ListInstalled(directory));
         }, packages => { _packages = packages; Status("已卸载"); });
@@ -61,6 +69,13 @@ public sealed partial class ManagementPage
             catch (Exception ex) { completion.SetException(ex); }
         });
         completion.Task.GetAwaiter().GetResult();
+    }
+
+    private void DirectoryChanged()
+    {
+        if (_section != Section.Packages) return;
+        if (!Busy) ReadPackages("插件目录已更新");
+        else Refresh();
     }
 
     private void ReadPackages(string message = "") => RunPackageOperation(
@@ -121,7 +136,7 @@ public sealed partial class ManagementPage
             using var installer = new NuGetPluginInstaller(activate: action => OnDispatcher(dispatcher, () =>
             {
                 EnsureActiveDirectory(directory);
-                action();
+                Extensions.ChangePackages(action);
             }));
             var result = entry.LocalPackagePath is { } path
                 ? installer.InstallFromNupkgFile(path, directory, loader: Extensions, expectedPackageId: entry.PackageId, expectedVersion: entry.Version)

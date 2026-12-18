@@ -28,7 +28,7 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
     public string Status { get; private set; } = "正在连接引擎…";
     public bool Connected { get; private set; }
     public bool Opening => _opening is not null || _deleting != null;
-    public bool CanCompose => Connected && !Opening && !Configuring && Current is { Running: false, Compaction: not { Pending: true } };
+    public bool CanCompose => Connected && !Opening && !Configuring && Current is { Running: false, Decision: null, Compaction: not { Pending: true } };
     public DirectoryListedEvent? Directory { get; private set; }
     public FileReadEvent? File { get; private set; }
     public string FileDraft
@@ -55,6 +55,8 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
             foreach (var request in _pending.Values.ToArray())
                 Reject(request, status);
             _pending.Clear();
+            // IpcServer denies approvals and cancels questions on disconnect.
+            foreach (var session in _sessions.Values) session.RetainTurn(null);
             Voice = null;
             VoiceEnabled = false;
             CancellingVoice = false;
@@ -209,25 +211,10 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
 
     public void Stop()
     {
-        if (!Connected || Current is not { Running: true, Stopping: false, ActiveTurn: not null } session) return;
+        if (!CanStop || Current is not { } session) return;
         session.Stopping = true;
         Send(new CancelTurnCommand { RequestId = Id(), SessionId = session.Id });
         Notify();
-    }
-
-    public void Approve(string requestId, ApprovalDecision decision)
-    {
-        if (!Connected || Current is not { } session ||
-            !session.Approvals.Any(item => item.RequestId == requestId) ||
-            _pending.Values.OfType<RespondApprovalCommand>().Any(item => item.Response.RequestId == requestId)) return;
-        Send(new RespondApprovalCommand { RequestId = Id(), Response = new(requestId, decision, null) });
-    }
-
-    public void Answer(UserQuestionResponse response)
-    {
-        if (!Connected || Current?.Question?.RequestId != response.RequestId ||
-            _pending.Values.OfType<RespondUserQuestionCommand>().Any(item => item.Response.RequestId == response.RequestId)) return;
-        Send(new RespondUserQuestionCommand { RequestId = Id(), Response = response });
     }
 
     public void Browse(string path)
@@ -529,11 +516,11 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
                 FinishTurn(completed);
                 RefreshSessions();
                 break;
-            case ApprovalRequestedEvent approval:
-                Get(approval.Request.SessionId).AddApproval(approval.Request);
+            case ApprovalRequestedEvent { Request: var a }:
+                Get(a.SessionId).AddDecision(new(a.RequestId, a.TurnId, a.InvocationId, a.ExpiresAt, a, null));
                 break;
-            case UserQuestionRequestedEvent question:
-                Get(question.Request.SessionId).Question = question.Request;
+            case UserQuestionRequestedEvent { Request: var q }:
+                Get(q.SessionId).AddDecision(new(q.RequestId, q.TurnId, q.InvocationId, q.ExpiresAt, null, q));
                 break;
             case TaskContextEvent context:
                 Get(context.SessionId).Context.Apply(context);
@@ -592,14 +579,8 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
             case CancelTurnCommand:
                 Forget(command.RequestId);
                 break;
-            case RespondApprovalCommand approval when _pending.Remove(command.RequestId):
-                foreach (var session in _sessions.Values) session.RemoveApproval(approval.Response.RequestId);
-                Notify();
-                break;
-            case RespondUserQuestionCommand answer when _pending.Remove(command.RequestId):
-                foreach (var session in _sessions.Values)
-                    if (session.Question?.RequestId == answer.Response.RequestId)
-                        session.Question = null;
+            case RespondApprovalCommand or RespondUserQuestionCommand when _pending.Remove(command.RequestId):
+                foreach (var session in _sessions.Values) session.RemoveDecision(ResponseId(command)!);
                 Notify();
                 break;
         }
@@ -621,6 +602,13 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
     private void Reject(ClientCommand command, string error)
     {
         if (_pluginDraft?.Request == command.RequestId) _pluginDraft = null;
+        if (ResponseId(command) is { } responseId)
+        {
+            foreach (var session in _sessions.Values)
+                if (session.Decision is { } decision && decision.Id == responseId)
+                    decision.Error = "答复发送失败，请重试 · " + error;
+            return;
+        }
         if (TaskSession(command) != null) { TaskFailed(command, error); return; }
         switch (command)
         {
@@ -737,7 +725,11 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
         if (requestId is not null) _pending.Remove(requestId);
     }
 
-    private void Notify() => Changed?.Invoke();
+    private void Notify()
+    {
+        if (Current is { Decision: not null } session) session.ExpireDecisions(DecisionClock.GetUtcNow());
+        Changed?.Invoke();
+    }
     private static string Id() => Guid.NewGuid().ToString("N");
     private static string RelativeParent(string path)
     {

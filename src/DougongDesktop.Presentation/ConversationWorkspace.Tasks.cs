@@ -31,6 +31,16 @@ public sealed partial class ConversationWorkspace
         Notify();
     }
 
+    public void PollJobs(ConversationSession session)
+    {
+        if (Current != session || !Connected || Opening || session.Tasks.JobError != null) return;
+        var jobs = session.Tasks.Jobs;
+        if (jobs.RunningCount > 0 || session.Running) ListJobs();
+        foreach (var entry in jobs.Entries)
+            if (entry.IsExpanded && (entry.Info.State == BackgroundJobState.Running || entry.Cursor < entry.Info.NextCursor))
+                ReadOutput(entry.Info.Id);
+    }
+
     public void ListJobs() => JobAction(null);
     public void StopJob(string id) => JobAction(id);
     private void JobAction(string? stop)

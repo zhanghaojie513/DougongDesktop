@@ -6,7 +6,7 @@ public sealed partial class ConversationWorkspace
 {
     // Only allow follow-ups once the engine has acknowledged the current turn.
     public bool CanWriteDraft => CanCompose || Connected && !Opening && !Configuring &&
-        Current is { Running: true, ActiveTurn: not null };
+        Current is { Running: true, Decision: null, ActiveTurn: not null };
 
     private bool Enqueue(ConversationSession session, string text, bool interrupt)
     {
@@ -50,7 +50,7 @@ public sealed partial class ConversationWorkspace
 
     private void DispatchNext(ConversationSession session)
     {
-        if (!Connected || session.Running || session.Queue.Count == 0 || Configuring ||
+        if (!Connected || session.Running || session.Decision != null || session.Queue.Count == 0 || Configuring ||
             session.Compaction is { Pending: true }) return;
         var item = session.Queue[0];
         if (item.Attachments.Any(path => !System.IO.File.Exists(path) && !System.IO.Directory.Exists(path)))

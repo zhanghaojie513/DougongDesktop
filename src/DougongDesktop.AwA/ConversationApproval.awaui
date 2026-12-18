@@ -1,22 +1,31 @@
 <Card>
     <CardHeader><CardTitle>审批 · @Request.ToolName</CardTitle></CardHeader>
     <CardContent>
-        <text>@Request.Summary</text>
-        <text>@Request.ArgumentsJson</text>
+        @if (Request.MayHaveIrreversibleEffects)
+        {
+            <Badge Variant="BadgeVariant.Danger">此操作可能无法撤销</Badge>
+        }
+        <text class="summary">@Request.Summary</text>
+        <div class="arguments">
+            <text class="summary">@Request.ArgumentsJson</text>
+        </div>
         <div class="approval-actions">
-            <Button @onclick="Allow">仅允许本次</Button>
-            <Button Variant="ButtonVariant.Secondary" @onclick="AllowSession">本会话允许</Button>
-            <Button Variant="ButtonVariant.Secondary" @onclick="Deny">拒绝</Button>
-            <Button Variant="ButtonVariant.Secondary" @onclick="DenyAndStop">拒绝并停止</Button>
+            <Button Class="allow-once" Disabled="@(!Enabled)" @onclick="Allow">仅允许本次</Button>
+            <Button Class="allow-session" Disabled="@(!Enabled)" Variant="ButtonVariant.Secondary" @onclick="AllowSession">本会话允许</Button>
+            <Button Class="deny-once" Disabled="@(!Enabled)" Variant="ButtonVariant.Secondary" @onclick="Deny">拒绝</Button>
+            <Button Class="deny-stop" Disabled="@(!Enabled)" Variant="ButtonVariant.Danger" @onclick="DenyAndStop">拒绝并停止</Button>
         </div>
     </CardContent>
 </Card>
 <style>
+    .arguments { max-height: 120px; overflow-y: auto; }
+    .summary { overflow-wrap: anywhere; }
     .approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 </style>
 @code {
     public ApprovalRequest Request { get; set; } = null!;
     public ConversationWorkspace Workspace { get; set; } = null!;
+    public bool Enabled { get; set; }
     private void Allow() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowOnce);
     private void AllowSession() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowForSession);
     private void Deny() => Workspace.Approve(Request.RequestId, ApprovalDecision.Deny);

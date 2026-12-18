@@ -21,7 +21,16 @@ public partial class ConversationTranscript
         StopReading();
     }
 
-    private void OnScroll(ScrollEvent e) => CaptureReading();
+    private double? _restoredOffset;
+
+    private void OnScroll(ScrollEvent e)
+    {
+        // A programmatic scroll may notify before the row transforms catch up.
+        // Retain its explicit anchor until the user moves away from the target.
+        if (_restoredOffset is { } offset && _scroll != null && Math.Abs(offset - _scroll.OffsetY) < 0.5) return;
+        _restoredOffset = null;
+        CaptureReading();
+    }
 
     private void CaptureReading()
     {
@@ -54,16 +63,30 @@ public partial class ConversationTranscript
         {
             var delta = row.GetBoundingClientRect().Y - history.GetBoundingClientRect().Y - position.Top;
             if (Math.Abs(delta) > 0.5)
-                _ = _scroll.ScrollTo(0, _scroll.OffsetY + delta, ScrollAnimation.Instant);
-            CaptureReading();
+            {
+                var target = Math.Clamp(_scroll.OffsetY + delta, 0, _scroll.MaxOffset.Y);
+                _restoredOffset = target;
+                _ = _scroll.ScrollTo(0, target, ScrollAnimation.Instant);
+                Session.Reading = position;
+            }
         }
         else FollowLatest();
+    }
+
+    private void JumpTurn(string id)
+    {
+        if (!IsMounted || Session.IndexOf(id) < 0) return;
+        Session.Reading = new(id, 0, 2);
+        Session.RevealItem = id;
+        Invalidate();
+        Root?.RequestAfterLayout(RestoreReading);
     }
 
     private void FollowLatest()
     {
         if (!IsMounted || _scroll == null) return;
         Session.Reading = null;
+        _restoredOffset = null;
         _ = _scroll.ScrollTo(0, _scroll.MaxOffset.Y, ScrollAnimation.Instant);
     }
 

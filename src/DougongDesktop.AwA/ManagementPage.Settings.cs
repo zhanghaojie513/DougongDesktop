@@ -162,6 +162,11 @@ public sealed partial class ManagementPage
         var profiles = config.Profiles ?? [];
         var selected = profiles.FirstOrDefault(x => x.ProviderId == _profile);
         content.Add(Note(config.IsConfigured ? $"当前使用 {config.ActiveProviderId} · {config.Model}" : "尚未配置模型服务"));
+        var source = selected?.ApiKeySource ?? (_profile == config.ActiveProviderId ? config.ApiKeySource : null);
+        var sourceLabel = source switch { "env" => "环境变量", "local" => "本地配置", _ => "未配置" };
+        content.Add(Note("密钥来源 · " + sourceLabel));
+        if (config.ContextWindowTokens > 0 || config.MaxOutputTokens > 0)
+            content.Add(Note($"当前模型 · 上下文 {config.ContextWindowTokens} · 最大输出 {config.MaxOutputTokens} tokens"));
         var choices = new List<Node>();
         foreach (var profile in profiles)
             choices.Add(Btn(profile.DisplayName ?? profile.ProviderId, () => Edit(profile.ProviderId,

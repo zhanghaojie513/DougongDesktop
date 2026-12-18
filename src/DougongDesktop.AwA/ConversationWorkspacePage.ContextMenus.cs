@@ -57,6 +57,20 @@ public partial class ConversationWorkspacePage
         Add(ContextMenuSurfaces.SidebarWorkspace, "workspace.remove", "从侧栏移除", t => EditFolder(t.TargetId!, true), Known);
         Add(sessions, "session.move-up", "上移会话", t => MoveSession(t.TargetId!, -1), t => Neighbor(t.TargetId, -1) != null);
         Add(sessions, "session.move-down", "下移会话", t => MoveSession(t.TargetId!, 1), t => Neighbor(t.TargetId, 1) != null);
+        _builtIns.Add(Extensions.Menus.Register(new("builtin.session.open-in-app", sessions, "在应用中打开", _ => { },
+            Priority: 100, Origin: SlotOccupantOrigin.BuiltIn,
+            When: target => target.Metadata?.GetValueOrDefault("workspace") is { Length: > 0 } path &&
+                Path.IsPathFullyQualified(path) && Directory.Exists(path) && Desktop.Applications().Count > 0,
+            SubItemsProvider: target => Desktop.Applications().Select((app, index) =>
+                new ContextMenuContribution("builtin.session.open-in-app." + app.Id, sessions, app.Label, _ =>
+                {
+                    if (!IsMounted || target.Metadata?.GetValueOrDefault("workspace") is not { } path ||
+                        !Model.Sessions.Any(s => s.Id == target.TargetId && s.Workspace == path)) return;
+                    var result = Desktop.OpenWorkspace(app.Id, path);
+                    if (!result.Ok) CommandNotice(result.ErrorMessage ?? "无法打开工作区");
+                }, Order: index, Origin: SlotOccupantOrigin.BuiltIn)).ToArray())));
+        Add(sessions, "session.restore", "取消归档", t => Restore(t.TargetId!),
+            t => t.TargetId != null && Archived(t.TargetId));
         Add(sessions, "session.copy-id", "复制会话 ID", t => CopyText(t.TargetId));
         Add(sessions, "session.pin", "置顶会话", t => SetPinned(t.TargetId!, true),
             t => t.TargetId is { } id && !Preferences.Pinned.Contains(id));

@@ -115,12 +115,7 @@ public sealed partial class ManagementPage
                     {
                         if (token.IsCancellationRequested || Model.Current is not { } session ||
                             session.Id != _sessionId || !Model.Connected || Model.Opening) return;
-                        var tasks = session.Tasks;
-                        if (tasks.JobError != null) return;
-                        if (tasks.Jobs.RunningCount > 0 || session.Running) Model.ListJobs();
-                        foreach (var entry in tasks.Jobs.Entries)
-                            if (entry.IsExpanded && (entry.Info.State == BackgroundJobState.Running || entry.Cursor < entry.Info.NextCursor))
-                                Model.ReadOutput(entry.Info.Id);
+                        Model.PollJobs(session);
                     });
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }

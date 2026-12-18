@@ -1,0 +1,94 @@
+@using DougongDesktop.Ui.Core
+<div class="job-bar">
+    <div class="job-actions">
+        <Button Class="tray-toggle" Variant="ButtonVariant.Ghost" @onclick="Toggle">后台任务 · @Tasks.Jobs.RunningCount 运行中 / @Tasks.Jobs.TotalCount @(Expanded ? "收起" : "展开")</Button>
+        <Button Class="tray-refresh" Variant="ButtonVariant.Ghost" Disabled="@Busy" @onclick="Model.ListJobs">刷新</Button>
+    </div>
+    @if (Tasks.JobError is { } error)
+    {
+        <text>@error</text>
+    }
+    @if (Expanded)
+    {
+        <div class="job-list">
+            @foreach (var entry in Tasks.Jobs.Entries)
+            {
+                <div class="job-entry" @key="entry.Info.Id">
+                    <text>@BackgroundJobStore.FormatState(entry.Info) · @entry.Info.Command</text>
+                    <div class="job-actions">
+                        <Button Class="tray-output" Variant="ButtonVariant.Secondary" @onclick="() => Output(entry)">@(entry.IsExpanded ? "收起输出" : "查看输出")</Button>
+                        @if (entry.Info.State == BackgroundJobState.Running)
+                        {
+                            @if (Confirm == entry.Info.Id)
+                            {
+                                <Button Class="tray-confirm" Variant="ButtonVariant.Danger" Disabled="@Busy" @onclick="() => Stop(entry.Info.Id)">确认停止</Button>
+                                <Button Class="tray-cancel" Variant="ButtonVariant.Ghost" @onclick="Cancel">取消</Button>
+                            }
+                            else
+                            {
+                                <Button Class="tray-stop" Variant="ButtonVariant.Ghost" Disabled="@Busy" @onclick="() => Ask(entry.Info.Id)">停止任务</Button>
+                            }
+                        }
+                    </div>
+                    @if (entry.Info.Diagnostic is { } diagnostic)
+                    {
+                        <text>@diagnostic</text>
+                    }
+                    @if (entry.IsExpanded)
+                    {
+                        @if (entry.Info.OmittedBytes > 0)
+                        {
+                            <text>已省略 @BackgroundJobStore.FormatBytes(entry.Info.OmittedBytes)</text>
+                        }
+                        <text class="job-output">@(entry.Output.Length > 0 ? entry.Output : "暂无输出")</text>
+                    }
+                </div>
+            }
+        </div>
+    }
+</div>
+<style>
+    .job-bar { display: flex; flex-direction: column; border-top: 1px solid var(--dg-border); padding: 0 12px; }
+    .job-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .job-list { display: flex; flex-direction: column; overflow-y: auto; max-height: 156px; }
+    .job-entry { display: flex; flex-direction: column; flex-shrink: 0; padding: 6px; gap: 4px; overflow-wrap: anywhere; }
+    .job-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    public ConversationSession Session { get; set; } = null!;
+    public int Revision { get; set; }
+    private SessionTasks Tasks => Session.Tasks;
+    private bool Busy => !Model.Connected || Model.Opening || Tasks.JobRequest != null;
+    [State] private bool _expanded;
+    [State] private string _confirm = "";
+    private IDisposable? _timer;
+    private void Ask(string id) => Confirm = id;
+    private void Cancel() => Confirm = "";
+    private void Stop(string id)
+    {
+        if (Session == Model.Current && id == Confirm) Model.StopJob(id);
+        Cancel();
+    }
+    private void Output(BackgroundJobEntry entry)
+    {
+        if (Session != Model.Current) return;
+        if (Tasks.Jobs.ToggleExpanded(entry.Info.Id)) Model.ReadOutput(entry.Info.Id);
+        Invalidate();
+    }
+    private void Toggle()
+    {
+        Expanded = !Expanded;
+        Cancel();
+        _timer?.Dispose();
+        if (Expanded) Schedule();
+    }
+    private void Schedule() => _timer = Root?.Clock?.Schedule(TimeSpan.FromSeconds(2), Poll);
+    private void Poll()
+    {
+        if (!IsMounted || !Expanded || Session != Model.Current) return;
+        Model.PollJobs(Session);
+        Schedule();
+    }
+    protected override void OnUnmount() => _timer?.Dispose();
+}

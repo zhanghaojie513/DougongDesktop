@@ -27,8 +27,11 @@ var processes = new List<IPtySession>();
 var utterances = new List<(string Text, CancellationToken Token)>();
 bool failSpeech = false;
 bool failLaunch = false;
+var openedFolders = new List<(string App, string Path)>();
 var desktop = new WorkspaceDesktop
 {
+    Applications = () => [new("app", "测试应用")],
+    OpenWorkspace = (appId, path) => { openedFolders.Add((appId, path)); return (true, null); },
     Speak = (text, token) =>
     {
         utterances.Add((text, token));
@@ -207,6 +210,165 @@ Frame();
 Check(HasText("传输选择") && HasText("turn-2"), "Current-turn evidence did not render");
 Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
 host.Root.Unmount();
+void CheckDecisionCards()
+{
+    var clock = new ManualUIClock();
+    var original = host.Root.Clock;
+    host.Root.Clock = clock;
+    var time = new DecisionTestTime(clock);
+    var start = time.GetUtcNow();
+    var model = new ConversationWorkspace("/workspace") { DecisionClock = time };
+    var sent = new List<ClientCommand>();
+    model.Requested += sent.Add;
+    host.Mount(app.CreateWorkspaceView(model));
+    model.ConfigureConnection(true, "已连接");
+    void Open(string id)
+    {
+        model.Open(id);
+        var reply = OpenReply(sent.OfType<OpenSessionCommand>().Last(), id, "/workspace", 1);
+        model.Apply(reply with { Snapshot = reply.Snapshot with { IsRunning = true,
+            Turns = [new TurnSnapshot("run", start, TurnStatus.Running, [])] } });
+        Frame();
+    }
+    Open("decisions");
+    var session = model.Current!;
+    session.Draft = "保留草稿";
+    var approval = new ApprovalRequestedEvent { Sequence = 2, Request = new("a", session.Id, "run", "call",
+        "write", "写入文件", "{}", "once", start.AddSeconds(2), true) };
+    model.Apply(approval);
+    model.Apply(approval);
+    var question = new UserQuestionRequestedEvent { Sequence = 3, Request = new("q", session.Id, "run", "ask",
+        [new("target", "目标", "选择目标", [new("本机", "仅保存在本机"), new("远程")], AllowCustom: false),
+         new("format", "格式", "选择格式", [new("文本"), new("表格")], MultiSelect: true)], start.AddMinutes(1)) };
+    model.Apply(question);
+    model.Apply(question with { Request = question.Request with { RequestId = "q2", InvocationId = "ask2" } });
+    Frame();
+    Check(HasText("此操作可能无法撤销") && HasText("待处理 3 项") && !HasText("选择目标") &&
+        !model.CanWriteDraft && !model.SubmitDraft(session, "不要排队") && model.CanStop, "Approval lock or queue missing");
+    clock.Advance(TimeSpan.FromSeconds(1));
+    Frame();
+    Check(HasText("1 秒后过期"), "Request countdown did not update");
+    clock.Advance(TimeSpan.FromSeconds(1));
+    Frame();
+    model.Approve("a", ApprovalDecision.AllowOnce);
+    Check(!sent.OfType<RespondApprovalCommand>().Any() && HasText("请求已过期") && HasText("仅保存在本机") &&
+        session.DecisionCount == 2, "Expired request was accepted or blocked the question");
+    void Pick(string css, string text) => Click(Find(e => e.HasClass(css) && e.TextContent?.Contains(text) == true));
+    Pick("question-option", "远程");
+    Pick("question-option", "本机");
+    Pick("question-tab", "格式");
+    Pick("question-option", "文本");
+    Pick("question-option", "表格");
+    Fill("question-custom", "  补充  ");
+    Open("other");
+    Check(model.CanWriteDraft && !HasText("选择格式"), "Another session inherited a pending question");
+    Open("decisions");
+    model.Apply(question);
+    Frame();
+    Check(HasText("选择格式") && HasText("已答 2 / 2") && session.DecisionCount == 2, "Question replay lost draft or tab");
+    Press("question-send");
+    var answer = sent.OfType<RespondUserQuestionCommand>().Single();
+    Check(answer.Response.Answers is [var one, var two] && one.SelectedOptions.SequenceEqual(["本机"]) &&
+        two.SelectedOptions.SequenceEqual(["文本", "表格"]) && two.CustomText == "补充", "Structured answers changed");
+    model.Answer(answer.Response);
+    Check(!model.CanRespond && sent.OfType<RespondUserQuestionCommand>().Count() == 1, "Duplicate answer dispatched");
+    model.TransportFailed(answer, "离线");
+    Frame();
+    Check(HasText("答复发送失败") && model.CanRespond, "Question cannot retry");
+    Press("question-send");
+    model.Delivered(sent.Last());
+    model.Apply(question);
+    Frame();
+    Check(session.Decision?.Id == "q2" && HasText("已答 0 / 2"), "Answer replayed or leaked into another request");
+    Press("question-cancel");
+    Check(sent.Last() is RespondUserQuestionCommand { Response.Cancelled: true }, "Cancellation lost");
+    model.Delivered(sent.Last());
+    model.Apply(approval with { Request = approval.Request with { RequestId = "deny", ExpiresAt = start.AddMinutes(1) } });
+    Frame();
+    Press("deny-stop");
+    Check(sent.Last() is RespondApprovalCommand { Response.Decision: ApprovalDecision.DenyAndStop }, "Wrong approval decision");
+    model.Delivered(sent.Last());
+    Frame();
+    Check(session.Draft == "保留草稿" && model.CanWriteDraft && session.DecisionCount == 0, "Draft not restored after response");
+    model.Apply(question with { Request = question.Request with { RequestId = "detached" } });
+    model.ConfigureConnection(false, "连接已断开");
+    Frame();
+    Check(session.DecisionCount == 0 && !HasText("选择目标"), "Disconnected request survived engine cancellation");
+    model.ConfigureConnection(true, "已重连");
+    Open("stream");
+    model.Apply(new ItemAddedEvent { Sequence = 7, SessionId = "stream", TurnId = "run",
+        Item = new ReasoningItem { Id = "reason", At = start, Text = "分析", IsStreaming = true } });
+    model.Apply(new ItemAddedEvent { Sequence = 8, SessionId = "stream", TurnId = "run",
+        Item = new AssistantMessageItem { Id = "final", At = start, Text = "已完成", IsStreaming = true } });
+    Frame();
+    Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("feedback-up")), "Partial reply exposed final actions");
+    model.Apply(new TurnCompletedEvent { Sequence = 9, SessionId = "stream", TurnId = "run", Status = TurnStatus.Completed });
+    Frame();
+    Check(model.Current!.Items[0].Item is ReasoningItem { IsStreaming: false } &&
+        Find(e => e.HasClass("feedback-up")).IsAttached && Find(e => e.HasClass("branch-assistant")).IsAttached,
+        "Turn end failed to finalize reasoning and reply");
+    var turns = Enumerable.Range(1, 60).Select(i => new TurnSnapshot("turn" + i, start, TurnStatus.Completed,
+        [new UserMessageItem { Id = "prompt" + i, At = start, Text = "首条问题 " + i }])).ToArray();
+    model.Open("many");
+    var history = OpenReply(sent.OfType<OpenSessionCommand>().Last(), "长会话", "/workspace", 10);
+    model.Apply(history with { Snapshot = history.Snapshot with { Turns = turns } });
+    Frame();
+    Check(!Elements(host.Root.RootElement).Any(e => e.Id == "turn-rail"), "Rail covered the narrow viewport");
+    Press("workspace-toggle-sidebar");
+    Press("workspace-toggle-dock");
+    Frame();
+    Element MarkFor(int n) => Find(e => e.GetAttribute("data-turn-id") == "turn" + n);
+    Check(Elements(Find(e => e.Id == "turn-rail")).Count(e => e.GetAttribute("data-turn-id") != null) == 60 &&
+        MarkFor(1).GetAttribute("data-mark") == "Unloaded" && MarkFor(60).GetAttribute("data-mark") == "Active" &&
+        MarkFor(1).GetAttribute("aria-label")?.Contains("首条问题 1") == true, "Turn rail preview or pagination missing");
+    Click(MarkFor(1));
+    Frame();
+    float DistanceFromTop(string id) => Find(e => e.GetAttribute("data-message") == id).GetBoundingClientRect().Y
+        - Find(e => e.Id == "conversation-history").GetBoundingClientRect().Y;
+    Check(model.Current?.Reading?.ItemId == "prompt1" && MarkFor(1).GetAttribute("data-mark") == "Active" &&
+        Math.Abs(DistanceFromTop("prompt1")) < 2, "Earlier turn did not load and align");
+    MarkFor(9).Focus();
+    window.TypeKey(PhysicalKey.Enter, KeyModifiers.None);
+    Frame();
+    Frame();
+    Check(model.Current?.Reading?.ItemId == "prompt9" && Math.Abs(DistanceFromTop("prompt9")) < 2, "Keyboard did not jump to the selected turn");
+    Press("conversation-latest");
+    Press("workspace-toggle-sidebar");
+    Press("workspace-toggle-dock");
+    Frame();
+    Check(model.Current?.Reading == null && !Elements(host.Root.RootElement).Any(e => e.Id == "turn-rail"),
+        "Rail did not collapse or restore bottom following");
+    var job = new BackgroundJobInfo("background", "runner", "build", BackgroundJobState.Running, start, NextCursor: 3);
+    var listing = new JobsListedEvent { Sequence = 11, SessionId = "many", Jobs = [job] };
+    model.Apply(listing);
+    Frame();
+    Press("tray-toggle");
+    Press("tray-output");
+    Check(sent.Last() is ReadJobOutputCommand { SessionId: "many", Cursor: 0 }, "Missing tray output request");
+    model.Apply(new JobOutputEvent { Sequence = 12, RequestId = sent.Last().RequestId, SessionId = "many", Job = job, OutputDelta = "abc" });
+    Frame();
+    clock.Advance(TimeSpan.FromSeconds(2));
+    Check(sent.Last() is ReadJobOutputCommand { Cursor: 3 }, "Tray polling lost the job cursor");
+    model.Apply(new JobOutputEvent { Sequence = 13, RequestId = sent.Last().RequestId, SessionId = "many",
+        Job = job with { NextCursor = 6 }, OutputDelta = "def" });
+    model.Apply(listing with { Sequence = 14, RequestId = sent.OfType<ListJobsCommand>().Last().RequestId,
+        Jobs = [job with { NextCursor = 6 }] });
+    Frame();
+    Check(HasText("abcdef"), "Live tray failed to append output");
+    Press("tray-stop");
+    Press("tray-cancel");
+    Check(!sent.OfType<StopJobCommand>().Any(), "Cancelled stop reached the engine");
+    Press("tray-stop");
+    Press("tray-confirm");
+    Check(sent.Last() is StopJobCommand { SessionId: "many", JobId: "background" }, "Wrong tray stop target");
+    Press("tray-toggle");
+    var before = sent.Count;
+    clock.Advance(TimeSpan.FromSeconds(3));
+    Check(sent.Count == before, "Collapsed task tray kept polling");
+    host.Root.Unmount();
+    host.Root.Clock = original;
+}
+CheckDecisionCards();
 var workspace = new ConversationWorkspace("/workspace");
 var commands = new List<ClientCommand>();
 workspace.Requested += commands.Add;
@@ -610,7 +772,8 @@ var config = new ProviderConfigSnapshot("https://example.test", "test-model", "o
     "local", 8, null, null, 128000, 8192, 1, 4, "test", [new("test", "https://example.test",
         "openai", "test-model", true, "local", null, "测试服务")]);
 Reply(new ProviderConfigEvent { Sequence = 23, RequestId = getProvider.RequestId, Config = config });
-Check(HasText("测试服务"), "Saved providers missing");
+Check(HasText("测试服务") && HasText("密钥来源 · 本地配置") && HasText("上下文 128000 · 最大输出 8192"),
+    "Saved provider, credential source or token limits missing");
 Fill("provider-model", "model-next");
 Press("provider-save");
 var save = commands.OfType<UpdateProviderConfigCommand>().Single();
@@ -1003,7 +1166,7 @@ Fill("native-feed", localFeed);
 Press("native-search");
 AwaitText("找到 1 个原生包");
 Press("admin-confirm");
-Check(!Directory.Exists(sandbox.Plugins), "Install ran before confirmation");
+Check(!Directory.EnumerateFileSystemEntries(sandbox.Plugins).Any() && app.Extensions.Loaded.Count == 0, "Install ran before confirmation");
 Press("admin-confirm");
 AwaitText("已安装原生包 · 1");
 Check(Directory.EnumerateFiles(sandbox.Plugins, "SKILL.md", SearchOption.AllDirectories).Any(), "Local package was not installed");
@@ -1038,6 +1201,27 @@ Press("directory-reset");
 AwaitText("已恢复默认目录");
 Check(new DesktopPreferences(sandbox.Settings).PluginDirectory == sandbox.Plugins && app.Extensions.Loaded.Count == 1 &&
     HasText("已安装原生包 · 1"), "Returning to default did not restore the extension");
+Press("extension-unload");
+Check(app.Extensions.Loaded.Count == 0 && !HasText("目标查看器") &&
+    DougongDesktop.Ui.Core.NuGetPluginInstaller.ListInstalled(sandbox.Plugins).Count == 1,
+    "Unloading an extension removed its package or left its panels mounted");
+var skillsBeforeWatch = commands.OfType<ListSkillsCommand>().Count();
+File.WriteAllText(Path.Combine(alternate, "SKILL.md"), "old directory");
+File.WriteAllText(Path.Combine(sandbox.Plugins, "ignored.txt"), "ignore");
+void PumpFor(int ms)
+{
+    var elapsed = System.Diagnostics.Stopwatch.StartNew();
+    while (elapsed.ElapsedMilliseconds < ms) { Thread.Sleep(20); Frame(); }
+}
+PumpFor(700);
+Check(app.Extensions.Loaded.Count == 0 && commands.OfType<ListSkillsCommand>().Count() == skillsBeforeWatch,
+    "Inactive plugin directory or unrelated file triggered a reload");
+var skillFile = Directory.EnumerateFiles(sandbox.Plugins, "SKILL.md", SearchOption.AllDirectories).Single();
+File.AppendAllText(skillFile, "\n");
+File.AppendAllText(skillFile, "\n");
+AwaitText("插件目录已更新");
+Check(app.Extensions.Loaded.Count == 1 && commands.OfType<ListSkillsCommand>().Count() == skillsBeforeWatch + 1 &&
+    HasText("目标查看器"), "Directory change did not restore panels and refresh skills once");
 Press("extensions-reload");
 Check(app.Extensions.Loaded.Count == 1, "Reload duplicated the UI extension");
 using (var upgrade = sandbox.UpgradeWithoutUi())
@@ -1341,7 +1525,7 @@ Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "改名成功", "/
 Press("session-archive");
 Press("session-filter");
 Check(HasText("仅已归档") && HasText("改名成功"), "Archive filter did not select archived sessions");
-Press("session-restore");
+ChooseContext(Find(e => e.HasClass("archived-title")), "取消归档");
 Press("session-filter");
 Press("session-filter");
 Check(!new DesktopPreferences(sandbox.Settings).Archived.Contains("first"), "Restore did not persist");
@@ -1424,7 +1608,7 @@ SendSlash("/model");
 Check(HasText("切换全局模型"), "Slash model picker missing");
 Press("tools-close");
 Press("composer-model");
-Check(!HasText("missing ·") && HasText("推理模型"), "Unconfigured provider leaked into model picker");
+Check(!HasText("missing ·") && HasText("推理模型") && HasText("上下文 32000 · 最大输出 4096 tokens · 推理"), "Unconfigured provider leaked into model picker");
 Fill("composer-model-query", "reasoner");
 Press("choose-model");
 var modelChange = commands.OfType<UpdateProviderConfigCommand>().Last();
@@ -2250,9 +2434,15 @@ Press("recent-folder");
 Check(workspace.Workspace == alternate && new DesktopPreferences(sandbox.Settings).RecentWorkspaces.First() == alternate,
     "Recent sidebar selection did not update workspace and order");
 Reply(new SessionListedEvent { Sequence = 201, Sessions = [
-    new("parent", "父目录会话", localFeed, DateTimeOffset.Now, 0, false),
+    new("parent", "父目录会话", localFeed, DateTimeOffset.Now, 0, true),
     new("child", "子目录会话", alternate, DateTimeOffset.Now, 0, false)] });
 Element GroupNamed(string title) => Find(e => e.HasClass("workspace-group") && e.TextContent?.Contains(title) == true);
+Check(HasText("待答复"), "Sidebar omitted pending approval indicator");
+Click(Find(e => e.HasClass("session-button") && e.TextContent?.Contains("父目录会话") == true), PointerButtons.Right);
+Click(WorkspaceMenuRow("在应用中打开"));
+Click(WorkspaceMenuRow("测试应用"));
+Check(openedFolders.Single() == ("app", localFeed) && workspace.Workspace == alternate && workspace.Current == null,
+    "Session application submenu opened the active directory or switched sessions");
 var parentName = Path.GetFileName(localFeed);
 Press("session-mode");
 Click(GroupNamed(parentName));
@@ -3031,7 +3221,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>
@@ -3096,4 +3286,9 @@ static IEnumerable<Element> Elements(Element root)
 static void Check(bool condition, string reason)
 {
     if (!condition) throw new InvalidOperationException(reason);
+}
+
+sealed class DecisionTestTime(ManualUIClock clock) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch + clock.Now;
 }

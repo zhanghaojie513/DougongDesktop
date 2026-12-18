@@ -31,7 +31,42 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
     public IReadOnlyList<IPackageExtension> Loaded => _entries;
     public IReadOnlyList<ExtensionLoadResult> Diagnostics { get; private set; } = [];
     internal ContextMenuRegistry Menus { get; } = new();
-    public IEnumerable<string> Names => _entries.Select(x => $"{x.Name} · {x.Id}");
+    internal IEnumerable<(string Name, IPackageExtension Extension)> ActiveExtensions =>
+        _entries.Select(x => ($"{x.Name} · {x.Id}", (IPackageExtension)x));
+    public IEnumerable<string> Names => ActiveExtensions.Select(x => x.Name);
+    internal event Action? DirectoryChanged;
+    private ExtensionDirectoryWatch? _watch;
+    private UIHost? _host;
+    private string? _directory;
+
+    internal void Watch(UIHost? host, string? directory)
+    {
+        _watch?.Dispose();
+        _watch = null;
+        _host = host;
+        _directory = directory;
+        if (host?.Dispatcher is not { } dispatcher || host.Root.Clock is not { } clock || directory == null || _disposed) return;
+        try
+        {
+            _watch = new(directory, dispatcher, clock, () =>
+            {
+                Reload(directory);
+                DirectoryChanged?.Invoke();
+            });
+        }
+        catch (Exception ex) { Report("plugin-watch", ex); }
+    }
+
+    // Package activation and rollback already update the live host. Discard queued
+    // filesystem callbacks from the old subscription before changing files.
+    internal void ChangePackages(Action change)
+    {
+        _watch?.Dispose();
+        _watch = null;
+        try { change(); }
+        finally { Watch(_host, _directory); }
+        _workspace?.RefreshSkills();
+    }
     public int Revision => _revision.Value;
     public event Action? Changed;
     public IEnumerable<Panel> Panels => _entries.SelectMany(x => x.Panels).Concat(_clientPanels).OrderBy(x => x.Definition.Order);
@@ -111,8 +146,12 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
 
     public void Reload(string? directory)
     {
+        if (_disposed) return;
+        if (_host != null && _directory != directory) Watch(_host, directory);
         foreach (var entry in _entries.ToArray()) Unload(entry);
-        Diagnostics = directory is not null && Directory.Exists(directory) ? LoadFromDirectory(directory) : [];
+        if (directory != null && Directory.Exists(directory)) LoadFromDirectory(directory);
+        else Diagnostics = [];
+        _workspace?.RefreshSkills();
     }
 
     public IReadOnlyList<ExtensionLoadResult> LoadFromDirectory(string directory)
@@ -208,6 +247,7 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
     public void Dispose()
     {
         _disposed = true;
+        Watch(null, null);
         Detach();
         foreach (var entry in _entries.ToArray()) Unload(entry);
     }

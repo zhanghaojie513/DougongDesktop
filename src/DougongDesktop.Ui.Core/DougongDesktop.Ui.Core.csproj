@@ -15,6 +15,8 @@
     <Compile Remove="TrajectoryProjection.cs" />
     <Compile Remove="ProcessActivity.cs" />
     <Compile Remove="ChatPresentation.cs" />
+    <Compile Remove="UserQuestionState.cs" />
+    <Compile Remove="TurnRail.cs" />
     <Compile Remove="ProcessFold.cs" />
     <Compile Remove="ReasoningPreview.cs" />
     <Compile Remove="WorkspaceCatalog.cs" />
