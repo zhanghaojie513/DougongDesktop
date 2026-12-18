@@ -10,6 +10,9 @@ using DougongDesktop.AwAFrontend;
 using DougongDesktop.App.Services;
 using DougongDesktop.Presentation;
 
+VoiceCaptureChecks.Run();
+if (args.Contains("--voice-capture-only")) return;
+
 var platform = new HeadlessPlatform();
 var options = new WindowOptions { Size = new Size(1320, 900) };
 var window = (HeadlessWindow)platform.CreateWindow(options);
@@ -1631,6 +1634,18 @@ Press("voice-cancel");
 Check(microphone is { Cancelled: true, Disposed: true } && !commands.OfType<TranscribeVoiceCommand>().Any(),
     "Cancelled audio was submitted");
 Press("voice-record");
+var draining = microphone!;
+var lateAudio = draining.StopAndReadWavAsync().Result;
+draining.PendingStop = new();
+Press("voice-stop");
+Check(HasText("正在读取音频"), "Stop did not enter the pending state");
+Press("voice-cancel");
+Press("voice-record");
+draining.PendingStop.SetResult(lateAudio);
+draining.Deny();
+Frame();
+Check(draining is { Cancelled: true, Disposed: true } && microphone is { Disposed: false } &&
+    HasText("录音中") && !commands.OfType<TranscribeVoiceCommand>().Any(), "Cancelled audio or error reached a new recording");
 microphone!.Deny();
 AwaitText("麦克风权限被拒绝");
 Check(microphone.Disposed, "Recorder not released on error");
@@ -2908,9 +2923,11 @@ void Frame()
 void Click(Element element, PointerButtons button = PointerButtons.Left)
 {
     var rect = element.GetBoundingClientRect();
-    if (element.GetScrollContainer() is { } scroll && (rect.Y < 0 || rect.Bottom > options.Size.Height))
+    if (element.GetScrollContainer() is { Element: { } owner } scroll &&
+        (rect.Y < 0 || rect.Bottom > options.Size.Height || rect.Y < owner.GetBoundingClientRect().Y ||
+            rect.Bottom > owner.GetBoundingClientRect().Bottom))
     {
-        _ = scroll.ScrollTo(0, scroll.OffsetY + rect.Y - scroll.ViewportSize.Height / 2, ScrollAnimation.Instant);
+        _ = scroll.ScrollTo(0, scroll.OffsetY + rect.Y - owner.GetBoundingClientRect().Y - scroll.ViewportSize.Height / 2, ScrollAnimation.Instant);
         Frame();
         rect = element.GetBoundingClientRect();
     }

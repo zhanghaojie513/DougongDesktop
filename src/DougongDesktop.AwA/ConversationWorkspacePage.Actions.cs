@@ -229,6 +229,7 @@ public partial class ConversationWorkspacePage
             else return;
         }
         else if (!WorkspaceActionsAvailable) return;
+        else if (e.Modifiers == KeyModifiers.Control && key == PhysicalKey.Backquote) OpenDock("terminal");
         else if (e.Modifiers == primary)
         {
             switch (key)
@@ -244,7 +245,6 @@ public partial class ConversationWorkspacePage
                 default: return;
             }
         }
-        else if (e.Modifiers == KeyModifiers.Control && key == PhysicalKey.Backquote) OpenDock("terminal");
         else if (e.Modifiers == (primary | KeyModifiers.Alt) && Model.Current != null)
         {
             if (key == PhysicalKey.KeyG) StartRename();

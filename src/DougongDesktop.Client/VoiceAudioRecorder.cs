@@ -12,11 +12,39 @@ public interface IVoiceRecorder : IDisposable
     void Cancel();
 }
 
+internal interface IRecordingDevice : IVoiceRecorder
+{
+    bool IsRecording { get; }
+}
+
+public sealed class VoiceAudioRecorder : IVoiceRecorder
+{
+    private readonly IRecordingDevice _device = OperatingSystem.IsWindows() || OperatingSystem.IsLinux()
+        ? new SdlVoiceRecorder() : new MacVoiceRecorder();
+
+    public bool IsRecording => _device.IsRecording;
+    public event Action<double, long>? LevelUpdated
+    {
+        add => _device.LevelUpdated += value;
+        remove => _device.LevelUpdated -= value;
+    }
+    public event Action<string>? ErrorOccurred
+    {
+        add => _device.ErrorOccurred += value;
+        remove => _device.ErrorOccurred -= value;
+    }
+
+    public Task<string?> StartAsync() => _device.StartAsync();
+    public Task<(byte[]? WavBytes, string? Error)> StopAndReadWavAsync() => _device.StopAndReadWavAsync();
+    public void Cancel() => _device.Cancel();
+    public void Dispose() => _device.Dispose();
+}
+
 /// <summary>
 /// 桌面端原生录音适配器：优先使用随包编译的 macOS Swift <c>dougong-voice-helper</c>（AVAudioEngine，输出实时电平与 16kHz PCM WAV），
 /// 若未命中则回退本机 <c>rec</c>（SoX）。
 /// </summary>
-public sealed class VoiceAudioRecorder : IVoiceRecorder
+internal sealed class MacVoiceRecorder : IRecordingDevice
 {
     private readonly object _sync = new();
     private Process? _process;

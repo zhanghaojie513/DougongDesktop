@@ -1,5 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <PackageReference Include="SDL3-CS" />
+    <PackageReference Include="SDL3-CS.Native" />
+    <InternalsVisibleTo Include="DougongDesktop.AwA.Headless.Checks" />
     <ProjectReference Include="../DougongDesktop.Ipc/DougongDesktop.Ipc.csproj" />
   </ItemGroup>
 </Project>

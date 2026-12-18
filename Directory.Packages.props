@@ -4,6 +4,8 @@
        Avalonia 12.2.1：TKCode.Arc 1.3.4 的依赖是 `Avalonia [12.2.1, 13.0.0)`，
        低于 12.2.1 会 NU1605。Arc 与 Avalonia 版本必须成对升级，不能只升一边。 -->
   <ItemGroup>
+    <PackageVersion Include="SDL3-CS" Version="3.4.2" />
+    <PackageVersion Include="SDL3-CS.Native" Version="3.4.2" />
     <PackageVersion Include="AwAUI.Arc.Chat" Version="0.1.11" />
     <PackageVersion Include="AwAUI.Arc.Dock" Version="0.1.11" />
     <PackageVersion Include="AwAUI.Arc.Terminal" Version="0.1.11" />

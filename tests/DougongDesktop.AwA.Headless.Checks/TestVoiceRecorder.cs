@@ -17,8 +17,10 @@ internal sealed class TestVoiceRecorder : IVoiceRecorder
     public void Cancel() => Cancelled = true;
     public void Dispose() => Disposed = true;
 
+    public TaskCompletionSource<(byte[]?, string?)>? PendingStop { get; set; }
     public Task<(byte[]? WavBytes, string? Error)> StopAndReadWavAsync()
     {
+        if (PendingStop != null) return PendingStop.Task;
         using var ms = new MemoryStream();
         using var writer = new BinaryWriter(ms);
         writer.Write("RIFF"u8);
