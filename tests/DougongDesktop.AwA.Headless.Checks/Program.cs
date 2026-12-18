@@ -2603,8 +2603,14 @@ Check(openedFolders.Single() == ("app", localFeed) && workspace.Workspace == alt
     "Session application submenu opened the active directory or switched sessions");
 var parentName = Path.GetFileName(localFeed);
 Press("session-mode");
-Click(GroupNamed(parentName));
-Check(!HasText("父目录会话") && HasText("子目录会话"), "Grouped collapse hid sibling");
+var parentGroup = GroupNamed(parentName);
+var groupBounds = parentGroup.GetBoundingClientRect();
+var sidebarBounds = Find(e => e.Id == "workspace-sidebar").GetBoundingClientRect();
+Click(parentGroup);
+Check(!HasText("父目录会话") && HasText("子目录会话"),
+    $"Grouped collapse failed: parent={HasText("父目录会话")}, child={HasText("子目录会话")}, mode={app.Preferences.ListMode}, " +
+    $"group={groupBounds}, sidebar={sidebarBounds}, labels=" +
+    string.Join(" / ", Elements(host.Root.RootElement).Where(e => e.HasClass("workspace-group")).Select(e => e.TextContent)));
 Press("session-mode");
 Check(!HasText("子目录会话"), "Tree collapse failed to hide descendant");
 Click(GroupNamed(parentName));

@@ -15,5 +15,15 @@ try {
   execFileSync(process.execPath, [join('tests', name, 'run.mjs'), root, executable],
     { cwd, stdio: 'inherit', env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: join(root, 'profile') } })
 } finally {
-  rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
+  // WebView2 can finish writing its profile after the probe exits. Re-enumerate
+  // the entire tree on each retry so newly created files are also removed.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rmSync(root, { recursive: true, force: true })
+      break
+    } catch (error) {
+      if (attempt >= 30 || !['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'].includes(error.code)) throw error
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+  }
 }
