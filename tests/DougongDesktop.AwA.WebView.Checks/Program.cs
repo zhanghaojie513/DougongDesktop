@@ -1,3 +1,4 @@
+using DougongDesktop.Presentation;
 using DougongDesktop.Ui.Core;
 using AwA.Arc;
 using AwAUI;
@@ -16,7 +17,8 @@ internal static class Program
         if (args.Length != 2 || !Uri.TryCreate(args[0], UriKind.Absolute, out var origin) || !origin.IsLoopback ||
             !Uri.TryCreate(args[1], UriKind.Absolute, out var fixture) || !fixture.IsLoopback || fixture.Scheme != "http")
             return 2;
-        var app = new ProbeApp(args[0], args[1]);
+        using var settings = new ProbeProfile();
+        var app = new ProbeApp(args[0], args[1], settings.Load());
         using var builder = AwAppBuilder.Create()
             .UsePlatformDetect()
             .UsePlatformWebView()
@@ -25,11 +27,28 @@ internal static class Program
             .ConfigureHost((host, _) => app.Start(host));
         using var extensions = app.Extensions;
         var exit = builder.RunApplication(app, []);
-        return app.Passed ? exit : 1;
+        if (!app.Passed) return 1;
+        var restored = WorkspaceWindow.Options(settings.Load());
+        if (restored.Size != ProbeProfile.Resized)
+        {
+            Console.Error.WriteLine($"Native window size did not persist: {restored.Size}");
+            return 1;
+        }
+        Console.WriteLine($"PASS native window resize and restore settings {restored.Size}");
+        return exit;
     }
 }
 
-sealed class ProbeApp(string hostUrl, string fixture) : Application
+sealed class ProbeProfile : IDisposable
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("dougong-layout-");
+    public static readonly Size Resized = new(800, 560);
+    public ProbeProfile() => Load().SaveWindow(760, 540, 40, 40, false);
+    public DesktopPreferences Load() => new(Path.Combine(_root.FullName, "ui.json"));
+    public void Dispose() => _root.Delete(true);
+}
+
+sealed class ProbeApp(string hostUrl, string fixture, DesktopPreferences settings) : Application
 {
     private readonly ProbePanel _panel = new() { HostUrl = hostUrl };
     public ArcExtensionHost Extensions => _panel.Extensions;
@@ -45,10 +64,11 @@ sealed class ProbeApp(string hostUrl, string fixture) : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        ((DesktopApplicationLifetime)Lifetime!).MainWindow = new Window(new WindowOptions
-        {
-            Title = "Dougong DSH WebView check", Size = new Size(760, 540)
-        }) { Content = _panel };
+        var options = WorkspaceWindow.Options(settings);
+        options.Title = "Dougong DSH WebView check";
+        var window = new Window(options) { Content = _panel };
+        window.Opened += opened => WorkspaceWindow.Track(opened.Host!, settings);
+        ((DesktopApplicationLifetime)Lifetime!).MainWindow = window;
     }
 
     public void Start(UIHost host)
@@ -168,7 +188,11 @@ sealed class ProbeApp(string hostUrl, string fixture) : Application
                         {
                             timer.Restart();
                             step++;
-                            if (step == 1) ArcTheme.SetDark(host.Root, true);
+                            if (step == 1)
+                            {
+                                host.Window.SetClientSize(ProbeProfile.Resized);
+                                ArcTheme.SetDark(host.Root, true);
+                            }
                             _panel.Step.Value = step;
                             Poll();
                         });
