@@ -22,6 +22,12 @@ public sealed partial class ManagementPage
         _traceTurn = _traceEvent = null;
         _traceSearch = _traceFilter = "";
         _traceLimit = 40;
+        _range = null;
+        _drag = null;
+        _lastClick = null;
+        _foldedTurns.Clear();
+        _foldedCalls.Clear();
+        _foldedChildren.Clear();
         _turns = null;
         _plotted = null;
         _run = null;
@@ -90,8 +96,11 @@ public sealed partial class ManagementPage
             Btn("管理子智能体", () => Open(Section.Agents), "trace-manage")));
         if (session.Tasks.AgentError is { } error) content.Add(Note(error));
 
-        var matches = query.Length == 0 && _traceFilter.Length == 0 ? turns.ToArray() :
-            turns.Where(t => t.Events?.Any(Match) == true).ToArray();
+        var bands = Bands(turns);
+        Overview(content, bands, Match);
+        var events = bands.Where(b => InRange(b) && Match(b.Row)).ToLookup(b => b.Turn.TurnId, b => b.Row);
+        var matches = turns.Where(t => events.Contains(t.TurnId) ||
+            (query.Length == 0 && _traceFilter.Length == 0 && _range == null)).ToArray();
         if (matches.Length == 0) { content.Add(Note("没有匹配的事件")); return; }
         var index = Array.FindIndex(matches, t => t.TurnId == _traceTurn);
         if (index < 0) index = matches.Length - 1;
@@ -103,7 +112,7 @@ public sealed partial class ManagementPage
             _traceLimit = 40;
             Refresh();
         }
-        var rows = (turn.Events ?? []).Where(Match).ToArray();
+        var rows = events[turn.TurnId].ToArray();
         content.Add(Row(Btn("上一轮", () => Move(index - 1), "trace-prev", disabled: index == 0),
             Note($"第 {turn.TurnNumber} 轮 · {turn.StartedAt.ToLocalTime():MM-dd HH:mm:ss} · {rows.Length} 个事件 · {turn.Handoffs.Count} 次交接"),
             Btn("下一轮", () => Move(index + 1), "trace-next", disabled: index == matches.Length - 1)));
@@ -150,14 +159,45 @@ public sealed partial class ManagementPage
             Add("诊断", selected.Diagnostic);
             content.Add(Block(selected.Title, [..detail]));
         }
-        foreach (var row in rows.Take(_traceLimit))
+        int remaining = _traceLimit;
+        bool hasMore = false;
+        // Always include the selected turn, even when it predates the current page.
+        foreach (var group in matches.Reverse().Where(t => t != turn).Prepend(turn))
         {
-            var timing = row.IsRunning ? "运行中" : row.EndSeconds is { } end ? $"{Math.Max(0, end - row.StartSeconds):0.###} 秒" : "";
-            var state = row.Status == TrajectorySpanStatus.Failed ? "失败 · " : "";
-            content.Add(Row(Btn($"{row.StepNumber} · {row.RoleLabel} · {row.Title}", () => Select(row.Id),
-                "trace-event", _traceEvent == row.Id), Note($"{state}+{row.StartSeconds:0.###} 秒 · {timing}")));
+            if (remaining <= 0) { hasMore = true; break; }
+            var id = group.TurnId;
+            var folded = _foldedTurns.Contains(id);
+            var header = Btn($"{(folded ? "展开" : "折叠")}第 {group.TurnNumber} 轮 · {events[id].Count()} 个事件",
+                () => { Toggle(_foldedTurns, id); Refresh(); }, "trace-group");
+            header.Key = id;
+            content.Add(header);
+            if (folded) continue;
+            var parents = (group.Events ?? []).ToDictionary(e => e.Id, e => e.ParentId);
+            bool Hidden(TrajectoryEventRow row)
+            {
+                if (row.ParentId is not { } parent) return false;
+                if (_foldedCalls.Contains((id, parent))) return true;
+                return row.Kind == TrajectoryEventKind.Subtool && (_foldedChildren.Contains((id, parent)) ||
+                    parents.GetValueOrDefault(parent) is { } grand && _foldedCalls.Contains((id, grand)));
+            }
+            var visible = events[id].Where(row => !Hidden(row)).ToArray();
+            if (visible.Length > remaining) hasMore = true;
+            foreach (var row in visible.Take(remaining))
+            {
+                var timing = row.IsRunning ? "运行中" : row.EndSeconds is { } end ? $"{Math.Max(0, end - row.StartSeconds):0.###} 秒" : "";
+                var state = row.Status == TrajectorySpanStatus.Failed ? "失败 · " : "";
+                var entry = Row(Btn($"{row.StepNumber} · {row.RoleLabel} · {row.Title}", () =>
+                {
+                    _traceTurn = id;
+                    _traceEvent = row.Id;
+                    Refresh();
+                }, "trace-event", id == turn.TurnId && _traceEvent == row.Id), Note($"{state}+{row.StartSeconds:0.###} 秒 · {timing}"));
+                entry.Key = (id, row.Id);
+                content.Add(entry);
+            }
+            remaining -= visible.Length;
         }
-        if (rows.Length > _traceLimit)
+        if (hasMore)
             content.Add(Btn("更多事件", () => { _traceLimit += 40; Refresh(); }, "trace-more"));
     }
 }

@@ -2564,7 +2564,7 @@ void CheckTrajectory()
 {
     var tool = call with { Status = ToolCallStatus.Failed, Diagnostic = "访问失败", ResultText = "trace-needle",
         ExecutionElapsed = TimeSpan.FromMilliseconds(50), At = now.AddSeconds(1) };
-    OpenReading(spoken, tool);
+    OpenReading(new UserMessageItem { Id = "trace-input", At = now, Text = "输入样例" }, spoken, tool);
     Press("session-more");
     var quickActions = Find(e => e.Role == Role.Menu && e.GetAttribute("data-state") == "open");
     Check(HasText("在工作区打开终端") && HasText("导出会话日志"), "Missing workspace shortcuts");
@@ -2603,6 +2603,54 @@ void CheckTrajectory()
         run.Spans.Any(s => s.Id == tool.Id && s.Status == AwA.Arc.Special.Ai.AgentTimelineSpanStatus.Failed) &&
         Find(e => e.GetAttribute("data-slot") == "arc-agent-timeline-plot").GetBoundingClientRect().Width > 0,
         "Trace did not render the real tool failure and agent handoff");
+    Element Track() => Find(e => e.HasClass("dg-trace-track"));
+    int CountTrace(string css) => Elements(host.Root.RootElement).Count(e => e.HasClass(css));
+    var chart = Track().GetBoundingClientRect();
+    Check(chart.Width > 100 && CountTrace("trace-lane-0") == 1 && CountTrace("trace-lane-1") == 1 &&
+        CountTrace("trace-lane-2") == 2 && CountTrace("trace-event") == 4, $"Incorrect overview {chart} / {CountTrace("trace-band")}");
+    var colors = Elements(Track()).Where(e => e.HasClass("trace-band")).Select(e => e.ComputedStyle!)
+        .Select(style => style.ResolveColor(style.BackgroundColor)).Distinct().ToArray();
+    Check(colors.Length == 4 && !colors.Contains(default), "Trace colors missing " + string.Join(", ", colors));
+    var firstBand = Find(e => e.HasClass("trace-lane-0")).GetBoundingClientRect();
+    Check(Math.Abs(firstBand.Width - chart.Width / 4) < 2, $"Incorrect sequence scale {firstBand} / {chart}");
+    void Brush(float from, float to, int time)
+    {
+        var rect = Track().GetBoundingClientRect();
+        void PointAt(RawPointerEventType type, float x, int ms) =>
+            window.SendPointer(new RawPointerEvent(type, PointerType.Mouse, 1,
+                new Point(rect.X + rect.Width * x, rect.Y + rect.Height / 6),
+                type == RawPointerEventType.Move ? PointerButtons.None : PointerButtons.Left,
+                type == RawPointerEventType.Up ? PointerButtons.None : PointerButtons.Left,
+                KeyModifiers.None, TimeSpan.FromMilliseconds(ms)));
+        PointAt(RawPointerEventType.Down, from, time);
+        PointAt(RawPointerEventType.Move, to, time + 20);
+        Frame();
+        PointAt(RawPointerEventType.Up, to, time + 40);
+        Frame();
+    }
+    Brush(.1f, .1f, 3000);
+    Check(HasText("输入样例") && CountTrace("trace-picked") == 1, "Click missed input lane");
+    Brush(.45f, .05f, 4000);
+    Check(CountTrace("trace-event") == 2 && CountTrace("trace-selection") == 1 && HasText("选中范围"),
+        $"Reverse brush failed {CountTrace("trace-event")} / {CountTrace("trace-selection")}");
+    Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+    Check(CountTrace("trace-event") == 4 && CountTrace("trace-selection") == 0, "Escape closed trajectory instead of clearing range");
+    Press("trace-scale");
+    Check(HasText("切换为等宽序列") && Math.Abs(Find(e => e.HasClass("trace-lane-0")).GetBoundingClientRect().Width - firstBand.Width) > 2,
+        "Actual timing did not change band geometry");
+    Brush(.1f, .8f, 5000);
+    Press("trace-reset");
+    Brush(.1f, .8f, 6000);
+    Brush(.2f, .2f, 7000);
+    Brush(.2f, .2f, 7130);
+    Check(CountTrace("trace-selection") == 0, "Double click failed to reset timing range");
+    Press("trace-scale");
+    Press("trace-fold-children");
+    Check(CountTrace("trace-event") == 3, "Child collapse hid parent tool");
+    Press("trace-fold-children");
+    Press("trace-fold-calls");
+    Check(CountTrace("trace-event") == 2, "Parent collapse left nested subagent");
+    Press("trace-fold-calls");
     Press("trace-failed");
     Press("trace-event");
     Check(HasText("trace-needle") && HasText("访问失败") && HasText("main.cs"), "Trace inspector omitted arguments, output or diagnostic");
@@ -2627,6 +2675,13 @@ void CheckTrajectory()
     reopenedWorkspace.Apply(new TurnCompletedEvent { Sequence = 224, SessionId = "reading", TurnId = "live", Status = TurnStatus.Completed });
     Frame();
     Check(!TimelineControl().IsLive, "Finished trace remained live");
+    Press("trace-fold-turns");
+    Check(CountTrace("trace-group") == 2 && CountTrace("trace-event") == 0, "Batch collapse left rows");
+    Press("trace-group");
+    Check(CountTrace("trace-event") == 1, "Individual turn toggle changed another group");
+    Press("trace-fold-turns");
+    Press("trace-fold-turns");
+    Check(CountTrace("trace-event") == 5, "Batch expansion lost events");
     Press("trace-prev");
     Check(HasText("第 1 轮"), "Trace previous turn missing");
     Press("trace-next");
@@ -2764,7 +2819,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

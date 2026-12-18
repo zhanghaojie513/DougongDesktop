@@ -222,7 +222,7 @@
     </div>
     @if (Panel != 0)
     {
-        <ManagementPage StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
+        <ManagementPage BindTrace="BindTrace" StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
     }
     @if (_dropMessage.Value is { } dropMessage && !DropBlocked)
     {
@@ -403,6 +403,8 @@
         if (Archived(id)) SaveArchive(id, Preferences.ArchiveFilter);
     }
     private void OpenFleet() { ClosePanel(); ShowManagement(7); }
+    private ManagementPage? _management;
+    private void BindTrace(ManagementPage? page) => _management = page;
     private void OpenTrajectory() { ClosePanel(); ShowManagement(6); }
     private void Tasks() { ClosePanel(); ShowManagement(3); }
     private void ShowContext() { Back(); ClosePanel(); OpenDock("context"); }

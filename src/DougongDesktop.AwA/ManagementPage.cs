@@ -40,6 +40,7 @@ public sealed partial class ManagementPage : Component
     protected override void OnMount()
     {
         Root?.RequestAfterLayout(() => { if (IsMounted) _backButton.Current?.Focus(); });
+        BindTrace?.Invoke(this);
         Model.ManagementReply += Receive;
         Model.Changed += ConnectionChanged;
         Open(StartFleet ? Section.Fleet : StartTrajectory ? Section.Trajectory : StartAutomation ? Section.Automation : Sessions ? Section.Sessions : Tasks ? Section.Handoffs : Plugins ? Section.Installed : Route(SettingsRoute));
@@ -62,6 +63,7 @@ public sealed partial class ManagementPage : Component
     protected override void OnUnmount()
     {
         StopPolling();
+        BindTrace?.Invoke(null);
         Model.ManagementReply -= Receive;
         Model.Changed -= ConnectionChanged;
         _nativeOperation = null;

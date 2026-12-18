@@ -220,7 +220,7 @@ public partial class ConversationWorkspacePage
         }
         if (key == PhysicalKey.Escape && e.Modifiers == KeyModifiers.None)
         {
-            if (Panel != 0) Back();
+            if (Panel != 0) { if (_management?.ClearTraceRange() != true) Back(); }
             else if (Active?.Slot == ReservedSlots.Overlay) ClosePanel();
             else if (_renaming != null) CancelRename();
             else if (Active != null) ClosePanel();
