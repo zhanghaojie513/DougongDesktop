@@ -138,7 +138,7 @@ public sealed partial class ManagementPage : Component
         _confirm = _pending = null;
         _fields.Clear();
         _profile = null;
-        _models = [];
+        ResetEditor(null, null, null);
         _inspection = null;
         _installing = null;
         _results = null;
@@ -233,7 +233,7 @@ public sealed partial class ManagementPage : Component
                 break;
             case ProviderModelsFetchedEvent fetched:
                 error = fetched.Error;
-                _models = fetched.Models;
+                if (error is null) error = ShowCandidates(fetched.Models);
                 break;
             case PermissionPresetListedEvent: error = null; break;
             case AgentPresetsListedEvent list: error = list.Error; break;

@@ -798,6 +798,88 @@ noticeClock.Advance(TimeSpan.FromSeconds(5));
 Frame();
 host.Root.Clock = originalClock;
 Check(!Elements(host.Root.RootElement).Any(e => e.GetAttribute("data-slot") == "arc-toast"), "Completed status did not expire");
+CheckProviderEditor();
+void CheckProviderEditor()
+{
+    Press("provider-new");
+    Fill("provider-name", "自定义测试");
+    Fill("provider-url", "https://models.example.test/v1");
+    Fill("provider-key", "test-secret");
+    Press("retry-always");
+    Check(HasText("包括认证失败"), "Missing retry cost warning");
+    Press("provider-fetch");
+    var fetch = commands.OfType<FetchProviderModelsCommand>().Last();
+    Check(fetch.BaseUrl == "https://models.example.test/v1" && fetch.ApiKey == "test-secret", "Fetch lost endpoint or draft credential");
+    var levels = new Dictionary<string, string> { ["high"] = "strong" };
+    Reply(new ProviderModelsFetchedEvent { RequestId = fetch.RequestId, Sequence = 25,
+        Models = [new("alpha", ReasoningEfforts: levels), new("ALPHA"), new("beta")] });
+    Check(HasText("获取到的模型（2）"), "Fetch did not deduplicate model IDs");
+    Press("candidate-0");
+    Press("candidate-1");
+    Press("model-edit-0");
+    Fill("model-id", "BETA");
+    Press("model-apply");
+    Check(HasText("模型 ID 已存在"), "Duplicate model allowed");
+    Fill("model-id", "alpha-plus");
+    Fill("model-name", "推理测试");
+    Fill("model-context", "1.5M");
+    Fill("model-output", "2M");
+    Press("model-apply");
+    Check(HasText("最大输出不能超过"), "Invalid token range accepted");
+    Fill("model-output", "32K");
+    Click(Find(e => e.Id == "model-image"));
+    Click(Find(e => e.Id == "model-text"));
+    Click(Find(e => e.Id == "model-reasoning"));
+    Press("model-apply");
+    Press("model-down-0");
+    Press("model-add");
+    Fill("model-id", "gamma");
+    Press("model-apply");
+    Press("model-remove-0");
+    Press("model-remove-0");
+    Press("model-default-1");
+    Press("provider-save");
+    var update = commands.OfType<UpdateProviderConfigCommand>().Last();
+    Check(update is { IsCustom: true, Model: "gamma", RetryPolicy: "always", ApiKey: "test-secret",
+        CustomModels: [{ Id: "alpha-plus", DisplayName: "推理测试", ContextWindow: 1500000, MaxOutputTokens: 32000,
+            SupportsTextInput: false, SupportsImageInput: true, SupportsReasoning: true }, { Id: "gamma" }] }
+        && update.CustomModels[0].ReasoningEfforts?["high"] == "strong", "Model editor saved incorrect metadata, default or order");
+    Reply(new ProviderConfigEvent { RequestId = update.RequestId, Sequence = 25, Config = config, Error = "测试保存失败" });
+    Press("provider-save");
+    var again = commands.OfType<UpdateProviderConfigCommand>().Last();
+    Check(again.RequestId != update.RequestId && again.CustomModels!.SequenceEqual(update.CustomModels!) &&
+        again.RetryPolicy == update.RetryPolicy, "Failed save discarded model list");
+    var custom = new SavedProviderProfile(update.ProviderId!, update.BaseUrl!, "openai", "gamma", true, "本地配置（~/.dougong-desktop/provider-config.json）", null,
+        update.DisplayName, true, update.RetryPolicy, update.CustomModels);
+    var snapshot = config with { ActiveProviderId = custom.ProviderId, Model = "gamma", BaseUrl = custom.BaseUrl,
+        Profiles = [custom, config.Profiles![0] with { RetryPolicy = "normal", CustomModels = [new("override")] }],
+        BuiltInProviders = [new("test", config.BaseUrl, "openai", null, false, "test-model", [new("test-model")])] };
+    Reply(new ProviderConfigEvent { RequestId = again.RequestId, Sequence = 25, Config = snapshot, Saved = true });
+    Check(HasText("密钥来源 · 本地配置") && HasText("推理测试") && HasText("包括认证失败") && workspace.Models.Any(m => m.Id == "alpha-plus" &&
+        m.SupportsImageInput && m.SupportsReasoning), "Saved model not reloaded into settings and composer");
+    Press("model-edit-0");
+    Click(Find(e => e.Id == "model-reasoning"));
+    Press("model-apply");
+    Press("provider-save");
+    var disabled = commands.OfType<UpdateProviderConfigCommand>().Last();
+    Check(disabled is { ApiKey: null, ClearApiKey: false, CustomModels: [{ SupportsReasoning: false }, _] },
+        "Disabling reasoning modified saved credential or failed to update model");
+    snapshot = snapshot with { Profiles = [custom with { CustomModels = disabled.CustomModels }, snapshot.Profiles![1]] };
+    Reply(new ProviderConfigEvent { RequestId = disabled.RequestId, Sequence = 25, Config = snapshot, Saved = true });
+    var projected = ComposerCatalog.Configured(snapshot, [new(custom.ProviderId, "alpha-plus", 2048, 1024, true, ReasoningEfforts: levels)])
+        .Single(m => m.Id == "alpha-plus");
+    Check(!projected.SupportsReasoning && ComposerCatalog.Efforts(projected).Count == 0,
+        "Cached catalog overrode explicit reasoning opt-out");
+    Press("provider-profile-1");
+    Check(!HasText("包括认证失败") && HasText("override") && !HasText("推理测试"), "Profile switch leaked custom state");
+    Press("model-restore");
+    Press("model-restore");
+    Press("provider-save");
+    var restore = commands.OfType<UpdateProviderConfigCommand>().Last();
+    Check(restore is { ProviderId: "test", Model: "test-model", ResetCustomModels: true, CustomModels: null,
+        RetryPolicy: "normal", ApiKey: null, ClearApiKey: false }, "Restore did not preserve built-in profile credentials and retry policy");
+    Reply(new ProviderConfigEvent { RequestId = restore.RequestId, Sequence = 25, Config = config, Saved = true });
+}
 Press("admin-Appearance");
 Press("theme-Dark");
 Check(Theme() == "dark", "Management theme did not apply");
@@ -3221,7 +3303,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

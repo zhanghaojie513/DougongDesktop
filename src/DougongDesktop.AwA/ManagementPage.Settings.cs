@@ -9,7 +9,6 @@ public sealed partial class ManagementPage
 {
     private string? _profile;
     private bool _custom;
-    private IReadOnlyList<ProviderModelEntry> _models = [];
 
     private bool _openingConfig;
     private const string ConfigError = "无法打开 provider-config.json，请检查文件权限和默认打开方式";
@@ -138,18 +137,26 @@ public sealed partial class ManagementPage
     private void LoadProvider(ProviderConfigSnapshot config)
     {
         var active = config.Profiles?.FirstOrDefault(x => x.ProviderId == config.ActiveProviderId);
-        Edit(config.ActiveProviderId, active?.DisplayName ?? config.ActiveProviderId ?? "", config.BaseUrl,
-            config.Protocol, config.Model, active?.IsCustom == true, active?.CustomModels);
+        Edit(config, config.ActiveProviderId, active?.DisplayName ?? config.ActiveProviderId ?? "", config.BaseUrl,
+            config.Protocol, config.Model, active?.IsCustom == true, active?.CustomModels, active?.RetryPolicy);
     }
 
-    private void Edit(string? id, string name, string url, string protocol, string? model, bool custom,
-        IReadOnlyList<ProviderModelEntry>? models = null)
+    private void Edit(ProviderConfigSnapshot config, string? id, string name, string url, string protocol, string? model, bool custom,
+        IReadOnlyList<ProviderModelEntry>? models = null, string? retry = null)
     {
         _fields.Clear();
         _confirm = null;
         _profile = id;
         _custom = custom;
-        _models = models ?? [];
+        var builtin = config.BuiltInProviders?.FirstOrDefault(p => p.ProviderId == id);
+        ResetEditor(models, builtin, retry);
+        // Older custom profiles may carry only a default ID, without a catalog.
+        if (custom && _models.Count == 0 && !string.IsNullOrWhiteSpace(model))
+        {
+            var known = Model.Models.FirstOrDefault(m => m.ProviderId == id && m.Id == model);
+            _models.Add(known == null ? new(model) : new(model, known.DisplayName, known.ContextWindow,
+                known.MaxOutputTokens, true, known.SupportsImageInput, known.SupportsReasoning, known.ReasoningEfforts));
+        }
         _fields["provider-name"] = name;
         _fields["provider-url"] = url;
         _fields["provider-model"] = model ?? "";
@@ -163,16 +170,24 @@ public sealed partial class ManagementPage
         var selected = profiles.FirstOrDefault(x => x.ProviderId == _profile);
         content.Add(Note(config.IsConfigured ? $"当前使用 {config.ActiveProviderId} · {config.Model}" : "尚未配置模型服务"));
         var source = selected?.ApiKeySource ?? (_profile == config.ActiveProviderId ? config.ApiKeySource : null);
-        var sourceLabel = source switch { "env" => "环境变量", "local" => "本地配置", _ => "未配置" };
+        var sourceLabel = source switch
+        {
+            "env" => "环境变量",
+            "local" => "本地配置",
+            { } label when label.StartsWith("本地配置", StringComparison.Ordinal) => "本地配置",
+            { } label when label.StartsWith("环境变量", StringComparison.Ordinal) => "环境变量",
+            _ => "未配置"
+        };
         content.Add(Note("密钥来源 · " + sourceLabel));
         if (config.ContextWindowTokens > 0 || config.MaxOutputTokens > 0)
             content.Add(Note($"当前模型 · 上下文 {config.ContextWindowTokens} · 最大输出 {config.MaxOutputTokens} tokens"));
         var choices = new List<Node>();
         foreach (var profile in profiles)
-            choices.Add(Btn(profile.DisplayName ?? profile.ProviderId, () => Edit(profile.ProviderId,
+            choices.Add(Btn(profile.DisplayName ?? profile.ProviderId, () => Edit(config, profile.ProviderId,
                 profile.DisplayName ?? profile.ProviderId, profile.BaseUrl, profile.Protocol, profile.DefaultModel,
-                profile.IsCustom, profile.CustomModels), primary: profile.ProviderId == _profile, disabled: Busy));
-        choices.Add(Btn("新增自定义", () => Edit("custom-" + Id()[..12], "", "", "openai", null, true), "provider-new", disabled: Busy));
+                profile.IsCustom, profile.CustomModels, profile.RetryPolicy), css: "provider-profile-" + choices.Count,
+                primary: profile.ProviderId == _profile, disabled: Busy || EditingModel));
+        choices.Add(Btn("新增自定义", () => Edit(config, "custom-" + Id()[..12], "", "", "openai", null, true), "provider-new", disabled: Busy || EditingModel));
         content.Add(Row([.. choices]));
         Node Protocol(string name, string value) => Btn(name, () => { _fields["protocol"] = value; Refresh(); },
             "protocol-" + value, Get("protocol") == value, Busy);
@@ -183,23 +198,23 @@ public sealed partial class ManagementPage
         fields.Add(Field("provider-model", "默认模型"));
         fields.Add(Field("provider-key", selected?.HasApiKey == true || (_profile == config.ActiveProviderId && config.HasApiKey)
             ? "API Key（已配置，留空保留）" : "API Key", secret: true));
-        var actions = new List<Node> { Btn("保存并应用", () => SaveProvider(false), "provider-save", true, Busy),
+        RetryChoices(fields);
+        var actions = new List<Node> { Btn("保存并应用", () => SaveProvider(false), "provider-save", true, Busy || EditingModel),
             Btn("获取模型", () => Send(new FetchProviderModelsCommand { RequestId = Id(), ProviderId = _profile,
-                Protocol = Get("protocol"), BaseUrl = Get("provider-url"), ApiKey = Optional("provider-key") }), "provider-fetch", disabled: Busy) };
+                Protocol = Get("protocol"), BaseUrl = Get("provider-url"), ApiKey = Optional("provider-key") }), "provider-fetch", disabled: Busy || EditingModel) };
         if (selected is not null)
         {
-            actions.Add(Confirm("clear", "清除密钥", () => SaveProvider(true)));
+            actions.Add(Confirm("clear", "清除密钥", () => SaveProvider(true), EditingModel));
             actions.Add(Confirm("delete", "删除档案", () => Send(new DeleteProviderProfileCommand
-                { RequestId = Id(), ProviderId = selected.ProviderId })));
+                { RequestId = Id(), ProviderId = selected.ProviderId }), EditingModel));
         }
         fields.Add(Row([..actions]));
-        if (_models.Count > 0)
-            fields.Add(Row([.._models.Select(model => Btn(model.Id, () => { _fields["provider-model"] = model.Id; Refresh(); }, disabled: Busy))]));
         content.Add(Block(_custom ? "自定义服务" : Get("provider-name") is { Length: > 0 } name ? name : "模型服务", [..fields]));
+        ModelList(content);
         if (config.BuiltInProviders is { Count: > 0 } builtIns)
             content.Add(Block("其他内置服务", Row([..builtIns.Where(x => profiles.All(p => p.ProviderId != x.ProviderId))
-                .Select(x => Btn(x.DisplayName ?? x.ProviderId, () => Edit(x.ProviderId, x.DisplayName ?? x.ProviderId,
-                    x.BaseUrl, x.Protocol, x.DefaultModel, false, x.DefaultModels), disabled: Busy))])));
+                .Select(x => Btn(x.DisplayName ?? x.ProviderId, () => Edit(config, x.ProviderId, x.DisplayName ?? x.ProviderId,
+                    x.BaseUrl, x.Protocol, x.DefaultModel, false), disabled: Busy || EditingModel))])));
     }
 
     private void SaveProvider(bool clear)
@@ -207,8 +222,13 @@ public sealed partial class ManagementPage
         if (!Uri.TryCreate(Get("provider-url"), UriKind.Absolute, out var url) || url.Scheme is not ("https" or "http") ||
             Get("provider-model") == "" || (_custom && Get("provider-name") == ""))
         { Status("请填写有效的 HTTP 或 HTTPS 地址、模型和服务名称"); return; }
+        if (EditingModel) return;
+        if (_catalogEdited && !_resetModels && !_models.Any(m => SameModel(m.Id, Get("provider-model"))))
+        { Status("请从模型列表中选择默认模型，或先添加该模型"); return; }
         Send(new UpdateProviderConfigCommand { RequestId = Id(), ProviderId = _profile, DisplayName = Optional("provider-name"),
             IsCustom = _custom, BaseUrl = Get("provider-url"), Protocol = Get("protocol"), Model = Get("provider-model"),
+            RetryPolicy = _retryPolicy, ResetCustomModels = _resetModels,
+            CustomModels = _catalogEdited && !_resetModels ? _models.ToArray() : null,
             ApiKey = clear ? null : Optional("provider-key"), ClearApiKey = clear });
     }
 }

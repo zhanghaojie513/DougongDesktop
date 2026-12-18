@@ -20,18 +20,19 @@ public static class ComposerCatalog
             var builtin = config.BuiltInProviders?.FirstOrDefault(p => Match(p.ProviderId));
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var models = catalog.Where(m => Match(m.ProviderId)).ToArray();
-            void Add(ProviderModelEntry entry)
+            void Add(ProviderModelEntry entry, bool customized = false)
             {
                 var id = entry.Id.Trim();
                 if (id.Length == 0 || !seen.Add(id)) return;
                 var known = models.FirstOrDefault(m => m.Id == id);
-                result.Add(new(provider, id, entry.ContextWindow, entry.MaxOutputTokens,
-                    entry.SupportsReasoning || known?.SupportsReasoning == true,
+                // A saved opt-out takes precedence over an older engine catalog.
+                bool reasoning = entry.SupportsReasoning || (!customized && known?.SupportsReasoning == true);
+                result.Add(new(provider, id, entry.ContextWindow, entry.MaxOutputTokens, reasoning,
                     entry.DisplayName ?? known?.DisplayName, entry.SupportsImageInput,
-                    entry.ReasoningEfforts ?? known?.ReasoningEfforts));
+                    customized && !reasoning ? null : entry.ReasoningEfforts ?? known?.ReasoningEfforts));
             }
             if (profile?.CustomModels is { Count: > 0 } custom)
-                foreach (var entry in custom) Add(entry);
+                foreach (var entry in custom) Add(entry, customized: true);
             else if (builtin?.DefaultModels is { Count: > 0 } defaults)
                 foreach (var entry in defaults) Add(entry);
             else
