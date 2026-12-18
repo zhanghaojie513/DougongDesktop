@@ -13,9 +13,10 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        if (args.Length != 1 || !Uri.TryCreate(args[0], UriKind.Absolute, out var origin) || !origin.IsLoopback)
+        if (args.Length != 2 || !Uri.TryCreate(args[0], UriKind.Absolute, out var origin) || !origin.IsLoopback ||
+            !Uri.TryCreate(args[1], UriKind.Absolute, out var fixture) || !fixture.IsLoopback || fixture.Scheme != "http")
             return 2;
-        var app = new ProbeApp(args[0]);
+        var app = new ProbeApp(args[0], args[1]);
         using var builder = AwAppBuilder.Create()
             .UsePlatformDetect()
             .UsePlatformWebView()
@@ -28,7 +29,7 @@ internal static class Program
     }
 }
 
-sealed class ProbeApp(string hostUrl) : Application
+sealed class ProbeApp(string hostUrl, string fixture) : Application
 {
     private readonly ProbePanel _panel = new() { HostUrl = hostUrl };
     public ArcExtensionHost Extensions => _panel.Extensions;
@@ -58,6 +59,7 @@ sealed class ProbeApp(string hostUrl) : Application
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var step = 0;
         var menuStep = 0;
+        var browserStep = 0;
         string[] expected = [
             "conversation.view|alpha|tab||light",
             "conversation.view|alpha|tab||dark",
@@ -100,11 +102,42 @@ sealed class ProbeApp(string hostUrl) : Application
                     else if (menuStep == 3 && elements.Any(e => e.TextContent == "已卸载")
                         && !elements.Any(e => e.Role == Role.MenuItem || e.Id == "file-target"))
                     {
-                        Passed = true;
-                        Console.WriteLine("AwAUI WEBVIEW: DSH rendering, theme, session, slots and unmount passed");
-                        ((DesktopApplicationLifetime)Lifetime!).Shutdown(0);
-                        return;
+                        _panel.Step.Value = ++step;
+                        timer.Restart();
                     }
+                }
+                if (step > expected.Length && _panel.Browser is { } browser)
+                {
+                    var nodes = Descendants(host.Root.RootElement).ToArray();
+                    bool Has(string label) => nodes.Any(e => e.TextContent == label);
+                    void Press(string name) => Click(host, nodes.First(e => e.HasClass(name)), PointerButtons.Left);
+                    detail = $"browser {browserStep} {controller?.Source} {controller?.Title} {controller?.State}";
+                    switch (browserStep)
+                    {
+                        case 0: browser.Open(fixture + "/slow"); break;
+                        case 1 when controller?.IsLoading == true && Has("加载中…") && timer.ElapsedMilliseconds > 600:
+                            Press("browser-reload"); break;
+                        case 2 when Has("已停止加载") && timer.ElapsedMilliseconds > 350:
+                            browser.Open(fixture + "/redirect"); break;
+                        case 3 when Has("Dock Ready") && controller?.Source?.AbsolutePath == "/ready":
+                            browser.Open(fixture + "/next"); break;
+                        case 4 when Has("Dock Next") && controller?.CanGoBack == true:
+                            Press("browser-back"); break;
+                        case 5 when Has("Dock Ready") && controller?.CanGoForward == true:
+                            Press("browser-forward"); break;
+                        case 6 when Has("Dock Next") && controller?.Source?.AbsolutePath == "/next":
+                            Console.WriteLine("PASS native Dock browser stop, redirect, title, back and forward");
+                            Passed = true;
+                            Console.WriteLine("AwAUI WEBVIEW: DSH rendering, theme, session, slots and unmount passed");
+                            ((DesktopApplicationLifetime)Lifetime!).Shutdown(0);
+                            return;
+                        default:
+                            if (timer.Elapsed.TotalSeconds >= 8) throw new TimeoutException();
+                            Poll();
+                            return;
+                    }
+                    browserStep++;
+                    timer.Restart();
                 }
                 if (controller != null && step < expected.Length)
                 {
@@ -183,10 +216,12 @@ sealed class ProbePanel : Component
 {
     public required string HostUrl { get; init; }
     public ArcExtensionHost Extensions { get; } = new();
+    public WorkspaceBrowser? Browser { get; private set; }
     public State<int> Step { get; } = new(0);
     protected override Node Build()
     {
         var step = Step.Value;
+        if (step == 8) return new WorkspaceBrowser { Desktop = new(), Mounted = b => Browser = b };
         if (step == 7)
         {
             _ = Extensions.Revision;

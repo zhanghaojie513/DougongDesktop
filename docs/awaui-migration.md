@@ -400,3 +400,14 @@ macOS arm64 的 NativeAOT 发布在现有 IPC 的反射 JSON 序列化处报 `IL
 重试策略按档案保存，支持默认、仅临时错误和所有错误。选择所有错误时提示额外请求成本。已配置的密钥留空保留，只有确认清除才发送清除标记。保存失败可以原样重试。关闭推理后会话输入区不再显示缓存目录中的推理档位，原有档位映射保留在配置中。
 
 实现见 [ManagementPage.Models.cs](../src/DougongDesktop.AwA/ManagementPage.Models.cs) 和 [ComposerCatalog.cs](../src/DougongDesktop.Presentation/ComposerCatalog.cs)。无头检查 `CheckProviderEditor` 使用真实 Arc 控件和模拟 IPC 回包，不访问第三方服务。
+
+## 浏览器导航与失败恢复
+
+右侧 Dock 的 [WorkspaceBrowser](../src/DougongDesktop.AwA/WorkspaceBrowser.awaui) 依据主框架导航状态在「刷新」「停止」「重新打开」「重试」间切换。加载期间停止会调用原生 Stop。若控制器尚未就绪，释放实例并取消排队的导航。停止后的失败回调不会覆盖停止提示。
+
+完成导航时同步实际地址、标题和原生历史按钮，保留用户正在编辑的地址。失败时保留请求目标，避免 WKWebView 报告的旧页面或 about:blank 成为重试地址。后端返回 HTTP 错误状态码时显示该状态码。初始化失败或网页进程退出后，重试会重建控制器，原生历史也随之重置。
+
+macOS 在导航完成时可能尚未提供标题，见 [AwAUI #59](https://github.com/AwAUI/AwAUI/issues/59)。应用在该平台额外读取一次页面标题，核对控制器实例和导航版本后再更新。没有持续轮询网页脚本，后续动态标题更新依赖后端事件。
+
+- AwAUI.Headless 使用 HeadlessWebViewBackend 和事件回调，覆盖延迟初始化、停止、失败重试、HTTP 503、进程退出、地址草稿、重定向和危险地址拦截。
+- macOS 运行 `bash scripts/check-awaui-webview-macos.sh`。本地 HTTP 服务保持慢请求，确认停止已关闭连接，再用 302 跳转和两页历史验证标题及前进后退。Windows 与 Linux 使用相同的原生测试入口，新增浏览器场景尚未在这两个平台实跑。

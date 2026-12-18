@@ -1,3 +1,4 @@
+import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, writeFileSync, copyFileSync } from 'node:fs'
@@ -16,6 +17,26 @@ copyFileSync(new URL('client.js', import.meta.url), join(packageDir, 'lib', 'cli
 const server = spawn(process.execPath, ['src/DougongDesktop.AgentHost/dsh-sidecar/index.mjs'], {
   stdio: ['pipe', 'pipe', 'inherit']
 })
+// A loopback-only page deliberately leaves its response open until the native Stop call.
+let slowStarted = false
+let slowStopped = false
+const browser = createServer((req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  if (req.url === '/slow') {
+    slowStarted = true
+    res.on('close', () => { slowStopped = true })
+    return
+  }
+  if (req.url === '/redirect') {
+    if (!slowStopped) return res.end('Stop did not close the slow page')
+    res.writeHead(302, { Location: '/ready' })
+    return res.end()
+  }
+  res.setHeader('Content-Type', 'text/html')
+  res.end('<title>' + (req.url === '/ready' ? 'Dock Ready' : 'Dock Next') + '</title>')
+})
+browser.listen(0, '127.0.0.1')
+await once(browser, 'listening')
 let app
 const timeout = setTimeout(() => {
   console.error('DSH WebView check timed out')
@@ -37,10 +58,13 @@ try {
     break
   }
   if (!host) throw new Error('No Sidecar web host')
-  app = spawn(executable, [host], { stdio: 'inherit' })
+  app = spawn(executable, [host, 'http://127.0.0.1:' + browser.address().port], { stdio: 'inherit' })
   const [code] = await once(app, 'exit')
+  if (!code && (!slowStarted || !slowStopped)) throw new Error('Slow page did not start and close')
   process.exitCode = code ?? 1
 } finally {
+  browser.close()
+  browser.closeAllConnections()
   clearTimeout(timeout)
   server.kill()
 }

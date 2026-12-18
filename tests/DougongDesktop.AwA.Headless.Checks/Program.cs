@@ -1,3 +1,4 @@
+using AwAUI.WebView;
 using AwA.Arc;
 using AwA.Arc.Dock;
 using AwAUI;
@@ -2713,6 +2714,79 @@ void CheckExternalTargets()
     Press("browser-external");
     Check(launches.Count == count + 1 && Target() == "https://example.com/a?x=1&y=2#ok", "External link changed");
     Check(Elements(host.Root.RootElement).Count(e => e.HasClass("browser-preset")) == 3, "Missing browser presets");
+    var backend = new HeadlessWebViewBackend
+    {
+        SimulatedFailure = WebViewFailureReason.RuntimeNotFound,
+        ScriptEvaluator = _ => WebScriptResult.Ok("null")
+    };
+    WebViewRegistry.RegisterDefault(backend);
+    Press("browser-preset");
+    Check(HasText("当前平台无法启动内置浏览器"), "WebView initialization failure not recoverable");
+    backend.SimulatedFailure = WebViewFailureReason.None;
+    backend.DeferInitialization = true;
+    Press("browser-reload");
+    Check(HasText("加载中…") && backend.PendingInitializationCount == 1, "Retry did not recreate WebView");
+    Press("browser-reload");
+    Check(HasText("已停止加载"), "Deferred initialization could not be stopped");
+    backend.DeferInitialization = false;
+    Press("browser-reload");
+    var instance = backend.Instances.Last();
+    Check(instance.NavigatedUris.Single().AbsoluteUri == "http://localhost:3000/", "Lost pending URL after stop");
+    Fill("dock-browser-address", "https://second.example.test/");
+    Press("dock-browser-go");
+    Press("browser-back");
+    Press("browser-external");
+    Check(Target() == "http://localhost:3000/", "Back did not synchronize address");
+    Press("browser-forward");
+    Press("browser-external");
+    Check(Target() == "https://second.example.test/", "Forward did not synchronize address");
+    var events = (IWebViewEvents)Elements(Find(e => e.Id == "dock-browser")).SelectMany(Owners)
+        .OfType<AwAUI.WebView.WebView>().First().EffectiveController;
+    Press("browser-reload");
+    Check(instance.ReloadCount == 1 && HasText("加载中…"), "Reload did not start");
+    Press("browser-reload");
+    var second = new Uri("https://second.example.test/");
+    events.OnNavigationCompleted(new(second, false));
+    Frame();
+    Check(instance.StopCount == 1 && HasText("已停止加载") && !HasText("页面加载失败"), "Late failure overwrote stop");
+    Press("browser-reload");
+    Check(instance.NavigatedUris.Last() == second, "Stopped page lost retry target");
+    events.OnNavigationStarting(new(second));
+    events.OnNavigationCompleted(new(new Uri("about:blank"), false));
+    Frame();
+    Check(HasText("页面加载失败"), "Missing navigation failure");
+    Press("browser-reload");
+    Check(instance.NavigatedUris.Last() == second && !HasText("页面加载失败"), "Retry used the old document instead of failed URL");
+    events.OnNavigationStarting(new(second));
+    var final = new Uri("https://final.example.test/new");
+    events.OnNavigationStarting(new(final, isRedirect: true));
+    instance.SimulateTitleChanged("跳转目标页");
+    events.OnNavigationCompleted(new(final, true));
+    Frame();
+    Press("browser-external");
+    Check(Target() == final.AbsoluteUri && HasText("跳转目标页"), "Redirect/title did not update the Dock");
+    events.OnNavigationStarting(new(final));
+    Fill("dock-browser-address", "https://draft.example.test/");
+    events.OnHistoryStateChanged(false, false);
+    events.OnNavigationCompleted(new(second, true));
+    Frame();
+    Press("browser-external");
+    Check(Target() == "https://draft.example.test/" && !HasText("加载中…"), "Completion overwrote draft or left loading stuck");
+    events.OnNavigationStarting(new(second));
+    events.OnNavigationCompleted(new(second, true, httpStatusCode: 503));
+    Frame();
+    Check(HasText("页面加载失败 · HTTP 503"), "HTTP error was treated as success");
+    Press("browser-reload");
+    Check(instance.NavigatedUris.Last() == second && !HasText("页面加载失败"), "HTTP error recovery failed");
+    var unsafeLink = new WebNavigationStartingEventArgs(new Uri("file:///private"));
+    events.OnNavigationStarting(unsafeLink);
+    Frame();
+    Check(unsafeLink.Cancel && HasText("已阻止不安全"), "Unsafe native redirect was not cancelled");
+    instance.SimulateProcessTerminated(WebProcessTerminationKind.Crashed);
+    Frame();
+    Check(HasText("浏览器进程已退出"), "Missing crash recovery");
+    Press("browser-reload");
+    Check(instance.IsDisposed && backend.Instances.Last().NavigatedUris.Single() == second, "Crash retry reused a dead controller");
     Press("browser-preset");
     Press("browser-external");
     Check(Target() == "http://localhost:3000/", "Preset did not update the browser target");
@@ -2722,6 +2796,7 @@ void CheckExternalTargets()
     Frame();
     Check(HasText("外部打开失败"), "External launch failure missing");
     Tab("files");
+    WebViewRegistry.Reset();
 }
 CheckExternalTargets();
 void CheckFileTargets()
@@ -3303,7 +3378,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

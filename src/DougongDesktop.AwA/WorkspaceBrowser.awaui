@@ -3,9 +3,13 @@
 @using DougongDesktop.Ui.Core
 <div id="dock-browser" class="browser">
     <div class="actions">
-        <Button Variant="ButtonVariant.Ghost" Disabled="@(!CanBack)" @onclick="Back">后退</Button>
-        <Button Variant="ButtonVariant.Ghost" Disabled="@(!CanForward)" @onclick="Forward">前进</Button>
-        <Button Variant="ButtonVariant.Ghost" @onclick="Reload">刷新</Button>
+        <Button Class="browser-back" Variant="ButtonVariant.Ghost" Disabled="@(!CanBack)" @onclick="Back">后退</Button>
+        <Button Class="browser-forward" Variant="ButtonVariant.Ghost" Disabled="@(!CanForward)" @onclick="Forward">前进</Button>
+        <Button Class="browser-reload" Variant="ButtonVariant.Ghost" Disabled="@(Phase == LoadPhase.Empty)" @onclick="ReloadOrStop">@ReloadLabel</Button>
+        @if (Phase == LoadPhase.Loading)
+        {
+            <text>加载中…</text>
+        }
     </div>
     <div class="actions">
         <Input Id="dock-browser-address" Class="address" Value="@Address" ValueChanged="Edit" Placeholder="https://…" />
@@ -22,6 +26,10 @@
     {
         <text>@status</text>
     }
+    @if (Title is { Length: > 0 } title)
+    {
+        <div class="page-title">@title</div>
+    }
     @if (Controller is { } controller)
     {
         <WebView Controller="@controller" AutoFreezeOnOverlay="true" Class="surface" />
@@ -32,18 +40,35 @@
     .actions { display: flex; align-items: center; gap: 4px; }
     .presets { display: flex; flex-wrap: wrap; gap: 4px; }
     .address { flex: 1; min-width: 0; }
+    .page-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dg-muted); }
     .surface { flex: 1; min-height: 0; min-width: 0; }
 </style>
 @code {
     private readonly State<WebViewController?> _controller = new((WebViewController?)null);
     private readonly State<string> _address = new("");
     private readonly State<string?> _status = new((string?)null);
-    private readonly State<int> _version = new(0);
+    private enum LoadPhase { Empty, Loading, Ready, Stopped, Failed }
+    private readonly State<LoadPhase> _phase = new(LoadPhase.Empty);
+    private readonly State<string> _title = new("");
+    private readonly State<bool> _canBack = new(false);
+    private readonly State<bool> _canForward = new(false);
+    private Uri? _target;
+    private int _revision;
+    private bool _replaceController;
+    private LoadPhase Phase => _phase.Value;
+    private string Title => _title.Value;
+    private string ReloadLabel => Phase switch
+    {
+        LoadPhase.Loading => "停止",
+        LoadPhase.Failed => "重试",
+        LoadPhase.Stopped => "重新打开",
+        _ => "刷新"
+    };
     private WebViewController? Controller => _controller.Value;
     private string Address => _address.Value;
     private string? Status => _status.Value;
-    private bool CanBack { get { _ = _version.Value; return Controller?.CanGoBack == true; } }
-    private bool CanForward { get { _ = _version.Value; return Controller?.CanGoForward == true; } }
+    private bool CanBack => _canBack.Value;
+    private bool CanForward => _canForward.Value;
 
     public WorkspaceDesktop Desktop { get; set; } = null!;
     private bool _addressEdited;
@@ -89,28 +114,162 @@
     private void Navigate()
     {
         if (Target() is not { } uri) return;
-        if (_controller.Peek() is not { } controller)
+        _addressEdited = false;
+        Start(uri);
+        var controller = _controller.Peek();
+        if (controller == null || _replaceController)
         {
-            controller = new WebViewController();
-            controller.NavigationStarting += args => args.Cancel = !Allowed(args.Uri);
-            controller.NavigationCompleted += args =>
-            {
-                if (!IsMounted || _addressEdited) return;
-                if (args.IsSuccess && controller.Source is { } source && Allowed(source)) _address.Value = source.AbsoluteUri;
-                _status.Value = args.IsSuccess ? null : "页面加载失败";
-                _version.Value = _version.Peek() + 1;
-            };
-            controller.InitializationFailed += _ => _status.Value = "当前平台无法启动内置浏览器";
+            Release();
+            controller = CreateController();
             _controller.Value = controller;
         }
-        _status.Value = null;
-        _addressEdited = false;
         controller.Navigate(uri);
     }
 
-    protected override void OnUnmount() => _controller.Peek()?.Dispose();
+    private void Start(Uri uri)
+    {
+        _revision++;
+        _target = uri;
+        _phase.Value = LoadPhase.Loading;
+        _title.Value = "";
+        if (!_addressEdited)
+        {
+            _status.Value = null;
+            _address.Value = uri.AbsoluteUri;
+        }
+    }
+
+    private void SyncHistory(WebViewController controller)
+    {
+        _canBack.Value = !_replaceController && controller.CanGoBack;
+        _canForward.Value = !_replaceController && controller.CanGoForward;
+    }
+
+    private WebViewController CreateController()
+    {
+        var controller = new WebViewController();
+        bool Live() => IsMounted && !_replaceController && ReferenceEquals(controller, _controller.Peek());
+        void Unavailable(string message)
+        {
+            if (!Live()) return;
+            _replaceController = true;
+            SyncHistory(controller);
+            _title.Value = "";
+            _phase.Value = LoadPhase.Failed;
+            _status.Value = message;
+        }
+        controller.InitializationFailed += _ => Unavailable("当前平台无法启动内置浏览器");
+        controller.ProcessTerminated += _ => Unavailable("浏览器进程已退出");
+        controller.NavigationStarting += args =>
+        {
+            args.Cancel = !Live() || !Allowed(args.Uri);
+            if (!Live() || !args.IsMainFrame) return;
+            if (args.Cancel)
+            {
+                _phase.Value = LoadPhase.Stopped;
+                _status.Value = "已阻止不安全的页面跳转";
+                return;
+            }
+            Start(args.Uri);
+            SyncHistory(controller);
+        };
+        controller.TitleChanged += title =>
+        {
+            if (Live() && _phase.Peek() is LoadPhase.Loading or LoadPhase.Ready) _title.Value = title.Trim();
+        };
+        controller.NavigationCompleted += args =>
+        {
+            if (!Live()) return;
+            SyncHistory(controller);
+            // WebKitGTK can publish history after a failed load, without a second completion.
+            Root?.Host?.Dispatcher?.Post(() => { if (Live()) SyncHistory(controller); });
+            if (_phase.Peek() != LoadPhase.Loading) return;
+            if (!args.IsSuccess || args.HttpStatusCode >= 400 || !Allowed(args.Uri))
+            {
+                // WKWebView can report the previous document (or about:blank) on failure.
+                _phase.Value = LoadPhase.Failed;
+                _title.Value = "";
+                _status.Value = args.HttpStatusCode >= 400 ? $"页面加载失败 · HTTP {args.HttpStatusCode}" : "页面加载失败";
+                return;
+            }
+            _target = args.Uri;
+            _phase.Value = LoadPhase.Ready;
+            _title.Value = controller.Title.Trim();
+            if (OperatingSystem.IsMacOS()) _ = SyncMacTitle(controller, _revision);
+            if (!_addressEdited)
+            {
+                _address.Value = args.Uri.AbsoluteUri;
+                _status.Value = null;
+            }
+        };
+        return controller;
+    }
+
+    // AwAUI/AwAUI#59: didFinishNavigation can still expose the previous WKWebView title.
+    private async Task SyncMacTitle(WebViewController controller, int revision)
+    {
+        if (Root?.Host?.Dispatcher is not { } dispatcher) return;
+        try
+        {
+            var result = await controller.EvaluateScriptAsync("document.title.slice(0, 256)")
+                .WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            if (!result.Succeeded || result.JsonResult == null) return;
+            using var json = System.Text.Json.JsonDocument.Parse(result.JsonResult);
+            if (json.RootElement.ValueKind != System.Text.Json.JsonValueKind.String) return;
+            string title = json.RootElement.GetString()!.Trim();
+            dispatcher.Post(() =>
+            {
+                if (IsMounted && revision == _revision && _phase.Peek() == LoadPhase.Ready &&
+                    ReferenceEquals(_controller.Peek(), controller)) _title.Value = title;
+            });
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
+    }
+
+    private void Release()
+    {
+        var old = _controller.Peek();
+        _controller.Value = null;
+        _replaceController = false;
+        _canBack.Value = _canForward.Value = false;
+        old?.Dispose();
+    }
+
+    protected override void OnUnmount() => Release();
     private static bool Allowed(Uri uri) => uri.IsAbsoluteUri && WorkspaceDesktop.WebAddress(uri.OriginalString) != null;
-    private void Back() { _addressEdited = false; _controller.Peek()?.GoBack(); }
-    private void Forward() { _addressEdited = false; _controller.Peek()?.GoForward(); }
-    private void Reload() { _addressEdited = false; _controller.Peek()?.Reload(); }
+    private void Back() => History(true);
+    private void Forward() => History(false);
+    private void History(bool back)
+    {
+        if (_controller.Peek() is not { } controller || !(back ? CanBack : CanForward)) return;
+        _revision++;
+        _addressEdited = false;
+        _phase.Value = LoadPhase.Loading;
+        _title.Value = "";
+        _status.Value = null;
+        if (back) controller.GoBack();
+        else controller.GoForward();
+    }
+
+    private void ReloadOrStop()
+    {
+        if (_target == null) return;
+        var controller = _controller.Peek();
+        if (_phase.Peek() == LoadPhase.Loading)
+        {
+            // Stop can synchronously report failure, or never report completion at all.
+            _phase.Value = LoadPhase.Stopped;
+            _status.Value = "已停止加载";
+            if (controller?.State == WebViewState.Ready) controller.Stop();
+            else Release(); // Stop does not clear a still-initializing controller's pending URI.
+            return;
+        }
+        if (_phase.Peek() == LoadPhase.Ready && controller?.State == WebViewState.Ready)
+        {
+            Start(_target);
+            controller.Reload();
+            return;
+        }
+        Open(_target.AbsoluteUri);
+    }
 }
