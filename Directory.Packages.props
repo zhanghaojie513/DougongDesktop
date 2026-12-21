@@ -6,10 +6,10 @@
   <ItemGroup>
     <PackageVersion Include="SDL3-CS" Version="3.4.2" />
     <PackageVersion Include="SDL3-CS.Native" Version="3.4.2" />
-    <PackageVersion Include="AwAUI.Arc.Chat" Version="0.3.0-preview.5" />
-    <PackageVersion Include="AwAUI.Arc.Dock" Version="0.3.0-preview.5" />
-    <PackageVersion Include="AwAUI.Arc.Terminal" Version="0.3.0-preview.5" />
-    <PackageVersion Include="AwAUI.Arc.Editor.Controls" Version="0.3.0-preview.5" />
+    <PackageVersion Include="AwAUI.Arc.Chat" Version="0.3.0-preview.6" />
+    <PackageVersion Include="AwAUI.Arc.Dock" Version="0.3.0-preview.6" />
+    <PackageVersion Include="AwAUI.Arc.Terminal" Version="0.3.0-preview.6" />
+    <PackageVersion Include="AwAUI.Arc.Editor.Controls" Version="0.3.0-preview.6" />
     <PackageVersion Include="AwAUI.WebView" Version="0.3.0-preview.1" />
     <PackageVersion Include="AwAUI.WebView.Desktop" Version="0.3.0-preview.1" />
     <PackageVersion Include="AwAUI.WebView.MacOS" Version="0.3.0-preview.1" />
@@ -24,12 +24,12 @@
     <PackageVersion Include="AwAUI.Render" Version="0.3.0-preview.1" />
     <PackageVersion Include="AwAUI.DevTools" Version="0.3.0-preview.1" />
     <PackageVersion Include="AwAUI.Markup" Version="0.3.0-preview.1" />
-    <PackageVersion Include="AwAUI.Arc.Primitives" Version="0.3.0-preview.5" />
-    <PackageVersion Include="AwAUI.Arc.Tables" Version="0.3.0-preview.5" />
-    <PackageVersion Include="AwAUI.Arc.Highlighting" Version="0.3.0-preview.5" />
-    <PackageVersion Include="AwAUI.Arc.Markdown" Version="0.3.0-preview.5" />
-    <PackageVersion Include="AwAUI.Arc.Special.Ai.Agents" Version="0.3.0-preview.5" />
-    <PackageVersion Include="AwAUI.Arc.Special.Ai.Ops" Version="0.3.0-preview.5" />
+    <PackageVersion Include="AwAUI.Arc.Primitives" Version="0.3.0-preview.6" />
+    <PackageVersion Include="AwAUI.Arc.Tables" Version="0.3.0-preview.6" />
+    <PackageVersion Include="AwAUI.Arc.Highlighting" Version="0.3.0-preview.6" />
+    <PackageVersion Include="AwAUI.Arc.Markdown" Version="0.3.0-preview.6" />
+    <PackageVersion Include="AwAUI.Arc.Special.Ai.Agents" Version="0.3.0-preview.6" />
+    <PackageVersion Include="AwAUI.Arc.Special.Ai.Ops" Version="0.3.0-preview.6" />
 
     <PackageVersion Include="Avalonia" Version="12.2.1" />
     <PackageVersion Include="Avalonia.Desktop" Version="12.2.1" />
