@@ -812,7 +812,9 @@ internal sealed class WindowsConPtySession : IPtySession
 
             var startupInfo = new StartupInfoEx
             {
-                StartupInfo = new StartupInfo { cb = Marshal.SizeOf<StartupInfoEx>() },
+                // Windows may copy redirected parent streams even with bInheritHandles=false.
+                // Leave all three handles null so the shell binds to ConPTY (microsoft/terminal#11276).
+                StartupInfo = new StartupInfo { cb = Marshal.SizeOf<StartupInfoEx>(), dwFlags = StartfUseStdHandles },
                 lpAttributeList = attrList,
             };
 
@@ -871,7 +873,7 @@ internal sealed class WindowsConPtySession : IPtySession
             }
             catch
             {
-                // 管道断开时忽略写入错误，由读线程统一回报退出。
+                // 管道断开时忽略写入错误，进程退出由等待回调报告。
             }
         }
     }
@@ -1005,6 +1007,7 @@ internal sealed class WindowsConPtySession : IPtySession
         return sb.ToString();
     }
 
+    private const int StartfUseStdHandles = 0x00000100;
     private const uint ExtendedStartupInfoPresent = 0x00080000;
     private const int ProcThreadAttributePseudoConsole = 0x00020016;
 
