@@ -26,7 +26,7 @@
                 <div @key="entry.Row.Item.Id" data-message="@entry.Row.Item.Id">
                     @if (entry.Header is { } header)
                     {
-                        <Button Class="work-toggle" Variant="ButtonVariant.Ghost" @onclick="() => ToggleWork(entry)">@header</Button>
+                        <Button Class="work-toggle" Variant="ButtonVariant.Ghost" aria-expanded="@(entry.Visible ? "true" : "false")" @onclick="() => ToggleWork(entry)">@header</Button>
                         @if (entry.Preview is { } preview)
                         {
                             <text class="muted">@preview</text>
@@ -57,17 +57,17 @@
     </div>
     @if (SpeechError is { } error)
     {
-        <text class="muted" aria-live="polite">@error</text>
+        <text class="error" aria-live="polite">@error</text>
     }
     @if (WorkspaceVisible && Session.Tasks.Jobs.TotalCount > 0)
     {
         <ConversationJobs @key="Session.Id" Model="@Model" Session="@Session" Revision="@Revision" />
     }
-    <ComposerTools Model="@Model" Session="@Session" Revision="@Revision" OnSkill="InsertSkill" />
+    <ComposerTools Mounted="@ToolsReady" Model="@Model" Session="@Session" Revision="@Revision" OnSkill="InsertSkill" />
     <div class="composer">
         @if (Session.DecisionNotice is { } expired)
         {
-            <text aria-live="polite">@expired</text>
+            <text class="muted" aria-live="polite">@expired</text>
         }
         @if (Session.Decision is { } decision)
         {
@@ -75,7 +75,7 @@
                 <DecisionCountdown Model="@Model" ExpiresAt="@decision.ExpiresAt" Count="@Session.DecisionCount" />
                 @if (decision.Error is { } failure)
                 {
-                    <text aria-live="polite">@failure</text>
+                    <text class="error" aria-live="polite">@failure</text>
                 }
                 @if (decision.Approval is { } approval)
                 {
@@ -102,7 +102,7 @@
             </div>
             @if (Session.QueueError is { } queueError)
             {
-                <text>@queueError</text>
+                <text class="error" aria-live="polite">@queueError</text>
             }
             <div class="attachments">
                 @foreach (var pending in Session.Queued)
@@ -128,7 +128,7 @@
         }
         @if (Session.CommandError is { } commandError)
         {
-            <text class="muted" aria-live="polite">@commandError</text>
+            <text class="error" aria-live="polite">@commandError</text>
         }
         @if (Session.AttachmentNotice is { } notice)
         {
@@ -165,7 +165,7 @@
         }
         <ChatComposer Text="@Draft" Class="conversation-input" Labels="@(QueueMode ? QueueLabels : Labels)"
                       Placeholder="@(QueueMode ? "追加消息，按 Enter 排队" : "输入消息")" IsEnabled="@Model.CanWriteDraft"
-                      IsAttachmentEnabled="false" OnReady="@ComposerReady" OnTextChanged="ComposerTextChanged" OnSent="Send" />
+                      IsAttachmentEnabled="false" OnReady="@HandleComposerReady" OnTextChanged="ComposerTextChanged" OnSent="Send" />
     </div>
 </div>
 
@@ -183,6 +183,7 @@
     .skills { display: flex; flex-wrap: wrap; gap: 4px; max-height: 88px; overflow-y: auto; }
     .goal { display: flex; flex-direction: column; max-height: 98px; overflow-y: auto; overflow-wrap: anywhere; padding: 8px 16px; background-color: var(--dg-surface); }
     .muted { color: var(--dg-muted); }
+    .error { color: var(--arc-danger); overflow-wrap: anywhere; }
 </style>
 
 @code {
@@ -231,15 +232,6 @@
             return index < 0 ? start : Math.Clamp(index - position.PrecedingRows, 0, start);
         }
     }
-    private bool QueueMode => Session.Running || Session.Queued.Count > 0;
-    private static readonly ChatComposerLabels QueueLabels = new() { Send = "加入队列" };
-    private static string Preview(QueuedMessage message)
-    {
-        var text = message.Text.ReplaceLineEndings(" ");
-        if (text.Length > 80) text = text[..80] + "…";
-        return message.Attachments.Count == 0 ? text : $"{text} · {message.Attachments.Count} 个附件";
-    }
-    private void Interrupt() => Model.SubmitDraft(Session, Draft, interrupt: true);
     private static readonly ChatComposerLabels Labels = new()
     {
         Send = "发送",
@@ -247,6 +239,25 @@
         Attachments = "附件",
         RemoveFile = name => $"移除 {name}",
     };
+    private bool QueueMode => Session.Running || Session.Queued.Count > 0;
+    private static readonly ChatComposerLabels QueueLabels = new()
+    {
+        Send = "加入队列",
+        Attach = "添加附件",
+        Attachments = "附件",
+        RemoveFile = name => $"移除 {name}",
+    };
+    private static string Preview(QueuedMessage message)
+    {
+        var text = message.Text.ReplaceLineEndings(" ");
+        if (text.Length > 80) text = text[..80] + "…";
+        return message.Attachments.Count == 0 ? text : $"{text} · {message.Attachments.Count} 个附件";
+    }
+    private void Interrupt()
+    {
+        if (Model.SubmitDraft(Session, Draft, interrupt: true))
+            Root?.RequestAfterLayout(FollowLatest);
+    }
 
     protected override void OnMount() => Root?.RequestAfterLayout(AttachHistory);
     private void UpdateDraft(string draft)
@@ -256,7 +267,14 @@
         _draftVersion.Value = _draftVersion.Peek() + 1;
     }
 
-    public Action<ChatComposer> ComposerReady { get; set; } = null!;
+    public Action<ChatComposer, bool>? ComposerReady { get; set; }
+    public Action<ComposerTools, bool>? ToolsReady { get; set; }
+    private ChatComposer? _boundComposer;
+    private void HandleComposerReady(ChatComposer composer)
+    {
+        _boundComposer = composer;
+        ComposerReady?.Invoke(composer, true);
+    }
     private readonly State<bool> _picking = new(false);
     private async void PickAttachments()
     {

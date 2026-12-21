@@ -12,7 +12,7 @@
         }
     </div>
     <div class="actions">
-        <Input Id="dock-browser-address" Class="address" Value="@Address" ValueChanged="Edit" Placeholder="https://…" />
+        <Input Id="dock-browser-address" Class="address" aria-label="浏览器地址" Value="@Address" ValueChanged="Edit" OnSubmit="_ => Navigate()" Placeholder="https://…" />
         <Button Class="dock-browser-go" @onclick="Navigate">打开</Button>
     </div>
     <div class="presets">
@@ -24,7 +24,7 @@
     </div>
     @if (Status is { } status)
     {
-        <text>@status</text>
+        <text class="@(Phase == LoadPhase.Failed ? "error" : "page-title")">@status</text>
     }
     @if (Title is { Length: > 0 } title)
     {
@@ -34,6 +34,10 @@
     {
         <WebView Controller="@controller" AutoFreezeOnOverlay="true" Class="surface" />
     }
+    else if (Phase == LoadPhase.Empty)
+    {
+        <div class="empty-hint">输入 HTTP/HTTPS 地址或选择上方快捷入口以打开内置预览。</div>
+    }
 </div>
 <style>
     .browser { height: 100%; display: flex; flex-direction: column; gap: 6px; padding: 6px; }
@@ -41,6 +45,8 @@
     .presets { display: flex; flex-wrap: wrap; gap: 4px; }
     .address { flex: 1; min-width: 0; }
     .page-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dg-muted); }
+    .error { color: var(--arc-danger); overflow-wrap: anywhere; }
+    .empty-hint { color: var(--dg-muted); padding: 12px 4px; }
     .surface { flex: 1; min-height: 0; min-width: 0; }
 </style>
 @code {
@@ -102,7 +108,7 @@
         }
     }
 
-    public Action<WorkspaceBrowser>? Mounted { get; set; }
+    public Action<WorkspaceBrowser?>? Mounted { get; set; }
     protected override void OnMount() => Mounted?.Invoke(this);
     public void Open(string address)
     {
@@ -235,7 +241,11 @@
         old?.Dispose();
     }
 
-    protected override void OnUnmount() => Release();
+    protected override void OnUnmount()
+    {
+        Mounted?.Invoke(null);
+        Release();
+    }
     private static bool Allowed(Uri uri) => uri.IsAbsoluteUri && WorkspaceDesktop.WebAddress(uri.OriginalString) != null;
     private void Back() => History(true);
     private void Forward() => History(false);

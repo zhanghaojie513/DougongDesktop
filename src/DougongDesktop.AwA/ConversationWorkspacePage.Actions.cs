@@ -47,6 +47,8 @@ public partial class ConversationWorkspacePage
     }
 
     private string? _renaming;
+    private readonly Ref<Element> _inlineRenameInput = new();
+    private Element? _renameOrigin;
     private readonly State<string> _title = new("");
     private string? _undoArchive;
     private bool Archived(string id) => Preferences.Archived.Contains(id);
@@ -112,10 +114,12 @@ public partial class ConversationWorkspacePage
     private void RenameSession(string? id)
     {
         if (id == null || !Model.CanRenameSession(id) || Archived(id)) return;
-        if (Model.Current is { } current && current.Id == id)
+        _renameOrigin = Root?.FocusManager.FocusedElement;
+        var isCurrent = Model.Current is { } current && current.Id == id;
+        if (isCurrent)
         {
             ClosePanel();
-            _title.Value = current.Title;
+            _title.Value = Model.Current!.Title;
         }
         else
         {
@@ -123,11 +127,24 @@ public partial class ConversationWorkspacePage
         }
         _renaming = id;
         Refresh();
+        if (isCurrent)
+            Root?.RequestAfterLayout(() => { if (IsMounted && _renaming == id) _inlineRenameInput.Current?.Focus(); });
     }
 
     private void RenameOpenChanged(bool open) { if (!open) CancelRename(); }
     private void EditTitle(string value) => _title.Value = value;
-    private void CancelRename() { _renaming = null; Refresh(); }
+    private void CancelRename()
+    {
+        var origin = _renameOrigin;
+        _renameOrigin = null;
+        _renaming = null;
+        Refresh();
+        Root?.RequestAfterLayout(() =>
+        {
+            if (!IsMounted || _renaming != null || Panel != 0 || HasBlockingOverlay) return;
+            if (origin is { IsAttached: true, IsFocusable: true } && origin.GetBoundingClientRect().Width > 0) origin.Focus();
+        });
+    }
     private void SaveTitle()
     {
         if (_renaming is not { } id || !Model.CanRenameSession(id) || Archived(id) || string.IsNullOrWhiteSpace(_title.Value)) return;
@@ -169,7 +186,7 @@ public partial class ConversationWorkspacePage
 
     private bool NavigateResults(PhysicalKey key)
     {
-        if (key is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown or PhysicalKey.Enter or PhysicalKey.Escape) ||
+        if (key is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown or PhysicalKey.Enter or PhysicalKey.NumpadEnter or PhysicalKey.Escape) ||
             !_sidebar.Peek() || _results.Current is not { } list || Root?.FocusManager.FocusedElement is not { } focus)
             return false;
         var inQuery = focus.Id == "session-query";
@@ -180,7 +197,7 @@ public partial class ConversationWorkspacePage
             ClearSearch();
             return true;
         }
-        if (key == PhysicalKey.Enter)
+        if (key is PhysicalKey.Enter or PhysicalKey.NumpadEnter)
         {
             if (!inQuery) return false; // Arc handles the focused button.
             Model.SearchHistory();
@@ -252,10 +269,11 @@ public partial class ConversationWorkspacePage
         }
         if (key == PhysicalKey.Escape && e.Modifiers == KeyModifiers.None)
         {
-            if (Panel != 0) { if (_management?.ClearTraceRange() != true) Back(); }
+            if (Panel != 0) { if (_management?.ClearTraceRange() != true) { if (_management is { } page) page.RequestClose(); else Back(); } }
             else if (Active?.Slot == ReservedSlots.Overlay) ClosePanel();
             else if (_renaming != null) CancelRename();
             else if (Active != null) ClosePanel();
+            else if (_composerTools?.DismissOpenMenu() == true) { }
             else if (DockVisible && _dock?.Selected == "files" && Model.File != null && !Model.Saving && !Model.CanSave)
                 Model.CloseFile();
             else return;

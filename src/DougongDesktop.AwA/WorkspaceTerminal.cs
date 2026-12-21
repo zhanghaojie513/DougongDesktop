@@ -37,7 +37,16 @@ public sealed class WorkspaceTerminal(string workspace, string directory, Worksp
                 Status = $"终端已退出（{code}）";
                 Changed?.Invoke();
             });
-            Status = session.IsRunning ? session.ShellName : $"终端已退出（{session.ExitCode}）";
+            if (session.IsRunning)
+            {
+                Status = session.ShellName;
+            }
+            else
+            {
+                var exitCode = session.ExitCode;
+                Release();
+                Status = $"终端已退出（{exitCode}）";
+            }
         }
         catch (Exception ex)
         {
@@ -102,8 +111,15 @@ public sealed class WorkspaceTerminals : IDisposable
         Select(active);
     }
 
-    public string[] Snapshot() => Paths.Skip(1).Prepend(_selected.Peek())
-        .Select(path => Path.GetRelativePath(_workspace, path)).ToArray();
+    public string[] Snapshot()
+    {
+        var selected = _selected.Peek();
+        return Paths
+            .Where(p => !_sessions.Comparer.Equals(p, _workspace) && !_sessions.Comparer.Equals(p, selected))
+            .Prepend(selected)
+            .Select(path => Path.GetRelativePath(_workspace, path))
+            .ToArray();
+    }
 
     public IEnumerable<string> Paths => _sessions.Keys;
     public WorkspaceTerminal Current => _sessions[_selected.Value];

@@ -4,19 +4,20 @@
         @foreach (var indexed in plan.Steps.Select((step, index) => (Step: step, Index: index)))
         {
             <div @key="indexed.Index" class="step">
-                <Badge>@Label(indexed.Step.Status)</Badge>
+                <Badge Variant="@VariantFor(indexed.Step.Status)">@Label(indexed.Step.Status)</Badge>
                 <text>@indexed.Step.Content</text>
             </div>
         }
     }
     else
     {
-        <text>本会话暂无计划</text>
+        <text class="empty">本会话暂无计划</text>
     }
 </div>
 <style>
     .plan { display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding: 12px; gap: 8px; }
     .step { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+    .empty { color: var(--dg-muted); }
 </style>
 @code {
     public ConversationWorkspace Model { get; set; } = null!;
@@ -27,6 +28,14 @@
     private void Refresh() => _version.Value = _version.Peek() + 1;
     private static string Label(string status) => status switch
     {
-        "pending" => "待办", "in_progress" => "进行中", "completed" => "完成", _ => status,
+        "pending" => "待办", "in_progress" => "进行中", "completed" => "完成",
+        "failed" => "失败", "cancelled" => "已取消", _ => status,
+    };
+    private static BadgeVariant VariantFor(string status) => status switch
+    {
+        "completed" => BadgeVariant.Success,
+        "in_progress" => BadgeVariant.Warning,
+        "failed" => BadgeVariant.Danger,
+        _ => BadgeVariant.Secondary,
     };
 }

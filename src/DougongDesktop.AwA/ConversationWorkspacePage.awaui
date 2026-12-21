@@ -6,7 +6,7 @@
             <div class="stack">
                 <text class="heading">会话</text>
                 <Button Class="workspace-new" Disabled="@(!Model.CanStartSession)" @onclick="NewSession">新建会话</Button>
-                <Button Variant="ButtonVariant.Secondary" Disabled="@(Model.Opening || Model.Saving || Model.CanSave)" @onclick="PickWorkspace">选择工作区</Button>
+                <Button Variant="ButtonVariant.Secondary" Disabled="@(Model.Opening || Model.Saving || Model.CanSave || _pickingWorkspace.Value)" @onclick="PickWorkspace">选择工作区</Button>
                 @if (RecentFolders.Any())
                 {
                     <Button Class="recent-workspaces" Variant="ButtonVariant.Ghost" @onclick="ToggleRecent">最近工作区</Button>
@@ -25,7 +25,7 @@
                 </ExtensionMenu>
             </div>
             <div class="stack">
-                <Input Id="session-query" Placeholder="搜索会话或工作区" Value="@Model.Query" ValueChanged="Model.SetQuery" />
+                <Input Id="session-query" aria-label="搜索会话或工作区" Placeholder="搜索会话或工作区" Value="@Model.Query" ValueChanged="Model.SetQuery" />
                 <div class="admin-links">
                     <Button Class="session-filter" Variant="ButtonVariant.Ghost" @onclick="CycleFilter">@ArchiveLabel</Button>
                     <Button Class="session-search" Variant="ButtonVariant.Secondary" Disabled="@(!Model.Connected || Model.Searching || string.IsNullOrWhiteSpace(Model.Query))" @onclick="Model.SearchHistory">搜索正文</Button>
@@ -81,15 +81,15 @@
                                         }
                                         else
                                         {
-                                            @if (Model.NeedsResponse(session))
-                                            {
-                                                <Badge Variant="BadgeVariant.Danger">待答复</Badge>
-                                            }
-                                            @if (Preferences.Pinned.Contains(session.Id))
-                                            {
-                                                <text class="muted">已置顶</text>
-                                            }
                                             <ExtensionMenu Extensions="@Extensions" Target="@SessionTarget(session)">
+                                                @if (Model.NeedsResponse(session))
+                                                {
+                                                    <Badge Variant="BadgeVariant.Danger">待答复</Badge>
+                                                }
+                                                @if (Preferences.Pinned.Contains(session.Id))
+                                                {
+                                                    <text class="muted">已置顶</text>
+                                                }
                                                 <SessionNavItem Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)" Session="@session" Selected="@(session.Id == Model.Current?.Id)" OnSelect="@SelectSession" />
                                             </ExtensionMenu>
                                         }
@@ -148,7 +148,7 @@
                 <div class="session-actions">
                     @if (_renaming == selected.Id)
                     {
-                        <Input Id="session-title" Value="@_title.Value" ValueChanged="EditTitle" />
+                        <Input Id="session-title" @ref="_inlineRenameInput" aria-label="会话名称" Value="@_title.Value" ValueChanged="EditTitle" OnSubmit="_ => SaveTitle()" />
                         <Button Class="session-save" Disabled="@(!Model.CanRename || string.IsNullOrWhiteSpace(_title.Value))" @onclick="SaveTitle">保存</Button>
                         <Button Class="session-cancel" Variant="ButtonVariant.Ghost" @onclick="CancelRename">取消</Button>
                     }
@@ -158,9 +158,16 @@
                         {
                             <Button Class="session-deliverables" Variant="ButtonVariant.Ghost" @onclick="ShowDeliverables">交付文件 · @changes.Files.Count</Button>
                         }
-                        <Button Class="session-rename" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanRename)" @onclick="StartRename">重命名</Button>
-                        <Button Class="session-branch" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartSession)" @onclick="Branch">分叉</Button>
-                        <Button Class="session-archive" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || Model.Opening)" @onclick="Archive">归档</Button>
+                        <Button Class="session-rename" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanRename || Archived(selected.Id))" @onclick="StartRename">重命名</Button>
+                        <Button Class="session-branch" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartSession || Archived(selected.Id))" @onclick="Branch">分叉</Button>
+                        @if (Archived(selected.Id))
+                        {
+                            <Button Class="session-restore" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || Model.Opening)" @onclick="() => Restore(selected.Id)">取消归档</Button>
+                        }
+                        else
+                        {
+                            <Button Class="session-archive" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || Model.Opening)" @onclick="Archive">归档</Button>
+                        }
                         <DropdownMenu Trigger="@MoreTrigger" Items="@SessionMenu(selected)" />
                     }
                 </div>
@@ -192,7 +199,7 @@
                 @if (Model.Current is { } current)
                 {
                     <div @key="current.Id" class="conversation-body">
-                        <ConversationTranscript Inspect="@(ContextTab == null ? null : InspectMessage)" Policy="@Preferences.WorkDetail" Speak="@Desktop.Speak" ComposerReady="@BindComposer" CreateRecorder="@CreateRecorder" WorkspaceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
+                        <ConversationTranscript Inspect="@(ContextTab == null ? null : InspectMessage)" Policy="@Preferences.WorkDetail" Speak="@Desktop.Speak" ComposerReady="@BindComposer" ToolsReady="@BindComposerTools" CreateRecorder="@CreateRecorder" WorkspaceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
                     </div>
                 }
                 else
@@ -219,10 +226,12 @@
         </WorkspaceColumns>
         @if (Active is { Slot: ReservedSlots.Overlay } overlay)
         {
-            <div class="extension-overlay" @key="overlay.MountKey">
-                <Button Class="extension-close" Variant="ButtonVariant.Secondary" @onclick="ClosePanel">关闭</Button>
-                <ExtensionView Panel="@overlay" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
-            </div>
+            <Dialog @key="overlay.MountKey" Open="true" OpenChanged="OverlayOpenChanged">
+                <DialogContent CloseLabel="关闭" Class="extension-overlay">
+                    <Button Class="extension-close" Variant="ButtonVariant.Secondary" @onclick="ClosePanel">关闭</Button>
+                    <ExtensionView Panel="@overlay" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+                </DialogContent>
+            </Dialog>
         }
     </div>
     @if (_notices.Entries.Length > 0)
@@ -285,7 +294,9 @@
                         <Button @key="editor.Id" Class="editor-choice" Variant="ButtonVariant.Secondary" @onclick="() => ChooseEditor(editor)">@(editor.Id == Preferences.PreferredEditor ? editor.Label + " · 上次使用" : editor.Label)</Button>
                     }
                 </div>
-                <Button Class="editor-cancel" Variant="ButtonVariant.Ghost" @onclick="CancelEditor">取消</Button>
+                <DialogFooter>
+                    <Button Class="editor-cancel" Variant="ButtonVariant.Ghost" @onclick="CancelEditor">取消</Button>
+                </DialogFooter>
             </DialogContent>
         </Dialog>
     }
@@ -297,7 +308,7 @@
                     <DialogTitle>重命名会话</DialogTitle>
                     <DialogDescription>@targetId</DialogDescription>
                 </DialogHeader>
-                <Input Id="session-title" Value="@_title.Value" ValueChanged="EditTitle" Placeholder="会话名称" />
+                <Input Id="session-title" aria-label="会话名称" Value="@_title.Value" ValueChanged="EditTitle" OnSubmit="_ => SaveTitle()" Placeholder="会话名称" />
                 <DialogFooter>
                     <Button Class="session-cancel" Variant="ButtonVariant.Secondary" @onclick="CancelRename">取消</Button>
                     <Button Class="session-save" Disabled="@(string.IsNullOrWhiteSpace(_title.Value))" @onclick="SaveTitle">保存</Button>
@@ -319,15 +330,15 @@
                 }
                 else
                 {
-                    <Input Id="workspace-title" Value="@_workspaceTitle.Value" ValueChanged="SetWorkspaceTitle" Placeholder="工作区显示名称" />
+                    <Input Id="workspace-title" aria-label="工作区显示名称" Value="@_workspaceTitle.Value" ValueChanged="SetWorkspaceTitle" OnSubmit="_ => ConfirmFolder()" Placeholder="工作区显示名称" />
                 }
                 @if (_sidebarError != null)
                 {
-                    <text class="wrap">@_sidebarError</text>
+                    <text class="wrap error" aria-live="polite">@_sidebarError</text>
                 }
                 <DialogFooter>
                     <Button Class="folder-cancel" Variant="ButtonVariant.Secondary" @onclick="CancelFolder">取消</Button>
-                    <Button Class="folder-confirm" @onclick="ConfirmFolder">@(_removing ? "确认移除" : "保存名称")</Button>
+                    <Button Class="folder-confirm" Variant="@(_removing ? ButtonVariant.Danger : ButtonVariant.Primary)" Disabled="@(!_removing && string.IsNullOrWhiteSpace(_workspaceTitle.Value))" @onclick="ConfirmFolder">@(_removing ? "确认移除" : "保存名称")</Button>
                 </DialogFooter>
             </DialogContent>
         </Dialog>
@@ -339,7 +350,8 @@
     .drop-prompt { pointer-events: none; padding: 18px 26px; background-color: var(--arc-surface-raised); color: var(--arc-foreground); border-radius: var(--arc-radius-surface); font-weight: 600; }
     .extension-main { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
     .extension-bottom { padding: 8px 14px; border-top: 1px solid var(--dg-border); }
-    .extension-overlay { position: absolute; top: 12%; left: 24%; width: 52%; max-height: 76%; overflow-y: auto; background-color: var(--dg-surface); padding: 18px; border: 1px solid var(--dg-border); border-radius: 12px; }
+    .extension-overlay { max-width: min(760px, 92vw); max-height: 82vh; overflow-y: auto; }
+    .error { color: var(--arc-danger); }
     .desktop-main { position: relative; display: flex; width: 100%; height: 100%; }
     .admin-links { display: flex; gap: 8px; }
     .workspace { position: relative; display: flex; height: 100%; width: 100%; background-color: var(--dg-background); color: var(--dg-foreground); }
@@ -398,6 +410,7 @@
         _previewId = null;
         _selectedPanel.Value = id;
     }
+    private void OverlayOpenChanged(bool open) { if (!open) ClosePanel(); }
     private void ClosePanel() => Show("");
     private void SelectSession(string id)
     {
@@ -567,11 +580,28 @@
     }
     private void Retry() => Reconnect?.Invoke();
 
+    private readonly State<bool> _pickingWorkspace = new(false);
+
     private async void PickWorkspace()
     {
-        if (Model.Opening || Model.Saving || Model.CanSave || Root?.Platform.Files is not { IsSupported: true } storage) return;
-        var folder = await storage.OpenFolderAsync(new AwAUI.Platform.FilePickerOptions { Title = "选择工作区目录" });
-        if (folder is null) return;
-        Root?.Host?.Dispatcher?.Post(() => SwitchWorkspace(folder.Path));
+        if (_pickingWorkspace.Peek() || Model.Opening || Model.Saving || Model.CanSave ||
+            Root?.Platform.Files is not { IsSupported: true } storage || Root.Host?.Dispatcher is not { } dispatcher) return;
+        _pickingWorkspace.Value = true;
+        string? folderPath = null;
+        string? error = null;
+        try
+        {
+            var folder = await storage.OpenFolderAsync(new AwAUI.Platform.FilePickerOptions { Title = "选择工作区目录" });
+            folderPath = folder?.Path;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { error = ex.Message; }
+        dispatcher.Post(() =>
+        {
+            if (!IsMounted) return;
+            _pickingWorkspace.Value = false;
+            if (error != null) CommandNotice("选择工作区失败：" + error);
+            else if (folderPath != null) SwitchWorkspace(folderPath);
+        });
     }
 }

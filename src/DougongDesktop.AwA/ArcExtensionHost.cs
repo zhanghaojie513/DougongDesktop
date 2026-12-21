@@ -27,7 +27,7 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
     private readonly List<Entry> _entries = [];
     private readonly State<int> _revision = new(0);
     private bool _disposed;
-    internal bool IsDisposed => _disposed;
+    public bool IsDisposed => _disposed;
     public IReadOnlyList<IPackageExtension> Loaded => _entries;
     public IReadOnlyList<ExtensionLoadResult> Diagnostics { get; private set; } = [];
     internal ContextMenuRegistry Menus { get; } = new();
@@ -148,9 +148,13 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
     {
         if (_disposed) return;
         if (_host != null && _directory != directory) Watch(_host, directory);
+        var previousDiagnostics = Diagnostics;
+        var previousRevision = _revision.Peek();
         foreach (var entry in _entries.ToArray()) Unload(entry);
         if (directory != null && Directory.Exists(directory)) LoadFromDirectory(directory);
         else Diagnostics = [];
+        if (_revision.Peek() == previousRevision && !previousDiagnostics.SequenceEqual(Diagnostics))
+            Notify();
         _workspace?.RefreshSkills();
     }
 
@@ -160,11 +164,14 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
         try
         {
             var folders = NuGetPluginInstaller.ListInstalled(directory).Select(p => p.InstallDirectory).Prepend(directory);
-            foreach (var path in folders.Distinct().SelectMany(dir => Directory.EnumerateFiles(dir, "*.dll"))
+            foreach (var path in folders.Distinct(WorkspaceCatalog.PathComparer)
+                .Where(Directory.Exists)
+                .SelectMany(dir => Directory.EnumerateFiles(dir, "*.dll"))
                 .Order(StringComparer.OrdinalIgnoreCase))
             {
-                if (_entries.Any(x => x.SourcePath == Path.GetFullPath(path))) continue;
-                results.Add(LoadOne(path));
+                var full = Path.GetFullPath(path);
+                if (_entries.Any(x => WorkspaceCatalog.PathComparer.Equals(x.SourcePath, full))) continue;
+                results.Add(LoadOne(full));
             }
         }
         catch (Exception ex) { results.Add(ExtensionLoadResult.Failed(directory, ex.Message)); }
@@ -265,6 +272,12 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
             if (!File.Exists(dependency)) return null;
             using var stream = File.OpenRead(dependency);
             return LoadFromStream(stream);
+        }
+
+        protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
+        {
+            var resolved = _resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
+            return resolved is not null && File.Exists(resolved) ? LoadUnmanagedDllFromPath(resolved) : IntPtr.Zero;
         }
     }
 }

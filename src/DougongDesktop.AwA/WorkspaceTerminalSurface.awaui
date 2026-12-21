@@ -27,7 +27,7 @@
                 <text class="terminal-status">@(request.Restart ? "当前进程将被中断，屏幕会清空，新终端从上面的目录启动。" : "当前进程将被中断，终端输出会保留到下次启动。")</text>
                 <DialogFooter>
                     <Button Class="terminal-cancel" Variant="ButtonVariant.Secondary" @onclick="Cancel">取消</Button>
-                    <Button Class="terminal-confirm" @onclick="Confirm">@(request.Restart ? "确认重启" : "确认退出")</Button>
+                    <Button Class="terminal-confirm" Variant="ButtonVariant.Danger" @onclick="Confirm">@(request.Restart ? "确认重启" : "确认退出")</Button>
                 </DialogFooter>
             </DialogContent>
         </Dialog>

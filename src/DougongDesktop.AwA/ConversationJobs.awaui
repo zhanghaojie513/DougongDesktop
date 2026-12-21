@@ -1,12 +1,12 @@
 @using DougongDesktop.Ui.Core
 <div class="job-bar">
     <div class="job-actions">
-        <Button Class="tray-toggle" Variant="ButtonVariant.Ghost" @onclick="Toggle">后台任务 · @Tasks.Jobs.RunningCount 运行中 / @Tasks.Jobs.TotalCount @(Expanded ? "收起" : "展开")</Button>
+        <Button Class="tray-toggle" Variant="ButtonVariant.Ghost" aria-expanded="@(Expanded ? "true" : "false")" @onclick="Toggle">后台任务 · @Tasks.Jobs.RunningCount 运行中 / @Tasks.Jobs.TotalCount @(Expanded ? "收起" : "展开")</Button>
         <Button Class="tray-refresh" Variant="ButtonVariant.Ghost" Disabled="@Busy" @onclick="Model.ListJobs">刷新</Button>
     </div>
     @if (Tasks.JobError is { } error)
     {
-        <text>@error</text>
+        <text class="job-error" aria-live="polite">@error</text>
     }
     @if (Expanded)
     {
@@ -16,7 +16,7 @@
                 <div class="job-entry" @key="entry.Info.Id">
                     <text>@BackgroundJobStore.FormatState(entry.Info) · @entry.Info.Command</text>
                     <div class="job-actions">
-                        <Button Class="tray-output" Variant="ButtonVariant.Secondary" @onclick="() => Output(entry)">@(entry.IsExpanded ? "收起输出" : "查看输出")</Button>
+                        <Button Class="tray-output" Variant="ButtonVariant.Secondary" aria-expanded="@(entry.IsExpanded ? "true" : "false")" @onclick="() => Output(entry)">@(entry.IsExpanded ? "收起输出" : "查看输出")</Button>
                         @if (entry.Info.State == BackgroundJobState.Running)
                         {
                             @if (Confirm == entry.Info.Id)
@@ -52,7 +52,8 @@
     .job-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .job-list { display: flex; flex-direction: column; overflow-y: auto; max-height: 156px; }
     .job-entry { display: flex; flex-direction: column; flex-shrink: 0; padding: 6px; gap: 4px; overflow-wrap: anywhere; }
-    .job-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .job-output { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .job-error { color: var(--arc-danger); overflow-wrap: anywhere; }
 </style>
 @code {
     public ConversationWorkspace Model { get; set; } = null!;

@@ -18,6 +18,11 @@ public partial class ConversationTranscript
     {
         if (_scroll != null) _scroll.Scrolled -= OnScroll;
         _scroll = null;
+        if (_boundComposer is { } bound)
+        {
+            _boundComposer = null;
+            ComposerReady?.Invoke(bound, false);
+        }
         StopReading();
     }
 
@@ -55,11 +60,35 @@ public partial class ConversationTranscript
         }
     }
 
+    private Element? FindReadingRow(Element history, string itemId)
+    {
+        Element? exact = null;
+        foreach (var child in history.Children)
+        {
+            if (child.GetAttribute("data-message") == itemId) { exact = child; break; }
+        }
+        if (exact != null) return exact;
+        var index = Session.IndexOf(itemId);
+        if (index < 0) return null;
+        var turnId = Session.Items[index].TurnId;
+        Element? sameTurnFallback = null;
+        foreach (var child in history.Children)
+        {
+            if (child.GetAttribute("data-message") is not { } id) continue;
+            var childIndex = Session.IndexOf(id);
+            if (childIndex >= 0 && Session.Items[childIndex].TurnId == turnId)
+            {
+                sameTurnFallback = child;
+                if (childIndex <= index) break;
+            }
+        }
+        return sameTurnFallback;
+    }
+
     private void RestoreReading()
     {
         if (!IsMounted || _history.Current is not { } history || _scroll == null || _scroll.ViewportSize.Height <= 0) return;
-        if (Session.Reading is { } position &&
-            history.Children.FirstOrDefault(c => c.GetAttribute("data-message") == position.ItemId) is { } row)
+        if (Session.Reading is { } position && FindReadingRow(history, position.ItemId) is { } row)
         {
             var delta = row.GetBoundingClientRect().Y - history.GetBoundingClientRect().Y - position.Top;
             if (Math.Abs(delta) > 0.5)

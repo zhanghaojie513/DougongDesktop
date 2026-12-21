@@ -11,8 +11,29 @@ public partial class ConversationWorkspacePage
     private NativeMenu? _previousMenu;
     private readonly List<(NativeMenuItem Item, Func<bool> Enabled)> _menuStates = [];
 
-    private bool HasBlockingOverlay => Root?.Overlay.Layers.Any(layer =>
-        !layer.Children.Any(node => node.GetAttribute("data-slot") == "arc-toast-stack")) == true;
+    private static bool IsNonBlockingOverlayLayer(AwAUI.UI.Element layer)
+    {
+        var hasPassive = false;
+        var stack = new Stack<AwAUI.UI.Element>();
+        foreach (var child in layer.Children) stack.Push(child);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            var slot = node.GetAttribute("data-slot");
+            if (slot == "arc-toast-stack" || node.Role == AwAUI.UI.Role.Tooltip ||
+                (slot != null && slot.StartsWith("arc-tooltip", StringComparison.Ordinal)))
+            {
+                hasPassive = true;
+                continue;
+            }
+            if (node.Role is AwAUI.UI.Role.Dialog or AwAUI.UI.Role.AlertDialog or AwAUI.UI.Role.Menu or AwAUI.UI.Role.ListBox)
+                return false;
+            foreach (var child in node.Children) stack.Push(child);
+        }
+        return hasPassive;
+    }
+
+    private bool HasBlockingOverlay => Root?.Overlay.Layers.Any(layer => !IsNonBlockingOverlayLayer(layer)) == true;
 
     private bool WorkspaceActionsAvailable => Panel == 0 && _renaming == null &&
         Active?.Slot != ReservedSlots.Overlay && !_palette.Peek() && !HasBlockingOverlay;

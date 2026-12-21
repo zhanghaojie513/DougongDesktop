@@ -13,6 +13,7 @@ public sealed partial class ManagementPage
         if (reply.Error != null) { Status(reply.Error); return; }
         _data = reply;
         _editingTask = null;
+        _formDirty = false;
         Status(_taskRequest switch
         {
             SaveScheduledTaskCommand => "自动化任务已保存。",
@@ -25,6 +26,7 @@ public sealed partial class ManagementPage
     private void EditTask(ScheduledTaskInfo task)
     {
         _confirm = null;
+        _formDirty = false;
         _editingTask = task;
         _fields["schedule-name"] = task.Name;
         _fields["schedule-prompt"] = task.Prompt;
@@ -69,9 +71,9 @@ public sealed partial class ManagementPage
         if (_editingTask is { } edit)
         {
             content.Add(Row(Btn("保存任务", () => SaveTask(edit), "schedule-save", true, !CanProject),
-                Btn("取消编辑", () => { _editingTask = null; Status(""); }, "schedule-close", disabled: Busy),
+                Btn("取消编辑", () => { _editingTask = null; _formDirty = false; Status(""); }, "schedule-close", disabled: Busy),
                 Btn(edit.Enabled ? "已启用，点击暂停" : "已暂停，点击启用", () =>
-                { _editingTask = edit with { Enabled = !edit.Enabled }; Refresh(); }, "schedule-enabled", disabled: Busy)));
+                { _editingTask = edit with { Enabled = !edit.Enabled }; _formDirty = true; Refresh(); }, "schedule-enabled", disabled: Busy)));
             content.Add(Field("schedule-name", "任务名称"));
             content.Add(Field("schedule-prompt", "执行提示词", multiline: true));
             content.Add(Field("schedule-dir", "工作区目录"));
@@ -96,7 +98,7 @@ public sealed partial class ManagementPage
                 Confirm("run/" + task.Id, "立即执行", () => RequestProject(new RunScheduledTaskCommand
                     { RequestId = Id(), Id = task.Id }), !CanProject || running),
                 Confirm("remove/" + task.Id, "删除任务", () => RequestProject(new DeleteScheduledTaskCommand
-                    { RequestId = Id(), Id = task.Id }), !CanProject || running)
+                    { RequestId = Id(), Id = task.Id }), !CanProject || running, danger: true)
             };
             if (task.LastRunSessionId is { Length: > 0 } id)
                 actions.Add(Btn("打开执行会话", () => { Close?.Invoke(); Model.Open(id); },

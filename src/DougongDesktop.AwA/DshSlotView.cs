@@ -17,6 +17,7 @@ public sealed class DshSlotView : Component
     public string? CurrentUrl { get; private set; }
     private WebViewController? _controller;
     private bool _loaded;
+    private bool _replaceController;
     private readonly State<string?> _error = new((string?)null);
 
     internal static IEnumerable<ArcExtensionHost.Panel> Project(IReadOnlyList<DshBundleInfo> bundles, string? host, ConversationWorkspace model)
@@ -86,22 +87,60 @@ public sealed class DshSlotView : Component
         if (!Uri.TryCreate(HostUrl, UriKind.Absolute, out var origin) || !origin.IsLoopback ||
             origin.Scheme is not ("http" or "https"))
         {
-            ReleaseController();
+            if (_controller is not null)
+                Root?.RequestAfterLayout(() => { if (!IsMounted || HostUrl is null) ReleaseController(); });
             return new Text("插件本地 Web 宿主尚未就绪");
         }
         var url = DshSlotUrl.BuildTargetUrl(HostUrl!, Bundle, Slot, SlotId, SessionId ?? "",
             ArcTheme.Current.Appearance == ArcAppearance.Dark);
-        if (_controller is null)
+        if (_controller is null || _replaceController)
         {
-            _controller = new WebViewController();
-            _controller.NavigationStarting += e => e.Cancel = CurrentUrl is null || !e.Uri.IsAbsoluteUri ||
-                e.Uri.GetLeftPart(UriPartial.Authority) != new Uri(CurrentUrl).GetLeftPart(UriPartial.Authority);
-            _controller.InitializationFailed += _ => _error.Value = "当前平台无法启动插件 WebView";
-            _controller.NavigationCompleted += e =>
+            var stale = _controller;
+            _controller = null;
+            _replaceController = false;
+            _loaded = false;
+            if (stale is not null) Root?.RequestAfterLayout(stale.Dispose);
+
+            var controller = new WebViewController();
+            bool Live() => IsMounted && ReferenceEquals(_controller, controller);
+            bool SameOrigin(Uri? target) => CurrentUrl is not null && target is { IsAbsoluteUri: true } &&
+                target.GetLeftPart(UriPartial.Authority) == new Uri(CurrentUrl).GetLeftPart(UriPartial.Authority);
+
+            controller.NavigationStarting += e =>
             {
-                _loaded = e.IsSuccess;
-                _error.Value = e.IsSuccess ? null : "插件加载失败";
+                e.Cancel = !Live() || !SameOrigin(e.Uri);
             };
+            controller.NewWindowRequested += e =>
+            {
+                e.Handled = true;
+                if (Live() && SameOrigin(e.Uri)) controller.Navigate(e.Uri);
+            };
+            controller.PermissionRequested += e => e.Decision = WebPermissionDecision.Deny;
+            controller.InitializationFailed += _ =>
+            {
+                if (!Live()) return;
+                _loaded = false;
+                _replaceController = true;
+                _error.Value = "当前平台无法启动插件 WebView";
+            };
+            controller.ProcessTerminated += _ =>
+            {
+                if (!Live()) return;
+                _loaded = false;
+                _replaceController = true;
+                CurrentUrl = null;
+                _error.Value = "插件 WebView 进程已退出，请重新打开或刷新";
+            };
+            controller.NavigationCompleted += e =>
+            {
+                if (!Live()) return;
+                if (!SameOrigin(e.Uri) && _loaded) return;
+                // WKWebView can complete successfully without reporting an HTTP status.
+                var ok = e.IsSuccess && (e.HttpStatusCode is null or < 400) && SameOrigin(e.Uri);
+                _loaded = ok;
+                _error.Value = ok ? null : (e.HttpStatusCode >= 400 ? $"插件加载失败 · HTTP {e.HttpStatusCode}" : "插件加载失败");
+            };
+            _controller = controller;
         }
         if (url != CurrentUrl)
         {
@@ -109,9 +148,11 @@ public sealed class DshSlotView : Component
             if (_loaded) _ = UpdateHostAsync(_controller, url);
             else _controller.Navigate(new Uri(url));
         }
-        return new Div { Class = "dg-client-slot", Children = [
-            new Text(_error.Value ?? ""), new WebView { Controller = _controller, AutoFreezeOnOverlay = true, Class = "dg-client-web" }
-        ] };
+        var children = new List<Node>(2);
+        if (_error.Value is { Length: > 0 } err)
+            children.Add(new Div { Class = "dg-cua-error", Children = [new Text(err)] });
+        children.Add(new WebView { Controller = _controller, AutoFreezeOnOverlay = true, Class = "dg-client-web" });
+        return new Div { Class = "dg-client-slot", Children = [..children] };
     }
 
     // Keep the loaded bundle alive across theme and session changes.

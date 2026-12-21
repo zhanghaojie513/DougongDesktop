@@ -7,25 +7,29 @@
         <div class="categories">
             @foreach (var item in Categories)
             {
+                var active = Category == item.Key;
                 <Button @key="item.Key" Class="@("category-" + item.Key)" Disabled="@Sending"
-                    Variant="@(Category == item.Key ? ButtonVariant.Primary : ButtonVariant.Secondary)"
-                    @onclick="() => Select(item.Key)">@item.Label</Button>
+                    aria-pressed="@(active ? "true" : "false")"
+                    Variant="@(active ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                    @onclick="() => Select(item.Key)">@(active ? "✓ " + item.Label : item.Label)</Button>
             }
         </div>
-        <Textarea Id="session-comment" Value="@Comment" ValueChanged="Edit" Disabled="@Sending" Placeholder="反馈说明（可选）" />
+        <Textarea Id="session-comment" aria-label="反馈说明（可选）" Value="@Comment" ValueChanged="Edit" Disabled="@Sending" Placeholder="反馈说明（可选）" />
         @if (Submitted && Result is { Sending: false } result)
         {
-            <text aria-live="polite">@(result.Error ?? "反馈已发送至本地引擎")</text>
+            <text class="@(result.Error != null ? "feedback-error" : "feedback-ok")" aria-live="polite">@(result.Error ?? "反馈已发送至本地引擎")</text>
         }
         <DialogFooter>
             <Button Class="session-feedback-close" Variant="ButtonVariant.Ghost" @onclick="Close">关闭</Button>
-            <Button Class="session-feedback-submit" Disabled="@(!CanSubmit)" @onclick="Submit">@(Sending ? "发送中…" : "提交反馈")</Button>
+            <Button Class="session-feedback-submit" Variant="ButtonVariant.Primary" Disabled="@(!CanSubmit)" @onclick="Submit">@(Sending ? "发送中…" : "提交反馈")</Button>
         </DialogFooter>
     </DialogContent>
 </Dialog>
 
 <style>
     .categories { display: flex; flex-wrap: wrap; gap: 6px; }
+    .feedback-error { color: var(--arc-danger); overflow-wrap: anywhere; }
+    .feedback-ok { color: var(--arc-success); overflow-wrap: anywhere; }
 </style>
 
 @code {

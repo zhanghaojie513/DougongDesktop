@@ -34,19 +34,25 @@ internal sealed class ExtensionDirectoryWatch : IDisposable
         catch { _watcher.Dispose(); throw; }
     }
 
-    private static bool Relevant(string? path)
+    private static bool IsStagingOrBackup(string path) =>
+        path.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(".backup-", StringComparison.OrdinalIgnoreCase);
+
+    private static bool Relevant(string? path, WatcherChangeTypes changeType)
     {
-        if (string.IsNullOrEmpty(path) || path.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase) ||
-            path.StartsWith(".backup-", StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.IsNullOrEmpty(path) || IsStagingOrBackup(path)) return false;
         string name = Path.GetFileName(path);
-        return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+        if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
             name.Equals(NuGetPluginInstaller.ManifestFileName, StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("SKILL.md", StringComparison.OrdinalIgnoreCase);
+            name.Equals("SKILL.md", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return changeType is WatcherChangeTypes.Deleted or WatcherChangeTypes.Renamed
+            && string.IsNullOrEmpty(Path.GetExtension(name));
     }
 
     private void OnChange(object sender, FileSystemEventArgs e)
     {
-        if (!Relevant(e.Name) && !(e is RenamedEventArgs rename && Relevant(rename.OldName))) return;
+        if (!Relevant(e.Name, e.ChangeType) && !(e is RenamedEventArgs rename && Relevant(rename.OldName, e.ChangeType))) return;
         _dispatcher.Post(() =>
         {
             if (_disposed) return;

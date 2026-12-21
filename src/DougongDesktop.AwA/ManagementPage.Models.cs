@@ -34,6 +34,7 @@ public sealed partial class ManagementPage
         Node Option(string key, string label) => Btn(label, () =>
         {
             _retryPolicy = key;
+            _formDirty = true;
             _confirm = null;
             Refresh();
         }, "retry-" + key, _retryPolicy == key, Busy);
@@ -78,7 +79,7 @@ public sealed partial class ManagementPage
             bool active = SameModel(m.Id, Get("provider-model"));
             rows.Add(Note($"{m.DisplayName ?? m.Id} · {m.Id} · 上下文 {m.ContextWindow} · 输出 {m.MaxOutputTokens}" +
                 (m.SupportsTextInput ? " · 文本" : "") + (m.SupportsImageInput ? " · 图片" : "") + (m.SupportsReasoning ? " · 推理" : "")));
-            rows.Add(Row(Btn(active ? "默认模型" : "设为默认", () => { _fields["provider-model"] = m.Id; Refresh(); },
+            rows.Add(Row(Btn(active ? "默认模型" : "设为默认", () => { _fields["provider-model"] = m.Id; _formDirty = true; Refresh(); },
                     $"model-default-{i}", active, Busy || active),
                 Btn("编辑", () => EditModel(index), $"model-edit-{i}", disabled: Busy),
                 Btn("上移", () => MoveModel(index, -1), $"model-up-{i}", disabled: Busy || i == 0),
@@ -88,7 +89,7 @@ public sealed partial class ManagementPage
                     _models.RemoveAt(index);
                     if (active) _fields["provider-model"] = _models.FirstOrDefault()?.Id ?? "";
                     CatalogChanged();
-                }, css: $"model-remove-{i}")));
+                }, css: $"model-remove-{i}", danger: true)));
         }
         content.Add(Block($"模型列表（{_models.Count}）", [..rows]));
         if (_candidates.Count == 0) return;

@@ -43,9 +43,16 @@ public sealed partial class DshContextView : Component
     }
 
     protected override bool PropsEqual(Component other) => other is DshContextView view &&
-        view.Bundle == Bundle && view.Overview == Overview && view.Client?.SessionId == Client?.SessionId;
+        ReferenceEquals(view.Model, Model) && view.Bundle == Bundle && view.Overview == Overview &&
+        view.Client?.SessionId == Client?.SessionId && view.PreviewId == PreviewId && view.Locate == Locate;
 
-    protected override void AdoptProps(Component other) => Client = ((DshContextView)other).Client;
+    protected override void AdoptProps(Component other)
+    {
+        var next = (DshContextView)other;
+        Client = next.Client;
+        PreviewId = next.PreviewId;
+        Locate = next.Locate;
+    }
 
     private void Refresh() => _revision.Value = _revision.Peek() + 1;
 

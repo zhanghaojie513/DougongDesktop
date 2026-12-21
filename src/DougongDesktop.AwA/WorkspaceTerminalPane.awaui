@@ -4,7 +4,7 @@
         <div class="directories">
             @foreach (var path in Terminals.Paths)
             {
-                <Button @key="path" Class="terminal-directory" Variant="@(path == Terminal.DirectoryPath ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                <Button @key="path" Class="terminal-directory" Variant="@(DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(path, Terminal.DirectoryPath) ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
                         @onclick="() => Terminals.Select(path)">@path</Button>
             }
         </div>

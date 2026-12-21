@@ -34,18 +34,22 @@ public sealed class WorkspaceConnection(ConversationWorkspace model, IEngineLoca
         {
             previous.EventReceived -= Receive;
             previous.StateChanged -= SetConnectionState;
-            await previous.DisposeAsync().ConfigureAwait(false);
+            _engine = null;
+            try { await previous.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception ex) { Console.Error.WriteLine($"释放旧引擎连接失败：{ex.Message}"); }
         }
 
+        if (_disposed || _cancellation.IsCancellationRequested) return;
+        var token = _cancellation.Token;
         var engine = new EngineClient(locator, Console.Error.WriteLine, dispatcher.Post);
         _engine = engine;
         engine.EventReceived += Receive;
         engine.StateChanged += SetConnectionState;
         try
         {
-            await engine.ConnectAsync(ct: _cancellation.Token).ConfigureAwait(false);
+            await engine.ConnectAsync(ct: token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             dispatcher.Post(() =>
@@ -77,20 +81,27 @@ public sealed class WorkspaceConnection(ConversationWorkspace model, IEngineLoca
         if (_engine is { } engine) engine.AttachedSessionId = model.Current?.Id;
     }
 
-    private void Send(ClientCommand command) => _ = SendAsync(command);
+    private void Send(ClientCommand command)
+    {
+        if (_disposed || _cancellation.IsCancellationRequested) return;
+        CancellationToken token;
+        try { token = _cancellation.Token; }
+        catch (ObjectDisposedException) { return; }
+        _ = SendAsync(command, token);
+    }
 
-    private async Task SendAsync(ClientCommand command)
+    private async Task SendAsync(ClientCommand command, CancellationToken token)
     {
         try
         {
             if (_engine is not { } engine) throw new InvalidOperationException("引擎连接不可用");
-            await engine.SendAsync(command, _cancellation.Token).ConfigureAwait(false);
+            await engine.SendAsync(command, token).ConfigureAwait(false);
             _dispatcher?.Post(() =>
             {
                 if (!_disposed) model.Delivered(command);
             });
         }
-        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             _dispatcher?.Post(() =>

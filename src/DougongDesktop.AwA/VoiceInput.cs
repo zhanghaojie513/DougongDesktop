@@ -101,6 +101,10 @@ public sealed class VoiceInput : Component
                 {
                     if (new FileInfo(path).Length > 16 * 1024 * 1024) throw new IOException("音频超过 16 MB。");
                     bytes = await File.ReadAllBytesAsync(path);
+                    if (bytes.Length < 12 ||
+                        bytes[0] != (byte)'R' || bytes[1] != (byte)'I' || bytes[2] != (byte)'F' || bytes[3] != (byte)'F' ||
+                        bytes[8] != (byte)'W' || bytes[9] != (byte)'A' || bytes[10] != (byte)'V' || bytes[11] != (byte)'E')
+                        throw new InvalidDataException("请选择有效的 WAV 音频文件（RIFF/WAVE 格式）。");
                 }
             }
             else (bytes, error) = await _recorder!.StopAndReadWavAsync();

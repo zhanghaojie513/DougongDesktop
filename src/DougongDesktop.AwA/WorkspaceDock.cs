@@ -8,6 +8,7 @@ namespace DougongDesktop.AwAFrontend;
 public sealed partial class WorkspaceDock : Component
 {
     private readonly Dictionary<string, DockWorkspace> _layouts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, EventHandler<DockLayoutChangedEventArgs>> _layoutChangedHandlers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WorkspaceTerminals> _terminals = new(DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer);
     public Action<DiskAction, string, bool> FileAction { get; set; } = null!;
     public WorkspaceDesktop Desktop { get; set; } = null!;
@@ -71,7 +72,12 @@ public sealed partial class WorkspaceDock : Component
         Extensions.Changed -= PanelsChanged;
         foreach (var terminal in _terminals.Values) terminal.Dispose();
         _terminals.Clear();
+        foreach (var (key, layout) in _layouts)
+            if (_layoutChangedHandlers.Remove(key, out var handler))
+                layout.Changed -= handler;
+        _layoutChangedHandlers.Clear();
         _layouts.Clear();
+        Browser = null;
     }
 
     protected override Node Build()
@@ -90,11 +96,25 @@ public sealed partial class WorkspaceDock : Component
                     ? new Text("打开会话后查看参考资料")
                     : new TaskContextPage { ViewModel = session.Context }),
                 Pane("terminal", "终端", () => new WorkspaceTerminalPane { Terminals = Terminals() }),
-                Pane("browser", "浏览器", () => new WorkspaceBrowser { Desktop = Desktop, Mounted = browser => Browser = browser }),
+                Pane("browser", "浏览器", () =>
+                {
+                    WorkspaceBrowser? current = null;
+                    return new WorkspaceBrowser
+                    {
+                        Desktop = Desktop,
+                        Mounted = browser =>
+                        {
+                            if (browser is not null) { current = browser; Browser = browser; }
+                            else if (ReferenceEquals(Browser, current)) Browser = null;
+                        }
+                    };
+                }),
                 ..Extensions.DockPanels.Select(panel => PluginPane(panel, key))
             ];
             layout = RestoreLayout(key, panes);
-            layout.Changed += (_, _) => MarkLayout(key);
+            EventHandler<DockLayoutChangedEventArgs> handler = (_, _) => MarkLayout(key);
+            layout.Changed += handler;
+            _layoutChangedHandlers[key] = handler;
             _layouts.Add(key, layout);
         }
         return new DockLayout { Workspace = layout, Class = "dg-dock-layout" };

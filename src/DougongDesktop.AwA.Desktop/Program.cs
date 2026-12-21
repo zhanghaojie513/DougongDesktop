@@ -42,18 +42,34 @@ internal static class Program
             Environment.GetEnvironmentVariable("DOUGONG_UI_PLUGINS"),
             Environment.GetEnvironmentVariable("DOUGONG_PLUGIN_FEED"));
         var app = new AwAApplication { Preferences = preferences, TaskContext = contextModel, Workspace = workspace, Reconnect = connection is null ? null : connection.Retry };
+        var openDevTools = args.Contains("--devtools");
+        var primaryConfigured = false;
         using var builder = AwAppBuilder.Create()
+            .UseAppId("com.dougong.desktop.awaui")
             .UsePlatformWebView()
             .UseGpuRenderer(!args.Contains("--software"))
             .ConfigureHost((host, context) =>
             {
-                app.ConfigureHost(host, context.Platform.GetService<IAppearancePreference>());
+                app.ConfigureHost(
+                    host,
+                    context.Platform.GetService<IAppearancePreference>(),
+                    context.Platform.GetService<IReducedMotionPreference>());
+                if (primaryConfigured) return;
+                primaryConfigured = true;
                 if (OperatingSystem.IsMacOS() && context.Platform.GetService<NativeMenuBar>() is { } menuBar)
                     app.AttachMenuBar(menuBar);
                 session?.Attach(host);
                 if (host.Dispatcher is { } dispatcher) connection?.Attach(dispatcher);
-                var tools = DevToolsPanel.Attach(host, context.Platform, context.Renderer, context.TextEngine);
-                if (args.Contains("--devtools")) tools.Open();
+#if DEBUG
+                var attachDevTools = true;
+#else
+                var attachDevTools = openDevTools;
+#endif
+                if (attachDevTools)
+                {
+                    var tools = DevToolsPanel.Attach(host, context.Platform, context.Renderer, context.TextEngine);
+                    if (openDevTools) tools.Open();
+                }
             });
 
         return builder.RunApplication(app, args);

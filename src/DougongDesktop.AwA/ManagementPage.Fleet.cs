@@ -107,8 +107,12 @@ public sealed partial class ManagementPage
         if (_memberId is not (null or Lead) && selected == null) SelectMember(null);
         Node FilterButton(string id, string name) => Btn(name, () => Filter(_memberQuery, id),
             "fleet-filter-" + (id.Length == 0 ? "all" : id), _memberFilter == id);
-        content.Add(new Input { Id = "fleet-query", Placeholder = "按成员名称或 ID 搜索", Value = _memberQuery,
-            ValueChanged = value => Filter(value, _memberFilter) });
+        content.Add(new Input
+        {
+            Id = "fleet-query", Placeholder = "按成员名称或 ID 搜索", Value = _memberQuery,
+            Rest = new AttributeDictionary { ["aria-label"] = "搜索编队成员" },
+            ValueChanged = value => Filter(value, _memberFilter)
+        });
         content.Add(Row(FilterButton("", "全部状态"), FilterButton("running", "运行中"),
             FilterButton("done", "已完成"), FilterButton("failed", "失败或取消"),
             Btn("清除筛选", () => Filter("", ""), "fleet-clear")));
@@ -148,7 +152,7 @@ public sealed partial class ManagementPage
                 bool active = member.State == SubagentRunState.Running;
                 lines.Add(Confirm((active ? "cancel-" : "take-") + member.Id, active ? "取消运行" : "领取结果",
                     () => { if (active) Model.CancelAgent(member.Id); else Model.TakeResult(member.Id); },
-                    !Model.Connected || Model.Opening || tasks.AgentRequest != null, "fleet-action"));
+                    !Model.Connected || Model.Opening || tasks.AgentRequest != null, "fleet-action", danger: active));
             }
             else lines.Add(Note("当前注册表中已无此任务，仅展示历史记录。"));
             content.Add(Block(MemberName(member), [..lines]));
@@ -207,7 +211,7 @@ public sealed partial class ManagementPage
         content.Add(Note($"第 {turn.TurnNumber} 轮 · 全队时间线"));
         content.Add(new AgentTimeline
         {
-            Run = _run, Labels = TraceLabels, AutoPlay = false, IsLive = turn.Status == TurnStatus.Running,
+            Key = turn.TurnId, Run = _run, Labels = TraceLabels, AutoPlay = false, IsLive = turn.Status == TurnStatus.Running,
             OnSpanSelected = span =>
             {
                 if (span == null) _activity = null;

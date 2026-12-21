@@ -50,27 +50,41 @@ public static class WorkspaceWindow
         // to the restore snapshot. A normal close still takes the latest size immediately.
         var maximized = settings.WindowMaximized;
         var candidate = (position, size);
-        var last = WindowState.Normal;
+        var last = maximized ? WindowState.Maximized : WindowState.Normal;
         var changedAt = Environment.TickCount64;
-        void Observe(WindowState state)
+        void Observe(WindowState state, bool fromStateEvent)
         {
             var now = Environment.TickCount64;
             if (last == WindowState.Normal && now - changedAt >= 250)
                 (position, size) = candidate;
-            last = state;
-            if (state is WindowState.Normal or WindowState.Maximized) maximized = state == WindowState.Maximized;
-            if (state != WindowState.Normal) return;
+            if (fromStateEvent || state == WindowState.Maximized)
+            {
+                last = state;
+                if (state is WindowState.Normal or WindowState.Maximized)
+                    maximized = state == WindowState.Maximized;
+            }
+            if (state != WindowState.Normal || last != WindowState.Normal) return;
             var current = (window.Position, window.ClientSize);
             if (current.ClientSize is not { Width: >= 640, Height: >= 480 } || current == candidate) return;
             candidate = current;
             changedAt = now;
         }
 
-        host.WindowStateChanged += Observe;
-        host.WindowPositionChanged += _ => Observe(window.WindowState);
-        host.FrameCompleted += _ => Observe(window.WindowState);
+        Action<WindowState> onStateChanged = state => Observe(state, fromStateEvent: true);
+        Action<Point> onPositionChanged = _ => Observe(window.WindowState, fromStateEvent: false);
+        Action<UIHost> onFrameCompleted = _ =>
+        {
+            if (window.WindowState == WindowState.Normal) Observe(WindowState.Normal, fromStateEvent: false);
+        };
+
+        host.WindowStateChanged += onStateChanged;
+        host.WindowPositionChanged += onPositionChanged;
+        host.FrameCompleted += onFrameCompleted;
         host.Closed += _ =>
         {
+            host.WindowStateChanged -= onStateChanged;
+            host.WindowPositionChanged -= onPositionChanged;
+            host.FrameCompleted -= onFrameCompleted;
             if (last == WindowState.Normal) (position, size) = candidate;
             try
             {

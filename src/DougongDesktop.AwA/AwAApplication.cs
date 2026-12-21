@@ -14,6 +14,7 @@ public sealed class AwAApplication : Application
 {
     private NativeMenuBar? _menuBar;
     private ConversationWorkspacePage? _workspacePage;
+    private UIHost? _primaryHost;
 
     // Desktop may mount the window content before ConfigureHost supplies the platform services.
     public void AttachMenuBar(NativeMenuBar menuBar)
@@ -46,6 +47,7 @@ public sealed class AwAApplication : Application
         ArcSpecialAiOpsControls.Register();
         ArcDockControls.Register();
         ArcTerminalControls.Register();
+        ArcEditorControls.Register();
         ArcTheme.Register();
     }
 
@@ -80,44 +82,64 @@ public sealed class AwAApplication : Application
         return new ConversationWorkspacePage { Mounted = MountWorkspace, Desktop = Desktop, Model = workspace, CreateRecorder = CreateRecorder, Reconnect = Reconnect, Preferences = Preferences, Extensions = Extensions };
     }
 
-    public void ConfigureHost(UIHost host, IAppearancePreference? preference)
+    public void ConfigureHost(UIHost host, IAppearancePreference? preference, IReducedMotionPreference? reducedMotion = null)
     {
+        _primaryHost ??= host;
+        var isPrimary = ReferenceEquals(_primaryHost, host);
+
         using var stream = typeof(AwAApplication).Assembly
             .GetManifestResourceStream("DougongDesktop.AwAFrontend.Styles.tokens.css")!;
         using var reader = new StreamReader(stream);
         host.AddStyleSheet(reader.ReadToEnd(), "dougong-tokens");
         ArcTheme.Attach(host.Root);
 
-        void UpdateTheme() => ArcTheme.SetDark(host.Root, Probe.Appearance switch
+        void SyncTheme()
         {
-            ProbeAppearance.Dark => true,
-            ProbeAppearance.Light => false,
-            _ => preference?.PrefersDark == true,
-        });
+            var dark = Probe.Appearance switch
+            {
+                ProbeAppearance.Dark => true,
+                ProbeAppearance.Light => false,
+                _ => preference?.PrefersDark == true,
+            };
+            var appearance = dark ? ArcAppearance.Dark : ArcAppearance.Light;
+            var motion = Preferences.Reduced || reducedMotion?.PrefersReducedMotion == true
+                ? ArcMotionLevel.Reduced
+                : ArcMotionLevel.Full;
+            var current = ArcThemeManager.Peek();
+            if (current.Appearance != appearance || current.MotionLevel != motion)
+                ArcTheme.Apply(current with { Appearance = appearance, MotionLevel = motion });
+        }
 
-        void OnPreferenceChanged(bool _) => UpdateTheme();
+        void DispatchSyncTheme()
+        {
+            if (host.Dispatcher is { } dispatcher) dispatcher.Post(SyncTheme);
+            else SyncTheme();
+        }
+
+        void OnPreferenceChanged(bool _) => DispatchSyncTheme();
+        void OnReducedMotionChanged(bool _) => DispatchSyncTheme();
         void OnAppearanceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
         {
-            if (args.PropertyName == nameof(ArcProbeViewModel.Appearance)) UpdateTheme();
+            if (args.PropertyName == nameof(ArcProbeViewModel.Appearance)) SyncTheme();
         }
 
         void ApplyPreferences()
         {
             Probe.Appearance = Preferences.Appearance;
-            ArcTheme.Apply(ArcThemeManager.Peek() with { MotionLevel = Preferences.Reduced ? ArcMotionLevel.Reduced : ArcMotionLevel.Full });
-            UpdateTheme();
+            SyncTheme();
         }
         Preferences.Changed += ApplyPreferences;
         ApplyPreferences();
         Probe.PropertyChanged += OnAppearanceChanged;
         if (preference is not null) preference.PrefersDarkChanged += OnPreferenceChanged;
+        if (reducedMotion is not null) reducedMotion.PrefersReducedMotionChanged += OnReducedMotionChanged;
         host.Closed += _ =>
         {
-            Extensions.Dispose();
+            if (isPrimary) Extensions.Dispose();
             Preferences.Changed -= ApplyPreferences;
             Probe.PropertyChanged -= OnAppearanceChanged;
             if (preference is not null) preference.PrefersDarkChanged -= OnPreferenceChanged;
+            if (reducedMotion is not null) reducedMotion.PrefersReducedMotionChanged -= OnReducedMotionChanged;
         };
-        UpdateTheme();
     }
 }

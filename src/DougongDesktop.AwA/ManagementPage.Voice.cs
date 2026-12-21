@@ -30,7 +30,11 @@ public sealed partial class ManagementPage
                 ExperimentalFlags = new Dictionary<string, bool> { ["voice-input"] = !Model.VoiceEnabled } }),
             "voice-toggle", disabled: busy), Note("启用后可在会话输入区录音或选择 WAV 文件。")));
         if (Model.VoiceNotice != null) content.Add(Note(Model.VoiceNotice));
-        if (Model.Voice is not { } state) return;
+        if (Model.Voice is not { } state)
+        {
+            content.Add(Note(Model.VoiceConfigPending ? "正在读取语音配置…" : Model.Connected ? "暂未获取到语音状态，请点击刷新。" : "引擎未连接，重新连接后可刷新。"));
+            return;
+        }
         content.Add(Note($"当前引擎 · {state.Provider} · {(state.Ready ? "已就绪" : "未就绪")} · 麦克风 {Permission(state.MicPermission)} · 系统语音 {Permission(state.SpeechPermission)}"));
         Node Option(string field, string id, string label, string? suffix = null) => Btn(label, () =>
         {
@@ -47,11 +51,11 @@ public sealed partial class ManagementPage
         if (Get("voice-provider") == "cloud-whisper")
         {
             content.Add(Note("转写会将录音上传至下方服务，请确认服务地址可信。"));
-            content.Add(Field("voice-endpoint", "Whisper 转写地址"));
-            content.Add(Field("voice-model", "云端模型"));
-            content.Add(Field("voice-key", state.HasCloudApiKey ? "API 密钥（已保存，留空保留）" : "API 密钥", true));
+            content.Add(Field("voice-endpoint", "Whisper 转写地址", disabled: locked));
+            content.Add(Field("voice-model", "云端模型", disabled: locked));
+            content.Add(Field("voice-key", state.HasCloudApiKey ? "API 密钥（已保存，留空保留）" : "API 密钥", secret: true, disabled: locked));
             if (state.HasCloudApiKey)
-                content.Add(Confirm("voice-clear", "清除已保存密钥", () => SaveVoice(true), locked));
+                content.Add(Confirm("voice-clear", "清除已保存密钥", () => SaveVoice(true), locked, danger: true));
         }
         content.Add(Btn("保存语音配置", () => SaveVoice(false), "voice-save", true, locked));
         content.Add(Heading("SenseVoice 离线模型"));

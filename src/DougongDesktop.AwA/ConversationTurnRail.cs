@@ -67,10 +67,10 @@ public sealed class ConversationTurnRail : Component
         if (_marks.Count < 2) return new Fragment();
         var rail = new Div
         {
-            Id = "turn-rail", AriaLabel = "轮次导航",
-            Style = $"position:absolute;right:4px;top:0;bottom:0;width:{TurnRail.RailWidth}px;display:flex;flex-direction:column;justify-content:center;pointer-events:none;"
+            Id = "turn-rail", Class = "dg-turn-rail", AriaLabel = "轮次导航",
+            Style = FormattableString.Invariant($"width:{TurnRail.RailWidth}px;")
         };
-        var list = new Div { Style = "display:flex;flex-direction:column;max-height:100%;overflow-y:auto;pointer-events:auto;" };
+        var list = new Div { Class = "dg-turn-rail-list" };
         rail.Children.Add(list);
         for (int i = 0; i < _marks.Count; i++)
         {
@@ -87,12 +87,13 @@ public sealed class ConversationTurnRail : Component
             if (!string.IsNullOrWhiteSpace(prompt)) label += " · " + prompt;
             var mark = new AwAUI.UI.Button
             {
-                Key = turn, AriaLabel = label,
-                Style = $"width:{TurnRail.RailWidth}px;height:{TurnRail.TurnSpacing}px;padding:0;display:flex;align-items:center;justify-content:flex-end;cursor:pointer;",
+                Key = turn, Class = "dg-turn-mark", AriaLabel = label,
+                Style = FormattableString.Invariant($"width:{TurnRail.RailWidth}px;height:{TurnRail.TurnSpacing}px;"),
                 OnClick = _ => Jump(id),
                 Children = [new Div
                 {
-                    Style = FormattableString.Invariant($"width:{TurnRail.MarkWidth * TurnRail.ScaleFor(state)}px;height:{TurnRail.MarkHeight}px;background-color:var(--dg-{(state == TurnMarkState.Active ? "foreground" : "muted")});")
+                    Class = "dg-turn-mark-bar",
+                    Style = FormattableString.Invariant($"width:{TurnRail.MarkWidth * TurnRail.ScaleFor(state)}px;height:{TurnRail.MarkHeight}px;")
                 }]
             };
             mark.Attributes["data-turn-id"] = turn;

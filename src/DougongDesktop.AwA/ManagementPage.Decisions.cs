@@ -24,12 +24,12 @@ public sealed partial class ManagementPage
         if (reply.Error != null) { Status(reply.Error); return; }
         if (command.Operation == "history")
         {
-            var latest = reply.History?.Where(x => x.Workspace == _workspace && x.DecisionId == command.DecisionId)
+            var latest = reply.History?.Where(x => DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(x.Workspace, _workspace) && x.DecisionId == command.DecisionId)
                 .MaxBy(x => x.Revision);
             if (latest == null) { Status("没有匹配的决策修订。"); return; }
             EditDecision(latest);
         }
-        else _decision = null;
+        else { _decision = null; _formDirty = false; }
         _data = reply;
         Status(command.Operation == "save" ? "已保存候选修订，审核后启用。" : "");
     }
@@ -37,6 +37,7 @@ public sealed partial class ManagementPage
     private void EditDecision(ProjectDecisionInfo? item)
     {
         _confirm = null;
+        _formDirty = false;
         _decision = item?.DecisionId ?? "decision-" + Id();
         _revision = item?.Revision ?? 0;
         var c = item?.Content;
@@ -65,24 +66,25 @@ public sealed partial class ManagementPage
         if (_decision != null)
         {
             content.Add(Row(Btn("保存候选修订", SaveDecision, "decision-save", true, !CanProject),
-                Btn("关闭编辑", () => { _decision = null; Status(""); }, "decision-close", disabled: Busy)));
+                Btn("关闭编辑", () => { _decision = null; _formDirty = false; Status(""); }, "decision-close", disabled: Busy)));
             foreach (var (key, label) in DecisionFields)
                 content.Add(Field(key, label, multiline: key is not ("decision-title" or "decision-source")));
             if (_data is ProjectMemoriesEvent { History: { } history })
-                foreach (var item in history.Where(x => x.Workspace == _workspace && x.DecisionId == _decision))
+                foreach (var item in history.Where(x => DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(x.Workspace, _workspace) && x.DecisionId == _decision))
                     content.Add(DecisionCard(item));
             return;
         }
         content.Add(Btn("新增决策", () => EditDecision(null), "decision-new", true, !CanProject));
         if (_data is not ProjectMemoriesEvent data) return;
-        if (data.Items.Count == 0) content.Add(Note("工作区暂无项目决策"));
-        foreach (var item in data.Items.Where(x => x.Workspace == _workspace))
+        var items = data.Items.Where(x => DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(x.Workspace, _workspace)).ToArray();
+        if (items.Length == 0) content.Add(Note("工作区暂无项目决策"));
+        foreach (var item in items)
         {
             var actions = new List<Node> { Btn("修订与来源", () => Decision("history", item), "decision-history", disabled: !CanProject) };
             if (item.State == "candidate")
                 actions.Add(Confirm("approve-" + item.DecisionId, "审核并启用", () => Decision("approve", item), !CanProject));
             if (item.State != "revoked")
-                actions.Add(Confirm("revoke-" + item.DecisionId, "停用决策", () => Decision("revoke", item), !CanProject));
+                actions.Add(Confirm("revoke-" + item.DecisionId, "停用决策", () => Decision("revoke", item), !CanProject, danger: true));
             content.Add(DecisionCard(item, Row([..actions])));
         }
     }

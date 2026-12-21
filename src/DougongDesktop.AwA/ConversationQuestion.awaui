@@ -7,33 +7,34 @@
             <div class="choices">
                 @foreach (var tab in Request.Questions)
                 {
-                    <Button Class="question-tab" @key="tab.Id" Variant="@(Active == tab ? ButtonVariant.Primary : ButtonVariant.Ghost)" @onclick="() => Select(tab)">@(Draft.HasAnswer(tab.Id) ? "✓ " : "")@tab.Header</Button>
+                    <Button Class="question-tab" @key="tab.Id" aria-pressed="@(Active == tab ? "true" : "false")" Variant="@(Active == tab ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="() => Select(tab)">@(Draft.HasAnswer(tab.Id) ? "✓ " : "")@tab.Header</Button>
                 }
             </div>
         }
         @if (Active is { } prompt)
         {
             <div @key="prompt.Id" class="prompt">
-                <text>@prompt.Header · @(prompt.MultiSelect ? "多选" : "单选")</text>
-                <text>@prompt.Question</text>
+                <text class="wrap">@prompt.Header · @(prompt.MultiSelect ? "多选" : "单选")</text>
+                <text class="wrap">@prompt.Question</text>
                 @foreach (var option in prompt.Options)
                 {
-                    <div @key="option.Label">
-                        <Button Class="question-option" Disabled="@(!Enabled)" Variant="@(Draft.IsSelected(prompt.Id, option.Label) ? ButtonVariant.Primary : ButtonVariant.Secondary)" @onclick="() => Choose(prompt, option)">@option.Label</Button>
+                    var selected = Draft.IsSelected(prompt.Id, option.Label);
+                    <div @key="option.Label" class="option-row">
+                        <Button Class="question-option" Disabled="@(!Enabled)" aria-pressed="@(selected ? "true" : "false")" Variant="@(selected ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="() => Choose(prompt, option)">@(selected ? "✓ " + option.Label : option.Label)</Button>
                         @if (option.Description is { Length: > 0 } description)
                         {
-                            <text>@description</text>
+                            <text class="option-desc">@description</text>
                         }
                     </div>
                 }
                 @if (prompt.AllowCustom)
                 {
-                    <Input Id="question-custom" Disabled="@(!Enabled)" Placeholder="自定义答案" Value="@Draft.GetCustomText(prompt.Id)" ValueChanged="value => SetCustom(prompt.Id, value)" />
+                    <Input Id="question-custom" aria-label="自定义答案" Disabled="@(!Enabled)" Placeholder="自定义答案" Value="@Draft.GetCustomText(prompt.Id)" ValueChanged="value => SetCustom(prompt.Id, value)" />
                 }
             </div>
         }
         <div class="choices">
-            <Button Class="question-send" @onclick="Answer" Disabled="@(!Enabled || !Draft.IsComplete(Request.Questions))">提交回答</Button>
+            <Button Class="question-send" Variant="ButtonVariant.Primary" @onclick="Answer" Disabled="@(!Enabled || !Draft.IsComplete(Request.Questions))">提交回答</Button>
             <Button Class="question-cancel" Variant="ButtonVariant.Secondary" Disabled="@(!Enabled)" @onclick="Cancel">取消回答</Button>
         </div>
     </CardContent>
@@ -41,6 +42,9 @@
 <style>
     .question, .prompt { display: flex; flex-direction: column; gap: 8px; }
     .choices { display: flex; flex-wrap: wrap; gap: 8px; }
+    .option-row { display: flex; flex-direction: column; gap: 2px; }
+    .option-desc { color: var(--dg-muted); font-size: var(--arc-type-sm); overflow-wrap: anywhere; }
+    .wrap { overflow-wrap: anywhere; }
 </style>
 @code {
     public UserQuestionRequest Request { get; set; } = null!;

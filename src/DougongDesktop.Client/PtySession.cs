@@ -335,35 +335,39 @@ internal sealed class UnixForkPtySession : IPtySession
         if (Interlocked.Exchange(ref _closed, 1) != 0) return;
 
         // 先给子进程组发 SIGHUP，让交互式 shell 优雅退出。
-        if (Volatile.Read(ref _exitedSignaled) == 0) SendSignal(-_pid, Sighup);
+        // 必须先等待子进程退出或 SIGKILL 回收，再 close(masterFd)：
+        // macOS XNU 下当后台读线程阻塞在 read(masterFd) 且从端仍被存活子进程占用时，
+        // 直接 close(masterFd) 会阻塞在不可中断内核态 (U+)。
+        if (Volatile.Read(ref _exitedSignaled) == 0)
+        {
+            SendSignal(-_pid, Sighup);
+
+            // 等一小段时间让子进程收尾；不退则 SIGKILL，避免残留孤儿进程。
+            var reaped = false;
+            for (var i = 0; i < 10; i++)
+            {
+                if (TryReapNoHang(out var code))
+                {
+                    SignalExited(code);
+                    reaped = true;
+                    break;
+                }
+                Thread.Sleep(15);
+            }
+
+            if (!reaped)
+            {
+                SendSignal(-_pid, Sigkill);
+                SendSignal(_pid, Sigkill);
+                var code = ReapChild(wait: true);
+                SignalExited(code);
+            }
+        }
 
         lock (_writeLock)
         {
             if (OperatingSystem.IsMacOS()) _ = MacNative.Close(_masterFd);
             else _ = LinuxNative.Close(_masterFd);
-        }
-
-        if (Volatile.Read(ref _exitedSignaled) != 0) return;
-
-        // 等一小段时间让子进程收尾；不退则 SIGKILL，避免残留孤儿进程。
-        var reaped = false;
-        for (var i = 0; i < 10; i++)
-        {
-            if (TryReapNoHang(out var code))
-            {
-                SignalExited(code);
-                reaped = true;
-                break;
-            }
-            Thread.Sleep(15);
-        }
-
-        if (!reaped)
-        {
-            SendSignal(-_pid, Sigkill);
-            SendSignal(_pid, Sigkill);
-            var code = ReapChild(wait: true);
-            SignalExited(code);
         }
     }
 

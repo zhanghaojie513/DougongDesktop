@@ -30,13 +30,14 @@ public sealed partial class ManagementPage
         _accepted = false;
         if (reply.Error != null) { Status(reply.Error); return; }
         var selected = reply.Selected;
-        if (selected != null && (selected.Workspace != _workspace ||
+        if (selected != null && (!DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(selected.Workspace, _workspace) ||
             command.HandoffId != null && selected.HandoffId != command.HandoffId ||
             command.Operation is "inspect" or "load" && selected.Revision != command.Revision))
         {
             Status("交接修订不匹配，请刷新。");
             return;
         }
+        _formDirty = false;
         _data = reply;
         _handoff = selected;
         if (selected != null)
@@ -97,8 +98,9 @@ public sealed partial class ManagementPage
             !CanProject || Model.Current is not { Running: false }), Note("请等待当前回合结束再生成草稿。")));
         if (_handoff is { } selected) HandoffDetail(content, selected);
         if (_data is not TaskHandoffsEvent data) return;
-        if (data.Items.Count == 0) content.Add(Note("工作区暂无交接"));
-        foreach (var item in data.Items.Where(i => i.Workspace == _workspace))
+        var items = data.Items.Where(i => DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(i.Workspace, _workspace)).ToArray();
+        if (items.Length == 0) content.Add(Note("工作区暂无交接"));
+        foreach (var item in items)
         {
             var actions = new List<Node> { Btn("查看交接", () => Handoff("load", item), "handoff-load", disabled: !CanProject) };
             if (item.State == "committed")

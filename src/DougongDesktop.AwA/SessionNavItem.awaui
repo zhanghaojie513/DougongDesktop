@@ -1,4 +1,5 @@
-<Button Class="session-button" Disabled="@Disabled"
+<Button Class="session-button" Disabled="@Disabled" title="@Title"
+        aria-current="@(Selected ? "page" : "false")"
         Variant="@(Selected ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="Select">@Title</Button>
 
 <style>

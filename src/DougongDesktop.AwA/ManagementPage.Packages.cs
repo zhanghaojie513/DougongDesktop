@@ -38,7 +38,7 @@ public sealed partial class ManagementPage
         foreach (var package in _packages)
             content.Add(Block($"{package.PackageId}   {package.Version}", Note(package.InstallDirectory),
                 Confirm("remove/" + package.PackageId, "卸载", () =>
-                    RemovePackage(directory, package.PackageId))));
+                    RemovePackage(directory, package.PackageId), danger: true)));
     }
 
     private void RemovePackage(string directory, string id)
@@ -100,7 +100,7 @@ public sealed partial class ManagementPage
 
     private async void PickPackage()
     {
-        if (Root?.Platform.Files is not { IsSupported: true } storage || Root.Host?.Dispatcher is not { } dispatcher) return;
+        if (Busy || Root?.Platform.Files is not { IsSupported: true } storage || Root.Host?.Dispatcher is not { } dispatcher) return;
         var token = _nativeOperation = new();
         Refresh();
         string? file = null;

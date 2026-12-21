@@ -82,6 +82,7 @@ public sealed partial class ManagementPage
 
     private async void CheckNotifications(bool request = false, bool test = false)
     {
+        if (Busy) return;
         var host = Root?.Host;
         if (host?.Window.Notifications is not { } service || host.Dispatcher is not { } dispatcher)
         {

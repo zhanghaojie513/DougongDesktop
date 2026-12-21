@@ -9,7 +9,17 @@ public partial class ConversationWorkspacePage
 {
     private readonly State<string?> _dropMessage = new((string?)null);
     private ChatComposer? _composer;
-    private void BindComposer(ChatComposer composer) => _composer = composer;
+    private ComposerTools? _composerTools;
+    private void BindComposer(ChatComposer composer, bool mounted)
+    {
+        if (mounted) _composer = composer;
+        else if (ReferenceEquals(_composer, composer)) _composer = null;
+    }
+    private void BindComposerTools(ComposerTools tools, bool mounted)
+    {
+        if (mounted) _composerTools = tools;
+        else if (ReferenceEquals(_composerTools, tools)) _composerTools = null;
+    }
     private ConversationSession? _dropTarget;
 
     private bool DropBlocked => Panel != 0 || _palette.Peek() || _renaming != null || HasBlockingOverlay;

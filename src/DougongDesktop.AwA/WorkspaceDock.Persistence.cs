@@ -42,7 +42,8 @@ public sealed partial class WorkspaceDock
     private void ForgetLayout(string id)
     {
         var key = "session:" + id;
-        _layouts.Remove(key);
+        if (_layouts.Remove(key, out var removed) && _layoutChangedHandlers.Remove(key, out var handler))
+            removed.Changed -= handler;
         MarkLayout(key);
     }
 

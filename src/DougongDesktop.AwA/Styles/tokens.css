@@ -1,17 +1,17 @@
 [data-arc-theme="light"] {
   --dg-background: #ffffff;
-  --dg-surface: #f9fafb;
-  --dg-foreground: #0f1115;
-  --dg-muted: #61666b;
-  --dg-border: rgba(0, 0, 0, 0.1);
+  --dg-surface: var(--arc-surface);
+  --dg-foreground: var(--arc-foreground);
+  --dg-muted: var(--arc-text-muted);
+  --dg-border: var(--arc-border);
 }
 
 [data-arc-theme="dark"] {
   --dg-background: #151517;
-  --dg-surface: #2c2c2e;
-  --dg-foreground: #f9fafb;
-  --dg-muted: #cfd3d6;
-  --dg-border: rgba(255, 255, 255, 0.12);
+  --dg-surface: var(--arc-surface);
+  --dg-foreground: var(--arc-foreground);
+  --dg-muted: var(--arc-text-muted);
+  --dg-border: var(--arc-border);
 }
 
 .dg-admin { display: flex; width: 100%; height: 100%; background-color: var(--dg-background); color: var(--dg-foreground); }
@@ -22,8 +22,8 @@
 .dg-admin-stack { display: flex; flex-direction: column; gap: 12px; max-width: 900px; }
 .dg-admin-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .dg-admin-field { display: flex; flex-direction: column; gap: 6px; }
-.dg-admin-heading { font-weight: 600; font-size: 19px; margin: 12px 0; }
-.dg-admin-note { color: var(--dg-muted); font-size: 13px; overflow-wrap: anywhere; }
+.dg-admin-heading { font-weight: 600; font-size: var(--arc-type-lg); margin: 12px 0; }
+.dg-admin-note { color: var(--dg-muted); font-size: var(--arc-type-sm); overflow-wrap: anywhere; }
 .dg-client-slot { display: flex; flex-direction: column; height: 100%; min-height: 360px; }
 .dg-client-web { flex: 1; min-height: 0; }
 .dg-task-output { max-height: 320px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace; }
@@ -42,6 +42,7 @@
 .dg-split[data-slot="arc-resizable-panels"] { border: 0; border-radius: 0; }
 .dg-left-hidden > :first-child, .dg-right-hidden > :last-child,
 .dg-left-hidden > [data-slot="arc-resizable-handle"], .dg-right-hidden > [data-slot="arc-resizable-handle"] { display: none; }
+/* Override ResizablePanels inline flex clamping so a hidden right dock leaves zero gap. */
 .dg-right-hidden > :first-child { flex: 1 1 100% !important; }
 .dg-maximized > [data-slot="arc-resizable-handle"] { visibility: hidden; }
 .dock-maximize { align-self: flex-end; }
@@ -54,7 +55,7 @@
 .dg-trace-map { display: flex; gap: 8px; height: 78px; }
 .dg-trace-labels { display: flex; flex-direction: column; justify-content: space-around; }
 .dg-trace-track { position: relative; flex: 1; height: 78px; overflow: hidden; background-color: var(--dg-surface); }
-.trace-band { position: absolute; min-width: 3px; height: 16px; border-radius: 3px; border: 1px solid var(--dg-surface); }
+.trace-band { position: absolute; min-width: 3px; height: 16px; border-radius: var(--arc-radius-control); border: 1px solid var(--dg-surface); }
 .trace-lane-0 { top: 5px; background-color: var(--arc-success); }
 .trace-lane-1 { top: 31px; background-color: var(--arc-accent); }
 .trace-lane-2 { top: 57px; background-color: var(--arc-warning); }
@@ -62,3 +63,11 @@
 .trace-dim { opacity: 0.25; }
 .trace-picked { border: 2px solid var(--dg-foreground); }
 .trace-selection { position: absolute; top: 0; height: 100%; background-color: var(--arc-accent); opacity: 0.22; }
+
+.dg-turn-rail { position: absolute; right: 4px; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center; pointer-events: none; }
+.dg-turn-rail-list { display: flex; flex-direction: column; max-height: 100%; overflow-y: auto; pointer-events: auto; }
+.dg-turn-mark { padding: 0; display: flex; align-items: center; justify-content: flex-end; cursor: pointer; background-color: transparent; border: 0; border-radius: var(--arc-radius-control); }
+.dg-turn-mark:hover .dg-turn-mark-bar { background-color: var(--arc-accent); }
+.dg-turn-mark:focus-visible { outline: 2px solid var(--arc-focus-ring); outline-offset: 1px; }
+.dg-turn-mark-bar { border-radius: var(--arc-radius-pill); background-color: var(--dg-muted); }
+.dg-turn-mark[data-mark="Active"] .dg-turn-mark-bar { background-color: var(--dg-foreground); }

@@ -1,5 +1,5 @@
 <div class="usage">
-    <Button Class="session-usage" Variant="ButtonVariant.Ghost" @onclick="Toggle">@Summary</Button>
+    <Button Class="session-usage" Variant="ButtonVariant.Ghost" aria-expanded="@(Expanded ? "true" : "false")" @onclick="Toggle">@Summary</Button>
     @if (Expanded)
     {
         <div class="details">

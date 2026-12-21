@@ -29,9 +29,11 @@
         }
         @if (HasSnapshots && !_patch.Value)
         {
-            <DiffEditor Class="dock-diff-editor" OriginalText="@(File.BeforeText ?? string.Empty)" ModifiedText="@(File.AfterText ?? string.Empty)"
-                        LanguageId="@Language" IsReadOnly="true" IgnoreTrimWhitespace="false" RenderSideBySide="@_paired.Value"
-                        HideUnchangedRegions="@_collapse.Value" OnReady="Ready" InlineStyle="flex:1;min-height:240px;width:100%;" />
+            <div class="diff-host">
+                <DiffEditor Class="dock-diff-editor" OriginalText="@(File.BeforeText ?? string.Empty)" ModifiedText="@(File.AfterText ?? string.Empty)"
+                            LanguageId="@Language" IsReadOnly="true" IgnoreTrimWhitespace="false" RenderSideBySide="@_paired.Value"
+                            HideUnchangedRegions="@_collapse.Value" OnReady="Ready" InlineStyle="height:100%;width:100%;" />
+            </div>
         }
         else
         {
@@ -53,6 +55,8 @@
     .file-name { font-weight: 600; overflow-wrap: anywhere; }
     .diff-warning { color: var(--arc-warning); overflow-wrap: anywhere; }
     .diff-controls { display: flex; flex-wrap: wrap; gap: 4px; }
+    .diff-host { flex: 1; min-height: 240px; min-width: 0; display: flex; flex-direction: column; }
+    .dock-diff-editor { flex: 1; min-height: 240px; width: 100%; }
     .patch { flex: 1; min-height: 140px; overflow-y: auto; display: flex; flex-direction: column; }
     .patch-line { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; flex-shrink: 0; min-height: 18px; }
     .patch-added { color: var(--arc-success); }
@@ -68,13 +72,7 @@
     private bool HasSnapshots => (File.BeforeText != null || File.Kind == WorkspaceFileChangeKind.Added)
         && (File.AfterText != null || File.Kind == WorkspaceFileChangeKind.Deleted);
     private string Summary => $"{File.Path} · +{File.LinesAdded} / -{File.LinesRemoved}";
-    private string Language => Path.GetExtension(File.Path).ToLowerInvariant() switch
-    {
-        ".cs" => "csharp", ".js" or ".jsx" => "javascript", ".ts" or ".tsx" => "typescript",
-        ".json" => "json", ".md" => "markdown", ".py" => "python", ".rs" => "rust",
-        ".xml" or ".csproj" or ".axaml" => "xml", ".css" => "css", ".html" => "html",
-        ".sh" => "shell", ".yaml" or ".yml" => "yaml", ".go" => "go", _ => "plaintext"
-    };
+    private string Language => DocumentPreviewClassifier.EditorLanguageForPath(File.Path) ?? "plaintext";
     private static string LineClass(DeliverableDiffLineKind kind) => kind switch
     {
         DeliverableDiffLineKind.Added => "patch-line patch-added",

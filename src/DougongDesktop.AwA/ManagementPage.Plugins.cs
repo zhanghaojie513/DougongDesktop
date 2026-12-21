@@ -32,7 +32,7 @@ public sealed partial class ManagementPage
                             { RequestId = Id(), Name = bundle.Name, Enabled = !bundle.Enabled }), "bundle-toggle", disabled: Busy),
                             Btn("检查更新", () => Send(new CheckDshBundleVersionsCommand
                                 { RequestId = Id(), PackageName = bundle.Name }), "bundle-versions", disabled: Busy),
-                            Confirm(bundle.Name, "卸载", () => Send(new RemoveDshBundleCommand { RequestId = Id(), Name = bundle.Name })))
+                            Confirm(bundle.Name, "卸载", () => Send(new RemoveDshBundleCommand { RequestId = Id(), Name = bundle.Name }), danger: true))
                     };
                     if (_versions is { Error: null } versions && versions.PackageName == bundle.Name)
                     {
@@ -71,11 +71,12 @@ public sealed partial class ManagementPage
                         Btn("HTTP / SSE", () => SetTransport("sse"), primary: remote, disabled: Busy)),
                     Field("mcp-target", remote ? "服务地址" : "启动命令"),
                     Btn("添加连接器", AddServer, "mcp-add", true, Busy)));
+                if (mcp.Servers.Count == 0) content.Add(Note("暂无已配置的 MCP 连接器"));
                 foreach (var server in mcp.Servers)
                     content.Add(Block(server.Name, Note(server.Transport), Row(
                         Btn(server.Enabled ? "停用" : "启用", () => Send(new SaveMcpServerCommand
                             { RequestId = Id(), Server = server with { Enabled = !server.Enabled } }), "mcp-toggle", disabled: Busy),
-                        Confirm(server.Id, "删除", () => Send(new DeleteMcpServerCommand { RequestId = Id(), Id = server.Id })))));
+                        Confirm(server.Id, "删除", () => Send(new DeleteMcpServerCommand { RequestId = Id(), Id = server.Id }), danger: true))));
                 break;
         }
     }
@@ -145,10 +146,11 @@ public sealed partial class ManagementPage
                 if (Get("index-url") == "") { Status("请填写索引地址"); return; }
                 SetIndexes(urls.Append(Get("index-url")));
             }, "add-index", disabled: Busy), Field("market-query", "关键词")));
+        if (indexes.Count == 0) content.Add(Note("暂无插件市场索引，可在上方添加自定义索引地址。"));
         foreach (var index in indexes)
             content.Add(Block(index.Title ?? index.Url, Note(index.Error ?? index.Url),
                 Row(Btn("搜索", () => Search(index.Url), "search-index", true, Busy),
-                    Confirm(index.Url, "移除索引", () => SetIndexes(urls.Where(url => url != index.Url))))));
+                    Confirm(index.Url, "移除索引", () => SetIndexes(urls.Where(url => url != index.Url)), danger: true))));
         if (_results is not { } result) return;
         content.Add(Note($"找到 {result.Total} 个插件"));
         foreach (var plugin in result.Plugins)
@@ -210,7 +212,7 @@ public sealed partial class ManagementPage
         foreach (var (id, title) in Experiments)
         {
             var enabled = config.ExperimentalFlags?.GetValueOrDefault(id) == true;
-            content.Add(new Switch { Label = title, Checked = enabled, Disabled = Busy,
+            content.Add(new Switch { Key = id, Id = "exp-" + id, Label = title, Checked = enabled, Disabled = Busy,
                 CheckedChanged = value => Send(new UpdateBuiltInPluginsConfigCommand
                 { RequestId = Id(), ExperimentalFlags = new Dictionary<string, bool> { [id] = value } }) });
         }
@@ -261,6 +263,7 @@ public sealed partial class ManagementPage
         void Set(string name, string value)
         {
             _fields[name] = value;
+            _formDirty = true;
             Status("更改尚未保存");
         }
         content.Add(Row(Btn("保存子智能体参数", Save, "subagent-save", true, Busy),

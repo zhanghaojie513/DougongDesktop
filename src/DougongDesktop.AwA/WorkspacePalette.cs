@@ -45,6 +45,7 @@ public sealed partial class WorkspacePalette : Component
     private void Navigate(KeyEvent e)
     {
         if (_closed || e.DefaultPrevented || e.Modifiers != KeyModifiers.None) return;
+        if (Root?.FocusManager.FocusedElement is InputElement { IsComposing: true }) return;
         if (e.PhysicalKey is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown)) return;
         var count = Matches().Length;
         if (count > 0)
@@ -66,9 +67,11 @@ public sealed partial class WorkspacePalette : Component
             var entry = matches[i];
             rows.Add(new Button
             {
+                Key = $"{entry.Group}:{entry.Label}:{i}",
                 Class = i == active ? "palette-row palette-current" : "palette-row",
                 Variant = i == active ? ButtonVariant.Primary : ButtonVariant.Ghost,
                 OnClick = _ => Finish(entry),
+                Rest = new AttributeDictionary { ["aria-selected"] = i == active ? "true" : "false" },
                 Children = [new Text(entry.Group + " · " + entry.Label), new Text(entry.Hint ?? "")]
             });
         }
@@ -90,11 +93,13 @@ public sealed partial class WorkspacePalette : Component
                     new DialogTitle { Children = [new Text("命令面板")] },
                     new Input
                     {
-                        Id = "palette-query", Ref = _input, Value = _query.Value, ValueChanged = Search,
+                        Id = "palette-query", Ref = _input,
+                        Rest = new AttributeDictionary { ["aria-label"] = "搜索命令、工作区或会话" },
+                        Value = _query.Value, ValueChanged = Search,
                         Placeholder = "搜索命令、工作区或会话",
                         OnSubmit = _ => { if (active >= 0) Finish(matches[active]); }
                     },
-                    new Div { Class = "palette-results", Children = rows },
+                    new Div { Class = "palette-results", Role = Role.ListBox, AriaLabel = "匹配结果", Children = rows },
                     new Div { Class = "dg-admin-row", Children =
                     [
                         new Text($"↑ ↓ 选择   ↵ 执行   Esc 返回   {active + 1}/{matches.Length}"),

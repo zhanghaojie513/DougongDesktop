@@ -25,10 +25,11 @@ public partial class ConversationWorkspacePage
     {
         var origin = _paletteOrigin;
         _paletteOrigin = null;
-        Root?.Host?.Dispatcher?.Post(() =>
+        Root?.RequestAfterLayout(() =>
         {
-            if (IsMounted && !_palette.Peek() && Panel == 0 && !Model.Opening &&
-                !HasBlockingOverlay && origin is { IsAttached: true }) origin.Focus();
+            if (!IsMounted || _palette.Peek() || Panel != 0 || Model.Opening || Active != null || HasBlockingOverlay) return;
+            if (origin is { IsAttached: true, IsFocusable: true } && origin.GetBoundingClientRect().Width > 0 && origin.Focus()) return;
+            _composer?.FocusInput();
         });
     }
 
@@ -64,7 +65,8 @@ public partial class ConversationWorkspacePage
         if (!Model.Connected) yield break;
         foreach (var session in Model.Sessions)
         {
-            var title = string.IsNullOrWhiteSpace(session.Title) ? session.Id : session.Title;
+            var baseTitle = string.IsNullOrWhiteSpace(session.Title) ? session.Id : session.Title;
+            var title = Archived(session.Id) ? baseTitle + "（已归档）" : baseTitle;
             yield return new(title, "切换会话", $"session {session.Id} {session.Workspace}",
                 () => SelectSession(session.Id), session.UpdatedAt.ToLocalTime().ToString("MM-dd HH:mm"));
         }

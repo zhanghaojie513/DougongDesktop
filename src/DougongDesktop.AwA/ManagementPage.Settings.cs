@@ -106,13 +106,14 @@ public sealed partial class ManagementPage
                         Send(new SaveAgentPresetCommand { RequestId = Id(),
                             Preset = new(Id(), Get("preset-name"), "", Get("preset-prompt")) });
                     }, "save-preset", true, Busy)));
+                if (presets.Presets.Count == 0) content.Add(Note("暂无智能体预设"));
                 foreach (var preset in presets.Presets)
                 {
                     bool active = preset.Id == presets.ActivePresetId || preset.IsActive;
                     var actions = new List<Node> { Btn(active ? "取消激活" : "激活", () =>
                         Send(new ActivateAgentPresetCommand { RequestId = Id(), Id = active ? null : preset.Id }), disabled: Busy) };
                     if (!preset.IsBuiltIn) actions.Add(Confirm(preset.Id, "删除", () =>
-                        Send(new DeleteAgentPresetCommand { RequestId = Id(), Id = preset.Id })));
+                        Send(new DeleteAgentPresetCommand { RequestId = Id(), Id = preset.Id }), danger: true));
                     content.Add(Block(preset.Name, Note(preset.Description), Row([.. actions])));
                 }
                 break;
@@ -120,9 +121,11 @@ public sealed partial class ManagementPage
                 content.Add(Block("新增偏好记忆", Field("memory-key", "名称"), Field("memory-value", "内容", multiline: true),
                     Row(Btn("保存为个人记忆", () => SaveMemory(false), "save-memory", true, Busy),
                         Btn("保存到当前工作区", () => SaveMemory(true), disabled: Busy))));
-                foreach (var item in memory.Items.Where(x => x.IsActive))
+                var activeMemories = memory.Items.Where(x => x.IsActive).ToArray();
+                if (activeMemories.Length == 0) content.Add(Note("暂无生效的偏好记忆"));
+                foreach (var item in activeMemories)
                     content.Add(Block(item.Key, Note(item.Scope), new Text(item.Value), Confirm(item.ArtifactId, "停用", () =>
-                        Send(new DeleteMemoryCommand { RequestId = Id(), ArtifactId = item.ArtifactId, Workspace = Model.Workspace }))));
+                        Send(new DeleteMemoryCommand { RequestId = Id(), ArtifactId = item.ArtifactId, Workspace = Model.Workspace }), danger: true)));
                 break;
         }
     }
@@ -146,6 +149,9 @@ public sealed partial class ManagementPage
     {
         _fields.Clear();
         _confirm = null;
+        _formDirty = false;
+        _pendingNavigation = null;
+        _discardPrompt = null;
         _profile = id;
         _custom = custom;
         var builtin = config.BuiltInProviders?.FirstOrDefault(p => p.ProviderId == id);
@@ -183,13 +189,16 @@ public sealed partial class ManagementPage
             content.Add(Note($"当前模型 · 上下文 {config.ContextWindowTokens} · 最大输出 {config.MaxOutputTokens} tokens"));
         var choices = new List<Node>();
         foreach (var profile in profiles)
-            choices.Add(Btn(profile.DisplayName ?? profile.ProviderId, () => Edit(config, profile.ProviderId,
-                profile.DisplayName ?? profile.ProviderId, profile.BaseUrl, profile.Protocol, profile.DefaultModel,
-                profile.IsCustom, profile.CustomModels, profile.RetryPolicy), css: "provider-profile-" + choices.Count,
+            choices.Add(Btn(profile.DisplayName ?? profile.ProviderId, () =>
+                GuardUnsaved("切换服务商档案将放弃当前未保存的修改。", () => Edit(config, profile.ProviderId,
+                    profile.DisplayName ?? profile.ProviderId, profile.BaseUrl, profile.Protocol, profile.DefaultModel,
+                    profile.IsCustom, profile.CustomModels, profile.RetryPolicy)), css: "provider-profile-" + choices.Count,
                 primary: profile.ProviderId == _profile, disabled: Busy || EditingModel));
-        choices.Add(Btn("新增自定义", () => Edit(config, "custom-" + Id()[..12], "", "", "openai", null, true), "provider-new", disabled: Busy || EditingModel));
+        choices.Add(Btn("新增自定义", () =>
+            GuardUnsaved("新增自定义服务将放弃当前未保存的修改。", () => Edit(config, "custom-" + Id()[..12], "", "", "openai", null, true)),
+            "provider-new", disabled: Busy || EditingModel));
         content.Add(Row([.. choices]));
-        Node Protocol(string name, string value) => Btn(name, () => { _fields["protocol"] = value; Refresh(); },
+        Node Protocol(string name, string value) => Btn(name, () => { _fields["protocol"] = value; _formDirty = true; Refresh(); },
             "protocol-" + value, Get("protocol") == value, Busy);
         var fields = new List<Node>();
         if (_custom) fields.Add(Field("provider-name", "显示名称"));
@@ -204,17 +213,18 @@ public sealed partial class ManagementPage
                 Protocol = Get("protocol"), BaseUrl = Get("provider-url"), ApiKey = Optional("provider-key") }), "provider-fetch", disabled: Busy || EditingModel) };
         if (selected is not null)
         {
-            actions.Add(Confirm("clear", "清除密钥", () => SaveProvider(true), EditingModel));
+            actions.Add(Confirm("clear", "清除密钥", () => SaveProvider(true), EditingModel, danger: true));
             actions.Add(Confirm("delete", "删除档案", () => Send(new DeleteProviderProfileCommand
-                { RequestId = Id(), ProviderId = selected.ProviderId }), EditingModel));
+                { RequestId = Id(), ProviderId = selected.ProviderId }), EditingModel, danger: true));
         }
         fields.Add(Row([..actions]));
         content.Add(Block(_custom ? "自定义服务" : Get("provider-name") is { Length: > 0 } name ? name : "模型服务", [..fields]));
         ModelList(content);
         if (config.BuiltInProviders is { Count: > 0 } builtIns)
             content.Add(Block("其他内置服务", Row([..builtIns.Where(x => profiles.All(p => p.ProviderId != x.ProviderId))
-                .Select(x => Btn(x.DisplayName ?? x.ProviderId, () => Edit(config, x.ProviderId, x.DisplayName ?? x.ProviderId,
-                    x.BaseUrl, x.Protocol, x.DefaultModel, false), disabled: Busy || EditingModel))])));
+                .Select(x => Btn(x.DisplayName ?? x.ProviderId, () =>
+                    GuardUnsaved("切换内置服务将放弃当前未保存的修改。", () => Edit(config, x.ProviderId, x.DisplayName ?? x.ProviderId,
+                        x.BaseUrl, x.Protocol, x.DefaultModel, false)), disabled: Busy || EditingModel))])));
     }
 
     private void SaveProvider(bool clear)

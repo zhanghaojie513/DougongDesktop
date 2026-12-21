@@ -7,7 +7,7 @@
         }
         <text class="summary">@Request.Summary</text>
         <div class="arguments">
-            <text class="summary">@Request.ArgumentsJson</text>
+            <text class="summary arguments-text">@Request.ArgumentsJson</text>
         </div>
         <div class="approval-actions">
             <Button Class="allow-once" Disabled="@(!Enabled)" @onclick="Allow">仅允许本次</Button>
@@ -19,6 +19,7 @@
 </Card>
 <style>
     .arguments { max-height: 120px; overflow-y: auto; }
+    .arguments-text { font-family: monospace; white-space: pre-wrap; }
     .summary { overflow-wrap: anywhere; }
     .approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 </style>

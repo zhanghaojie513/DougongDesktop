@@ -89,7 +89,7 @@ public sealed partial class ManagementPage
                 b.Row.Kind == TrajectoryEventKind.Subtool && b.Row.ParentId != null)
                 .Select(b => (b.Turn.TurnId, b.Row.ParentId!)))));
         if (bands.Count == 0) return;
-        var track = new Div { Class = "dg-trace-track" };
+        var track = new Div { Class = "dg-trace-track", Role = Role.Region, AriaLabel = "轨迹时间线总览" };
         static Div Strip(double start, double width, string css) => new()
         {
             Class = css, Style = FormattableString.Invariant($"left:{start * 100:0.######}%;width:{width * 100:0.######}%;")
@@ -136,7 +136,9 @@ public sealed partial class ManagementPage
             _drag = null;
             var end = At(e);
             var rect = element.GetBoundingClientRect();
-            if (Math.Abs(end - start.Start) * rect.Width / domain >= 4)
+            var trackWidth = Math.Max(1, rect.Width);
+            var trackHeight = Math.Max(1, rect.Height);
+            if (Math.Abs(end - start.Start) * trackWidth / domain >= 4)
             {
                 _range = (Math.Min(start.Start, end), Math.Max(start.Start, end));
                 _traceTurn = _traceEvent = null;
@@ -151,9 +153,9 @@ public sealed partial class ManagementPage
             else
             {
                 _lastClick = (e.Timestamp, e.Position);
-                var lane = (int)((e.Position.Y - rect.Y) * 3 / rect.Height);
+                var lane = Math.Clamp((int)((e.Position.Y - rect.Y) * 3 / trackHeight), 0, 2);
                 if (bands.LastOrDefault(b => b.Lane == lane && end >= b.Start &&
-                    end <= Math.Max(b.End, b.Start + 3 * domain / rect.Width)) is { } hit)
+                    end <= Math.Max(b.End, b.Start + 3 * domain / trackWidth)) is { } hit)
                 {
                     _traceTurn = hit.Turn.TurnId;
                     _traceEvent = hit.Row.Id;

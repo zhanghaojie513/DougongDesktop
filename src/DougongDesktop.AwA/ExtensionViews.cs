@@ -55,21 +55,54 @@ public sealed class ExtensionMenu : Component
 {
     public ArcExtensionHost Extensions { get; set; } = null!;
     public ContextMenuTarget? Target { get; set; }
-    private string _anchor = "";
+    private readonly State<string> _anchor = new("");
     public NodeList Children { get; set; } = [];
+
+    private static bool SameTarget(ContextMenuTarget? a, ContextMenuTarget? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        if (a.Surface != b.Surface || a.TargetId != b.TargetId || a.DisplayText != b.DisplayText ||
+            a.IsDirectory != b.IsDirectory || a.Role != b.Role)
+            return false;
+        var ma = a.Metadata;
+        var mb = b.Metadata;
+        if (ReferenceEquals(ma, mb)) return true;
+        var ca = ma?.Count ?? 0;
+        var cb = mb?.Count ?? 0;
+        if (ca != cb) return false;
+        if (ca == 0) return true;
+        foreach (var (k, v) in ma!)
+            if (!mb!.TryGetValue(k, out var ov) || ov != v)
+                return false;
+        return true;
+    }
 
     protected override bool PropsEqual(Component other) =>
         other is ExtensionMenu next
         && Extensions == next.Extensions
-        && Target == next.Target
+        && SameTarget(Target, next.Target)
         && Children == next.Children;
 
     protected override void AdoptProps(Component other)
     {
         var next = (ExtensionMenu)other;
-        Extensions = next.Extensions;
+        var targetChanged = !SameTarget(Target, next.Target);
+        var hostChanged = !ReferenceEquals(Extensions, next.Extensions);
+        if (hostChanged && IsMounted)
+        {
+            if (Extensions is not null) Extensions.Changed -= OnExtensionsChanged;
+            if (next.Extensions is not null) next.Extensions.Changed += OnExtensionsChanged;
+        }
+        Extensions = next.Extensions!;
         Target = next.Target;
         Children = next.Children;
+        if (targetChanged || hostChanged)
+        {
+            _cachedRoot = null;
+            if (_level.Peek() is { } stale)
+                Root?.RequestAfterLayout(() => { if (IsMounted && ReferenceEquals(_level.Peek(), stale)) ShowLevel(null); });
+        }
     }
 
     private sealed record Level(List<ArcMenuItem> Items, Level? Parent = null, string? ParentId = null)
@@ -77,16 +110,32 @@ public sealed class ExtensionMenu : Component
         public HashSet<string> Branches { get; } = [];
     }
     private readonly State<Level?> _level = new((Level?)null);
-    private int _revision;
-    private ContextMenuTarget? _target;
+    private int _cachedRevision = -1;
+    private ContextMenuTarget? _cachedTarget;
+    private Level? _cachedRoot;
 
-    protected override void OnUnmount() => Root!.Input.PreviewKeyDown -= Navigate;
+    protected override void OnMount()
+    {
+        if (Extensions is not null) Extensions.Changed += OnExtensionsChanged;
+    }
+
+    protected override void OnUnmount()
+    {
+        if (Extensions is not null) Extensions.Changed -= OnExtensionsChanged;
+        if (Root is not null) Root.Input.PreviewKeyDown -= Navigate;
+    }
+
+    private void OnExtensionsChanged()
+    {
+        _cachedRoot = null;
+        if (_level.Peek() != null) ShowLevel(null);
+    }
 
     private void ShowLevel(Level? level, string? focusId = null)
     {
-        Root!.Input.PreviewKeyDown -= Navigate;
+        if (Root is not null) Root.Input.PreviewKeyDown -= Navigate;
         _level.Value = level;
-        if (level == null) return;
+        if (level == null || Root is null) return;
         Root.Input.PreviewKeyDown += Navigate;
         Root.RequestAfterLayout(() =>
         {
@@ -142,17 +191,13 @@ public sealed class ExtensionMenu : Component
         }
     }
 
-    protected override Node Build()
+    private Level ResolveRoot(int revision, ContextMenuTarget? target)
     {
-        var revision = Extensions.Revision;
-        if (_target != Target || _revision != revision)
-        {
-            if (_level.Peek() != null) ShowLevel(null);
-            _target = Target;
-            _revision = revision;
-        }
+        if (_cachedRoot is not null && _cachedRevision == revision && SameTarget(_cachedTarget, target))
+            return _cachedRoot;
+
         var root = new Level([]);
-        if (Target is { } target)
+        if (target is not null)
         {
             foreach (var group in Extensions.Menus.ResolveGroups(target, ArcExtensionHost.Report))
             {
@@ -169,7 +214,7 @@ public sealed class ExtensionMenu : Component
                 level.Items.Add(new ArcMenuItem(item.Id, item.Label, provider == null ? item.ShortcutText : "›",
                     Danger: item.IsDanger, IsEnabled: enabled, OnClick: () =>
                     {
-                        if (!enabled || !IsMounted || Extensions.Revision != revision || Target != target) return;
+                        if (!enabled || !IsMounted || Extensions.Revision != revision || !SameTarget(Target, target)) return;
                         if (provider == null)
                         {
                             ContextMenuRegistry.ExecuteSafely(item, target, ArcExtensionHost.Report);
@@ -200,10 +245,35 @@ public sealed class ExtensionMenu : Component
                     }));
             }
         }
-        if (root.Items.Count == 0) return new Div { Children = Children };
+
+        _cachedRevision = revision;
+        _cachedTarget = target;
+        _cachedRoot = root;
+        return root;
+    }
+
+    protected override Node Build()
+    {
+        var revision = Extensions.Revision;
         var current = _level.Value;
+        var anchor = _anchor.Value;
+        // Re-resolve cleanly when menu opens or target/revision changes, keeping streaming renders O(1).
+        var root = ResolveRoot(revision, Target);
+        if (root.Items.Count == 0) return new Div { Children = Children };
         var items = (current ?? root).Items;
-        void Changed(bool open) => ShowLevel(open ? root : null);
+        void Changed(bool open)
+        {
+            if (open)
+            {
+                _cachedRoot = null;
+                var fresh = ResolveRoot(Extensions.Revision, Target);
+                ShowLevel(fresh.Items.Count > 0 ? fresh : null);
+            }
+            else
+            {
+                ShowLevel(null);
+            }
+        }
         if (Target?.Role != "assistant")
             return new ContextMenu { Class = "extension-context", Items = items, Children = Children,
                 Open = current != null, OpenChanged = Changed };
@@ -220,12 +290,14 @@ public sealed class ExtensionMenu : Component
                 e.StopPropagation();
                 e.PreventDefault();
                 var rect = element.GetBoundingClientRect();
-                _anchor = FormattableString.Invariant($"left:{e.Position.X - rect.X}px;top:{e.Position.Y - rect.Y}px;");
-                ShowLevel(root);
+                _anchor.Value = FormattableString.Invariant($"left:{e.Position.X - rect.X}px;top:{e.Position.Y - rect.Y}px;");
+                _cachedRoot = null;
+                var fresh = ResolveRoot(Extensions.Revision, Target);
+                if (fresh.Items.Count > 0) ShowLevel(fresh);
             },
             Children = [..Children, new DropdownMenu
             {
-                Trigger = new Div { Style = "position:absolute;width:1px;height:1px;pointer-events:none;" + _anchor },
+                Trigger = new Div { Style = "position:absolute;width:1px;height:1px;pointer-events:none;" + anchor },
                 Class = "extension-context", Items = items, Open = current != null, OpenChanged = Changed, SideOffset = 2
             }]
         };

@@ -52,7 +52,12 @@ public sealed partial class ManagementPage
 
     private void ReceiveProject(ServerEvent reply)
     {
-        if (Model.Workspace != _workspace || Model.Current?.Id != _sessionId) return;
+        if (!WorkspaceCatalog.PathComparer.Equals(Model.Workspace, _workspace) || Model.Current?.Id != _sessionId)
+        {
+            _taskRequest = null;
+            _pending = null;
+            return;
+        }
         switch (reply)
         {
             case ScheduledTasksListedEvent listing when _section == Section.Automation:
@@ -65,13 +70,17 @@ public sealed partial class ManagementPage
             case SessionOpenedEvent when _taskRequest is TaskHandoffCommand { Operation: "resume" }:
                 Close?.Invoke();
                 break;
-            case TaskHandoffsEvent result when result.Workspace == _workspace && _taskRequest is TaskHandoffCommand handoff:
+            case TaskHandoffsEvent result when WorkspaceCatalog.PathComparer.Equals(result.Workspace, _workspace) && _taskRequest is TaskHandoffCommand handoff:
                 ApplyHandoff(result, handoff);
                 break;
-            case ProjectMemoriesEvent result when result.Workspace == _workspace && _taskRequest is ProjectMemoryCommand memory:
+            case ProjectMemoriesEvent result when WorkspaceCatalog.PathComparer.Equals(result.Workspace, _workspace) && _taskRequest is ProjectMemoryCommand memory:
                 ApplyDecision(result, memory);
                 break;
-            default: return;
+            default:
+                _taskRequest = null;
+                _pending = null;
+                Status("收到未预期的引擎响应，请刷新重试");
+                return;
         }
         _taskRequest = null;
         _pending = null;
@@ -80,7 +89,7 @@ public sealed partial class ManagementPage
 
     private void RequestProject(ClientCommand command)
     {
-        if (Busy || Model.Opening || _workspace != Model.Workspace || Model.Current?.Id != _sessionId) return;
+        if (Busy || Model.Opening || !WorkspaceCatalog.PathComparer.Equals(_workspace, Model.Workspace) || Model.Current?.Id != _sessionId) return;
         _taskRequest = command;
         if (command is TaskHandoffCommand { Operation: "resume" } resume)
         {
@@ -143,7 +152,7 @@ public sealed partial class ManagementPage
                 disabled: !Model.Connected || tasks.Reading(job.Id)));
             if (job.State == BackgroundJobState.Running)
                 actions.Add(Confirm("stop-" + job.Id, "停止任务", () => Model.StopJob(job.Id),
-                    !Model.Connected || tasks.JobRequest != null));
+                    !Model.Connected || tasks.JobRequest != null, danger: true));
             var rows = new List<Node>
             {
                 Note($"{job.Id} · {job.Owner} · {job.StartedAt:MM-dd HH:mm} · {BackgroundJobStore.FormatBytes(job.TotalBytes)}"),
@@ -176,7 +185,7 @@ public sealed partial class ManagementPage
                 Note($"{agent.Id} · {agent.StartedAt:MM-dd HH:mm} · 来源回合 {agent.ParentTurnId ?? "未知"} · 工具轮次 {agent.ToolRounds?.ToString() ?? "未知"}"),
                 Confirm((running ? "cancel-" : "take-") + agent.Id, running ? "取消运行" : "领取结果",
                     () => { if (running) Model.CancelAgent(agent.Id); else Model.TakeResult(agent.Id); },
-                    !Model.Connected || tasks.AgentRequest != null)));
+                    !Model.Connected || tasks.AgentRequest != null, danger: running)));
         }
     }
 

@@ -3,7 +3,9 @@
 {
     <div class="user">
         <text class="body">@user.Text</text>
-        <Button Class="branch-user" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanBranchMessage)" @onclick="BranchHere">从此消息分叉</Button>
+        <div class="message-actions">
+            <Button Class="branch-user" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanBranchMessage)" @onclick="BranchHere">从此消息分叉</Button>
+        </div>
         @if (user.Attachments is { Count: > 0 })
         {
             <text class="muted">@string.Join(", ", user.Attachments.Select(Path.GetFileName))</text>
@@ -26,11 +28,11 @@ else if (Item is AssistantMessageItem assistant)
                 <Button Class="feedback-down" Variant="ButtonVariant.Ghost" Disabled="@(!CanRate)" @onclick="Down">@DownLabel</Button>
                 @if (Turn is { } turn)
                 {
-                    <Button Class="turn-usage" Variant="ButtonVariant.Ghost" @onclick="ToggleUsage">用量 @turn.EffectiveTotalTokens tok</Button>
+                    <Button Class="turn-usage" Variant="ButtonVariant.Ghost" aria-expanded="@(ShowUsage ? "true" : "false")" @onclick="ToggleUsage">用量 @turn.EffectiveTotalTokens tok</Button>
                 }
                 @if (Feedback is { } feedback)
                 {
-                    <text class="muted">@FeedbackStatus(feedback)</text>
+                    <text class="@(feedback.Error != null ? "error" : "muted")" aria-live="polite">@FeedbackStatus(feedback)</text>
                 }
             </div>
             @if (ShowUsage && Turn is { } metrics)
@@ -39,7 +41,7 @@ else if (Item is AssistantMessageItem assistant)
             }
             @if (Commenting)
             {
-                <Input Id="@FeedbackId" Placeholder="哪里需要改进？（可选，仅写入本地诊断）" Value="@Comment" ValueChanged="EditComment" />
+                <Input Id="@FeedbackId" aria-label="改进建议（可选）" Placeholder="哪里需要改进？（可选，仅写入本地诊断）" Value="@Comment" ValueChanged="EditComment" OnSubmit="_ => SubmitComment()" />
                 <div class="message-actions">
                     <Button Class="feedback-submit" Disabled="@(!CanRate)" @onclick="SubmitComment">提交反馈</Button>
                     <Button Variant="ButtonVariant.Ghost" @onclick="CancelComment">取消</Button>
@@ -51,7 +53,7 @@ else if (Item is AssistantMessageItem assistant)
 else if (Item is ReasoningItem reasoning)
 {
     <div class="detail">
-        <Button Class="reasoning-toggle" Variant="ButtonVariant.Ghost" @onclick="Toggle">@ReasoningLabel</Button>
+        <Button Class="reasoning-toggle" Variant="ButtonVariant.Ghost" aria-expanded="@(Expanded ? "true" : "false")" @onclick="Toggle">@ReasoningLabel</Button>
         @if (ReasoningPreview.PreviewFor(Policy, reasoning.Text, reasoning.IsStreaming, Expanded) is { } summary && Policy.Mode != TranscriptViewMode.Compact)
         {
             <text class="muted">@summary</text>
@@ -66,7 +68,7 @@ else if (Item is ReasoningItem reasoning)
                     <Button Class="reasoning-translate" Variant="ButtonVariant.Secondary" Disabled="@(!Model.Connected || Model.Opening || Translation?.Loading == true)" @onclick="Translate">@TranslateLabel</Button>
                     @if (Translation?.Error is { } error)
                     {
-                        <text class="body">@error</text>
+                        <text class="body error" aria-live="polite">@error</text>
                     }
                     @if (Translation?.Text is { } translated)
                     {
@@ -88,7 +90,7 @@ else if (ConversationWorkspace.ReviewText(Item) is { } planText)
 else if (Skill is { } skill)
 {
     <div class="detail">
-        <Button Class="skill-details" Variant="ButtonVariant.Ghost" @onclick="Toggle">/@skill.SkillName · @skill.StatusLabel</Button>
+        <Button Class="skill-details" Variant="ButtonVariant.Ghost" aria-expanded="@(Expanded ? "true" : "false")" @onclick="Toggle">/@skill.SkillName · @skill.StatusLabel</Button>
         @if (skill.SourceLabel is { } source)
         {
             <text class="muted">@source</text>
@@ -110,7 +112,10 @@ else if (Item is DougongDesktop.Ipc.ToolCallItem tool)
     <ToolCall Class="transcript-tool" DefaultExpanded="false" Item="@ProjectTool(tool)" Labels="@ToolCard.Labels" ManagedActions="true" />
     @if (tool.Status == DougongDesktop.Ipc.ToolCallStatus.Unknown)
     {
-        <text class="body">结果未知，请人工核实，不要重试。</text>
+        <div class="tool-notice">
+            <Badge Variant="BadgeVariant.Danger">结果未知</Badge>
+            <text class="body error">结果未知，请人工核实，不要重试。</text>
+        </div>
     }
     @if (tool.Status == DougongDesktop.Ipc.ToolCallStatus.Rejected && tool.Diagnostic is { } reason)
     {
@@ -118,7 +123,10 @@ else if (Item is DougongDesktop.Ipc.ToolCallItem tool)
     }
     @if (tool.MayHaveIrreversibleEffects)
     {
-        <text class="muted">此操作可能产生不可逆影响</text>
+        <div class="tool-notice">
+            <Badge Variant="BadgeVariant.Warning">不可逆</Badge>
+            <text class="muted">此操作可能产生不可逆影响</text>
+        </div>
     }
 }
 else if (Item is NoticeItem notice)
@@ -127,12 +135,14 @@ else if (Item is NoticeItem notice)
 }
 
 <style>
-    .user { display: flex; flex-direction: column; gap: 6px; margin-left: 12%; padding: 10px 14px; border: 1px solid var(--dg-border); border-radius: 10px; background-color: var(--dg-surface); }
+    .user { display: flex; flex-direction: column; gap: 6px; margin-left: 12%; padding: 10px 14px; border: 1px solid var(--dg-border); border-radius: var(--arc-radius-surface); background-color: var(--dg-surface); }
     .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
     .assistant { display: flex; flex-direction: column; padding: 0 4px; }
-    .detail { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border: 1px solid var(--dg-border); border-radius: 8px; }
+    .detail { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border: 1px solid var(--dg-border); border-radius: var(--arc-radius-panel); }
+    .tool-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
     .body { white-space: pre-wrap; overflow-wrap: anywhere; }
-    .muted { color: var(--dg-muted); font-size: 12px; }
+    .muted { color: var(--dg-muted); font-size: var(--arc-type-xs); }
+    .error { color: var(--arc-danger); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
 </style>
 
 @code {

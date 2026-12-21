@@ -32,9 +32,55 @@ public sealed partial class ManagementPage : Component
     private ServerEvent? _data;
     private string? _pending;
     private string? _confirm;
+    private bool _formDirty;
+    private bool _cancellingInstall;
+    private Action? _pendingNavigation;
+    private string? _discardPrompt;
     public ToastStore Notices { get; set; } = new();
     private string _progress = "";
     private bool Busy => _pending is not null || _nativeOperation is not null;
+    private bool HasUnsavedChanges =>
+        (_section == Section.Providers && (EditingModel || _catalogEdited || _resetModels || _formDirty)) ||
+        (_section == Section.Automation && _editingTask != null && _formDirty) ||
+        (_section == Section.Decisions && _decision != null && _formDirty) ||
+        (_section == Section.Handoffs && _handoff?.State == "draft" && _formDirty) ||
+        (_section is Section.BuiltIns or Section.Subagent && _formDirty);
+
+    internal void RequestClose() => GuardUnsaved("返回会话将放弃未保存的修改。", () => Close?.Invoke());
+
+    private void GuardUnsaved(string prompt, Action proceed)
+    {
+        if (!HasUnsavedChanges)
+        {
+            _pendingNavigation = null;
+            _discardPrompt = null;
+            proceed();
+            return;
+        }
+        _pendingNavigation = proceed;
+        _discardPrompt = prompt;
+        Refresh();
+    }
+
+    private void ConfirmDiscardNavigation()
+    {
+        var action = _pendingNavigation;
+        _pendingNavigation = null;
+        _discardPrompt = null;
+        _formDirty = false;
+        _catalogEdited = _resetModels = false;
+        _draftModel = null;
+        _editingTask = null;
+        _decision = null;
+        action?.Invoke();
+    }
+
+    private void CancelDiscardNavigation()
+    {
+        _pendingNavigation = null;
+        _discardPrompt = null;
+        Refresh();
+    }
     private static string Id() => Guid.NewGuid().ToString("N");
     private void Refresh() => _version.Value = _version.Peek() + 1;
     private void Progress(string message)
@@ -104,8 +150,18 @@ public sealed partial class ManagementPage : Component
         }
         if (_section >= Section.Handoffs)
         {
-            if (Model.Workspace != _workspace || Model.Current?.Id != _sessionId)
+            if (!DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(Model.Workspace, _workspace) || Model.Current?.Id != _sessionId)
             {
+                if (HasUnsavedChanges)
+                {
+                    _review = null;
+                    _taskRequest = null;
+                    _pending = null;
+                    Status(Model.Connected
+                        ? "当前工作区或会话已变更，未保存草稿已保留，请先复制后再返回。"
+                        : "连接已断开，未保存草稿已保留，请先复制或重新连接后再操作。");
+                    return;
+                }
                 Close?.Invoke();
                 return;
             }
@@ -115,6 +171,7 @@ public sealed partial class ManagementPage : Component
         if (!Model.Connected && Busy && _section != Section.Packages)
         {
             _pending = _installing = null;
+            _cancellingInstall = false;
             Status("连接已断开，请重新连接后刷新");
         }
     }
@@ -128,6 +185,10 @@ public sealed partial class ManagementPage : Component
         _review = null;
         _handoff = null;
         _decision = null;
+        _formDirty = false;
+        _pendingNavigation = null;
+        _discardPrompt = null;
+        _cancellingInstall = false;
         _workspace = Model.Workspace;
         _sessionId = Model.Current?.Id;
         _cuaRequest = null;
@@ -271,6 +332,31 @@ public sealed partial class ManagementPage : Component
             default: return;
         }
         _installing = _pending = null;
+        _cancellingInstall = false;
+        if (error is null)
+        {
+            if (reply is ProviderConfigEvent or BuiltInPluginsConfigEvent)
+                _formDirty = false;
+            if (reply is AgentPresetsListedEvent)
+            {
+                _fields.Remove("preset-name");
+                _fields.Remove("preset-prompt");
+            }
+            else if (reply is MemoriesListedEvent)
+            {
+                _fields.Remove("memory-key");
+                _fields.Remove("memory-value");
+            }
+            else if (reply is McpServersListedEvent)
+            {
+                _fields.Remove("mcp-name");
+                _fields.Remove("mcp-target");
+            }
+            else if (reply is DshMarketIndexesListedEvent)
+            {
+                _fields.Remove("index-url");
+            }
+        }
         if (error is null && reply is not (ProviderModelsFetchedEvent or DshMarketSearchResultEvent or DshMarketDetailEvent or DshBundleInspectedEvent or DshBundleVersionsEvent))
             _data = reply;
         Status(error ?? (reply is ProviderConfigEvent { Saved: true } or BuiltInPluginsConfigEvent { Saved: true }
@@ -280,14 +366,21 @@ public sealed partial class ManagementPage : Component
     protected override Node Build()
     {
         _ = _version.Value;
-        var back = Btn("返回会话", () => Close?.Invoke(), "admin-back");
+        var back = Btn("返回会话", RequestClose, "admin-back");
         back.Ref = _backButton;
         var nav = new List<Node> { back };
         void Group(string title, params Section[] sections)
         {
             nav.Add(Heading(title));
             foreach (var section in sections)
-                nav.Add(Btn(Titles[(int)section], () => Open(section), $"admin-{section}", section == _section));
+            {
+                var target = section;
+                nav.Add(Btn(Titles[(int)target], () =>
+                {
+                    if (target == _section) return;
+                    GuardUnsaved("切换页面将放弃当前未保存的修改。", () => Open(target));
+                }, $"admin-{target}", target == _section));
+            }
         }
         Group("通用", Section.Appearance, Section.Notifications, Section.Memories);
         Group("模型与智能体", Section.Providers, Section.Presets, Section.Subagent);
@@ -295,6 +388,13 @@ public sealed partial class ManagementPage : Component
         Group("插件管理", Section.Installed, Section.Market, Section.BuiltIns, Section.Mcp, Section.Packages);
         Group("任务中心", Section.Fleet, Section.Trajectory, Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Sessions, Section.Automation);
         var content = new List<Node>();
+        if (_discardPrompt is { } discard)
+        {
+            content.Add(Block("未保存的修改",
+                Note(discard),
+                Row(Btn("继续编辑", CancelDiscardNavigation, "admin-keep-editing"),
+                    Btn("放弃修改", ConfirmDiscardNavigation, "admin-discard-changes", danger: true))));
+        }
         if (_section >= Section.Handoffs) TaskContent(content);
         else if (_section == Section.ComputerUse) ComputerUseSettings(content);
         else if (_section == Section.Voice) VoiceSettings(content);
@@ -307,15 +407,24 @@ public sealed partial class ManagementPage : Component
             if (_section < Section.Installed) Settings(content);
             else PluginSettings(content);
         }
-        if (_section < Section.Installed)
+        else
+        {
+            content.Add(Note(Busy ? "正在加载…" : Model.Connected ? "暂未加载数据，可点击上方「刷新」重试。" : "引擎未连接，重新连接后可刷新。"));
+        }
+        if (_section == Section.Providers)
             content.Insert(0, Btn("打开配置文件", OpenProviderFile, "admin-open-config",
                 disabled: Preferences.ProviderConfigPath == null || _openingConfig));
-        if (_installing is { } target)
-            content.Insert(0, Btn("取消安装", () => Model.RequestManagement(
-                new CancelDshInstallCommand { RequestId = Id(), TargetRequestId = target })));
+        if (_installing is { } targetInstall)
+            content.Insert(0, Btn(_cancellingInstall ? "正在取消安装…" : "取消安装", () =>
+            {
+                if (_cancellingInstall) return;
+                _cancellingInstall = true;
+                Refresh();
+                Model.RequestManagement(new CancelDshInstallCommand { RequestId = Id(), TargetRequestId = targetInstall });
+            }, "admin-cancel-install", disabled: _cancellingInstall));
         return Box("dg-admin", Box("dg-admin-nav", [..nav]),
             Box("dg-admin-main",
-                Row(Heading(Titles[(int)_section]), Btn("刷新", () => Open(_section), "admin-refresh", disabled: Busy || Model.Opening)),
+                Row(Heading(Titles[(int)_section]), Btn("刷新", () => GuardUnsaved("刷新将放弃未保存的修改。", () => Open(_section)), "admin-refresh", disabled: Busy || Model.Opening)),
                 Note(_progress),
                 Box("dg-admin-scroll", Box("dg-admin-stack", [..content]))));
     }
@@ -330,25 +439,34 @@ public sealed partial class ManagementPage : Component
             new CardContent { Children = [Box("dg-admin-stack", children)] }]
     };
 
-    private static Button Btn(string text, Action action, string css = "", bool primary = false, bool disabled = false) =>
-        new() { Children = [new Text(text)], Class = css, Variant = primary ? ButtonVariant.Primary : ButtonVariant.Secondary,
+    private static Button Btn(string text, Action action, string css = "", bool primary = false, bool disabled = false, bool danger = false) =>
+        new() { Children = [new Text(text)], Class = css,
+            Variant = danger ? ButtonVariant.Danger : primary ? ButtonVariant.Primary : ButtonVariant.Secondary,
             Disabled = disabled, OnClick = _ => action() };
 
-    private Button Confirm(string key, string title, Action action, bool disabled = false, string css = "admin-confirm") =>
-        Btn(_confirm == key ? "确认" + title : title, () =>
+    private Node Confirm(string key, string title, Action action, bool disabled = false, string css = "admin-confirm", bool danger = false)
+    {
+        var armed = _confirm == key;
+        var trigger = Btn(armed ? "确认" + title : title, () =>
         {
             if (_confirm == key) { _confirm = null; action(); }
             else { _confirm = key; Refresh(); }
-        }, css, disabled: Busy || disabled);
+        }, css, disabled: Busy || disabled, danger: danger);
+        if (!armed) return trigger;
+        return Row(trigger, Btn("取消", () => { _confirm = null; Refresh(); }, "admin-confirm-cancel", disabled: Busy));
+    }
 
     private string Get(string key) => _fields.GetValueOrDefault(key, "").Trim();
     private string? Optional(string key) => Get(key) is { Length: > 0 } value ? value : null;
-    private Div Field(string key, string label, bool secret = false, bool multiline = false)
+    private Div Field(string key, string label, bool secret = false, bool multiline = false, bool? disabled = null)
     {
         var value = _fields.GetValueOrDefault(key, "");
         void Update(string text)
         {
             _fields[key] = text;
+            if (_section is Section.Providers or Section.Automation or Section.Decisions or Section.Handoffs or Section.BuiltIns or Section.Subagent)
+                _formDirty = true;
+            if (_section == Section.Providers && key == "provider-model") Refresh();
             if (_section == Section.Subagent && key is "allowed" or "sub-model") Refresh();
             if (key == "native-feed" && _entries.Count != 0)
             {
@@ -362,9 +480,11 @@ public sealed partial class ManagementPage : Component
             }
             if (_confirm is not null) { _confirm = null; Refresh(); }
         }
+        var isDisabled = disabled ?? (Busy || (_section == Section.Voice && Model.VoiceConfigPending));
+        var rest = new AttributeDictionary { ["aria-label"] = label };
         Node field = multiline
-            ? new Textarea { Id = key, Value = value, ValueChanged = Update, Disabled = Busy }
-            : new Input { Id = key, Value = value, ValueChanged = Update, Disabled = Busy || (_section == Section.Voice && Model.VoiceConfigPending), InputType = secret ? "password" : "text" };
+            ? new Textarea { Id = key, Rest = rest, Value = value, ValueChanged = Update, Disabled = isDisabled }
+            : new Input { Id = key, Rest = rest, Value = value, ValueChanged = Update, Disabled = isDisabled, InputType = secret ? "password" : "text" };
         return Box("dg-admin-field", new Text(label), field);
     }
 }

@@ -1,4 +1,4 @@
-<div class="review">
+<div class="@(Item is PlanItem && Ready ? "review review-plain" : "review")">
     <div class="actions">
         <text>计划评审</text>
         <Badge>@Status</Badge>
@@ -22,6 +22,7 @@
 </div>
 <style>
     .review { min-width: 0; width: 100%; display: flex; flex-direction: column; padding: 12px; gap: 8px; background-color: var(--dg-surface); border: 1px solid var(--dg-border); border-radius: var(--arc-radius-surface); }
+    .review-plain { padding: 0; background-color: transparent; border: 0; }
     .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 </style>
 @code {

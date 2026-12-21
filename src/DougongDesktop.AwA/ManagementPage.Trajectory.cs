@@ -89,8 +89,12 @@ public sealed partial class ManagementPage
         }
         Node Choice(string text, string filter) => Btn(text, () => Filter(_traceSearch, filter),
             "trace-" + (filter.Length == 0 ? "all" : filter), _traceFilter == filter);
-        content.Add(new Input { Id = "trace-search", Placeholder = "搜索全部轮次的消息、工具、参数或结果",
-            Value = _traceSearch, ValueChanged = text => Filter(text, _traceFilter) });
+        content.Add(new Input
+        {
+            Id = "trace-search", Placeholder = "搜索全部轮次的消息、工具、参数或结果",
+            Rest = new AttributeDictionary { ["aria-label"] = "搜索轨迹事件" },
+            Value = _traceSearch, ValueChanged = text => Filter(text, _traceFilter)
+        });
         content.Add(Row(Choice("全部", ""), Choice("工具与审批", "tools"), Choice("子智能体", "agents"),
             Choice("失败", "failed"), Btn("清除筛选", () => Filter("", ""), "trace-clear"),
             Btn("管理子智能体", () => Open(Section.Agents), "trace-manage")));
@@ -129,7 +133,7 @@ public sealed partial class ManagementPage
         }
         content.Add(new AgentTimeline
         {
-            Run = _run, Labels = TraceLabels, AutoPlay = false, IsLive = turn.Status == TurnStatus.Running,
+            Key = turn.TurnId, Run = _run, Labels = TraceLabels, AutoPlay = false, IsLive = turn.Status == TurnStatus.Running,
             OnSpanSelected = span => Select(span?.Id)
         });
 

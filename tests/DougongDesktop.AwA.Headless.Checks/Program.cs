@@ -1284,6 +1284,7 @@ Fill("depth", "0");
 Press("builtin-save");
 Check(commands.Last() is UpdateBuiltInPluginsConfigCommand { Subagent.MaxDepth: 0, WebSearch.SearchApiKey: null },
     "Built-in update lost zero depth or replaced a stored key");
+Reply(new BuiltInPluginsConfigEvent { Sequence = 35, RequestId = commands.Last().RequestId, Saved = true, Config = new(new(), new(), new(), new()) });
 Press("admin-Packages");
 void AwaitText(string text)
 {
@@ -3457,6 +3458,220 @@ void CheckPluginGuide()
     Check(reopenedWorkspace.Current == origin && origin.Draft.Contains("展现报告"), "Plugin guide replaced the originating session");
 }
 CheckPluginGuide();
+void CheckAuditRegressions()
+{
+    var livePage = Owners(Find(e => e.Id == "conversation-workspace")).OfType<ConversationWorkspacePage>().First();
+    var livePrefs = livePage.Preferences;
+
+    // 1. Secondary host close must not dispose app-wide Extensions, and OS reduced-motion preference must sync.
+    var prevReduced = app.Preferences.Reduced;
+    if (prevReduced) app.Preferences.Save(app.Preferences.Appearance, false);
+    var osReduced = new TestReducedMotionPreference();
+    var secondaryOpts = new WindowOptions { Size = new Size(800, 600) };
+    var secondaryWin = (HeadlessWindow)platform.CreateWindow(secondaryOpts);
+    using (var secondaryHost = new UIHost(secondaryWin, new SoftwareRenderBackend(), new TestTextEngine(),
+        platform.Dispatcher, platform.HeadlessSettings, secondaryOpts))
+    {
+        app.ConfigureHost(secondaryHost, platform.AppearancePreference, osReduced);
+        osReduced.Set(true);
+        Frame();
+        Check(ArcThemeManager.Peek().MotionLevel == ArcMotionLevel.Reduced, "OS reduced-motion preference did not update ArcTheme");
+        osReduced.Set(false);
+        Frame();
+        Check(ArcThemeManager.Peek().MotionLevel == ArcMotionLevel.Full, "OS reduced-motion reset did not restore full motion");
+        secondaryWin.Close();
+    }
+    Check(!app.Extensions.IsDisposed, "Closing a secondary host disposed shared Extensions");
+    if (prevReduced) app.Preferences.Save(app.Preferences.Appearance, true);
+
+    // 2. WorkspaceTerminals.Snapshot must not duplicate the active folder path.
+    using (var terms = new WorkspaceTerminals(alternate, desktop, [Path.GetRelativePath(alternate, subdir)]))
+    {
+        var snap = terms.Snapshot();
+        Check(snap.Length == snap.Distinct(StringComparer.OrdinalIgnoreCase).Count() &&
+            snap[0] == Path.GetRelativePath(alternate, subdir), "WorkspaceTerminals.Snapshot duplicated active directory");
+    }
+
+    // 3. WorkspaceFiles: invalid Base64 image does not throw; CodeEditor flexes with viewport instead of 320px.
+    // Switch sessions first to also verify instance-guarded BindComposer/BindComposerTools survive unmount ordering.
+    OpenLayoutSession("layout-a");
+    OpenLayoutSession("layout-b");
+    Tab("files");
+    reopenedWorkspace.SelectFile(new("broken.png", false, 8));
+    var brokenReq = restoredCommands.OfType<ReadFileCommand>().Last();
+    reopenedWorkspace.Apply(new FileReadEvent
+    {
+        Sequence = 305, RequestId = brokenReq.RequestId, Path = brokenReq.Path,
+        Base64Content = "!!!not-valid-base64!!!"
+    });
+    Frame();
+    Check(errors.Count == 0 && HasText("图片解码失败"), "Invalid Base64 image crashed or hid decode error");
+    reopenedWorkspace.SelectFile(new("demo.cs", false, 13));
+    var demoReq = restoredCommands.OfType<ReadFileCommand>().Last();
+    reopenedWorkspace.Apply(new FileReadEvent
+    {
+        Sequence = 306, RequestId = demoReq.RequestId, Path = demoReq.Path,
+        TextContent = "class Demo {}"
+    });
+    Frame();
+    var fileEditor = Find(e => e.HasClass("dock-file-editor"));
+    var editorHeightAt900 = fileEditor.GetBoundingClientRect().Height;
+    window.Resize(new Size(1320, 680), 1);
+    Frame();
+    var editorHeightAt680 = Find(e => e.HasClass("dock-file-editor")).GetBoundingClientRect().Height;
+    window.Resize(options.Size, 1);
+    Frame();
+    Check(editorHeightAt900 > 320 && editorHeightAt680 > 0 && Math.Abs(editorHeightAt900 - editorHeightAt680) > 80,
+        $"CodeEditor height did not flex with pane: {editorHeightAt900} -> {editorHeightAt680}");
+
+    // 4. Escape dismisses an open ComposerTools menu before closing the right-dock file (after session switch).
+    Press("composer-model");
+    Check(Find(e => e.Id == "composer-model-query").IsAttached, "ComposerTools model menu did not open");
+    Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+    Check(!Elements(host.Root.RootElement).Any(e => e.Id == "composer-model-query") && reopenedWorkspace.File != null,
+        "First Escape closed dock file instead of dismissing ComposerTools menu");
+    Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+    Check(reopenedWorkspace.File == null, "Second Escape did not close right-dock file");
+
+    // 5. Sidebar session ExtensionMenu stays open across streaming refreshes (no AW1005, structural target equality).
+    reopenedWorkspace.Apply(new SessionListedEvent
+    {
+        Sequence = 307,
+        Sessions = [new("layout-b", "layout-b", alternate, now, 1, false)]
+    });
+    Press("workspace-toggle-sidebar");
+    Frame();
+    var layoutBRow = Find(e => e.HasClass("session-button") && e.TextContent?.Contains("layout-b") == true);
+    Click(layoutBRow, PointerButtons.Right);
+    var streamMenu = Find(e => e.Role == Role.Menu && e.GetAttribute("data-state") == "open");
+    reopenedWorkspace.Apply(new ItemAddedEvent
+    {
+        Sequence = 308, SessionId = "layout-b", TurnId = "stream-audit",
+        Item = new AssistantMessageItem { Id = "stream-audit-msg", At = now, Text = "streaming chunk", IsStreaming = true }
+    });
+    Frame();
+    Check(streamMenu.IsAttached && streamMenu.GetAttribute("data-state") == "open" && errors.Count == 0,
+        "Sidebar context menu dismissed or errored during streaming update");
+    Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+    var menuCloseTimer = System.Diagnostics.Stopwatch.StartNew();
+    while (streamMenu.IsAttached && menuCloseTimer.Elapsed < TimeSpan.FromSeconds(2)) { Thread.Sleep(10); Frame(); }
+    Check(!streamMenu.IsAttached, "Context menu did not close after Escape");
+    Press("workspace-toggle-sidebar");
+    Frame();
+
+    // 6. WorkspacePalette ignores ArrowDown during IME composition.
+    Shortcut(PhysicalKey.KeyK, primary);
+    Check(PaletteVisible(), "Command palette did not open");
+    var beforeIme = Find(e => e.HasClass("palette-current")).TextContent;
+    Click(Find(e => e.Id == "palette-query"));
+    window.HeadlessTextInput.Compose("shezhi");
+    Frame();
+    Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+    Check(Find(e => e.HasClass("palette-current")).TextContent == beforeIme,
+        "WorkspacePalette moved selection while IME was composing");
+    window.HeadlessTextInput.CancelComposition();
+    Frame();
+    Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+    Check(!PaletteVisible(), "Command palette did not close on Escape");
+
+    // 7. Passive TurnRail Tooltip overlay must actually mount and must not block global shortcuts.
+    reopenedWorkspace.Apply(new ItemAddedEvent
+    {
+        Sequence = 309, SessionId = "layout-b", TurnId = "stream-audit-2",
+        Item = new UserMessageItem { Id = "stream-audit-u2", At = now, Text = "第二轮提问" }
+    });
+    Press("workspace-toggle-dock");
+    Frame();
+    var railMark = Find(e => e.GetAttribute("data-turn-id") != null);
+    var railRect = railMark.GetBoundingClientRect();
+    var savedClock = host.Root.Clock;
+    var tipClock = new ManualUIClock();
+    host.Root.Clock = tipClock;
+    try
+    {
+        window.SendPointer(new RawPointerEvent(RawPointerEventType.Move, PointerType.Mouse, 1,
+            new Point(railRect.X + railRect.Width / 2, railRect.Y + railRect.Height / 2),
+            PointerButtons.None, PointerButtons.None, KeyModifiers.None, TimeSpan.Zero));
+        railMark.Focus();
+        Frame();
+        tipClock.Advance(TimeSpan.FromMilliseconds(350));
+        Frame();
+        Check(host.Root.Overlay.Layers.Any(l => Elements(l).Any(n =>
+            n.Role == Role.Tooltip || n.GetAttribute("data-slot")?.StartsWith("arc-tooltip", StringComparison.Ordinal) == true)),
+            "TurnRail Tooltip overlay did not mount before testing shortcut passthrough");
+        Shortcut(PhysicalKey.KeyK, primary);
+        Check(PaletteVisible(), "Mounted TurnRail Tooltip overlay blocked global shortcut");
+        Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+        Check(!PaletteVisible(), "Palette did not close after TurnRail Tooltip shortcut test");
+    }
+    finally
+    {
+        window.SendPointer(new RawPointerEvent(RawPointerEventType.Move, PointerType.Mouse, 1,
+            new Point(0, 0), PointerButtons.None, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(400)));
+        host.Root.Clock = savedClock;
+        Frame();
+    }
+    Press("workspace-toggle-dock");
+    Frame();
+
+    // 8. Archived session toolbar disables rename/branch and exposes 取消归档.
+    livePrefs.SaveArchive("layout-b", livePrefs.ArchiveFilter);
+    Frame();
+    Check(Find(e => e.HasClass("session-rename")).IsDisabled &&
+        Find(e => e.HasClass("session-branch")).IsDisabled &&
+        Elements(host.Root.RootElement).Any(e => e.HasClass("session-restore") && e.TextContent?.Contains("取消归档") == true),
+        "Archived session toolbar did not disable rename/branch or offer restore");
+    livePrefs.SaveArchive("layout-b", livePrefs.ArchiveFilter);
+    Frame();
+
+    // 9. ManagementPage dirty-form guard prompts before discarding unsaved edits on Esc and section switch.
+    Shortcut(PhysicalKey.Comma, primary);
+    var providerReq = restoredCommands.OfType<GetProviderConfigCommand>().Last();
+    reopenedWorkspace.Apply(new ProviderConfigEvent
+    {
+        Sequence = 310, RequestId = providerReq.RequestId, Config = config
+    });
+    Frame();
+    Fill("provider-url", "https://dirty.example.test/v1");
+    Press("provider-save");
+    var failedSaveReq = restoredCommands.OfType<UpdateProviderConfigCommand>().Last();
+    reopenedWorkspace.Apply(new ProviderConfigEvent
+    {
+        Sequence = 311, RequestId = failedSaveReq.RequestId, Config = config, Error = "保存失败"
+    });
+    Frame();
+    Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+    Check(Find(e => e.HasClass("admin-back")).IsAttached && HasText("未保存的修改"),
+        "Dirty ManagementPage lost dirty guard after a failed save");
+    Press("admin-keep-editing");
+    Check(!HasText("未保存的修改") && Find(e => e.Id == "provider-url").IsAttached,
+        "Keep editing did not dismiss discard prompt");
+    Press("admin-Appearance");
+    Check(HasText("未保存的修改"), "Dirty ManagementPage switched sections without prompting");
+    Press("admin-discard-changes");
+    Check(HasText("减少动态效果"), "Confirming discard did not navigate to target section");
+
+    // 10. Task-center dirty form must stay open (preserving draft) if engine disconnects and clears session.
+    Press("admin-Decisions");
+    var decReq = restoredCommands.OfType<ProjectMemoryCommand>().Last();
+    reopenedWorkspace.Apply(new ProjectMemoriesEvent { Sequence = 312, RequestId = decReq.RequestId, Workspace = alternate, Items = [] });
+    Frame();
+    Press("decision-new");
+    Fill("decision-title", "断线保留草稿");
+    reopenedWorkspace.ConfigureConnection(false, "连接中断");
+    reopenedWorkspace.Deselect();
+    Frame();
+    Check(Find(e => e.Id == "decision-title").IsAttached && HasText("未保存草稿已保留"),
+        "Disconnect closed ManagementPage and discarded unsaved decision draft");
+    reopenedWorkspace.ConfigureConnection(true, "已连接");
+    OpenLayoutSession("layout-b");
+    Frame();
+    Press("admin-back");
+    Check(HasText("未保存的修改"), "Dirty decision did not prompt before leaving ManagementPage");
+    Press("admin-discard-changes");
+    Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("admin-back")), "ManagementPage did not return to workspace");
+}
+CheckAuditRegressions();
 Tab("terminal");
 Press("dock-start-terminal");
 Check(processes.Last().IsRunning, "Terminal missing before window close");
@@ -3537,4 +3752,16 @@ static void Check(bool condition, string reason)
 sealed class DecisionTestTime(ManualUIClock clock) : TimeProvider
 {
     public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch + clock.Now;
+}
+
+sealed class TestReducedMotionPreference : IReducedMotionPreference
+{
+    public bool PrefersReducedMotion { get; private set; }
+    public event Action<bool>? PrefersReducedMotionChanged;
+    public void Set(bool reduced)
+    {
+        if (PrefersReducedMotion == reduced) return;
+        PrefersReducedMotion = reduced;
+        PrefersReducedMotionChanged?.Invoke(reduced);
+    }
 }
