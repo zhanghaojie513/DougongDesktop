@@ -657,11 +657,12 @@ internal sealed class WindowsConPtySession : IPtySession
     private readonly object _writeLock = new();
     private readonly object _eventLock = new();
     private readonly Thread _readThread;
+    private readonly EventWaitHandle _processExit;
+    private readonly RegisteredWaitHandle _exitWait;
     private Action<byte[]>? _outputReceived;
     private List<byte[]>? _earlyOutput;
     private Action<int>? _exited;
     private int _closed;
-    private int _exitedSignaled;
     private int? _exitCode;
 
     public string ShellName { get; }
@@ -703,7 +704,7 @@ internal sealed class WindowsConPtySession : IPtySession
             lock (_eventLock)
             {
                 _exited += value;
-                if (value is not null && _exitCode is { } code && Volatile.Read(ref _exitedSignaled) != 0)
+                if (value is not null && _exitCode is { } code)
                     alreadyExited = code;
             }
 
@@ -738,6 +739,15 @@ internal sealed class WindowsConPtySession : IPtySession
             IsBackground = true,
             Name = "pty-read-conpty",
         };
+        // ConPTY can keep its output pipe open after the shell exits. Observe the
+        // process directly so the terminal can release the console even without EOF.
+        _processExit = new EventWaitHandle(false, EventResetMode.AutoReset)
+        {
+            SafeWaitHandle = new SafeWaitHandle(processHandle, ownsHandle: true)
+        };
+        _exitWait = ThreadPool.RegisterWaitForSingleObject(_processExit,
+            static (state, _) => ((WindowsConPtySession)state!).ProcessExited(),
+            this, Timeout.Infinite, executeOnlyOnce: true);
         _readThread.Start();
     }
 
@@ -902,12 +912,17 @@ internal sealed class WindowsConPtySession : IPtySession
         {
             // 关闭管道导致的 IOException 属正常退出路径。
         }
-        finally
+    }
+
+    private void ProcessExited()
+    {
+        int code;
+        lock (_eventLock)
         {
-            _ = WaitForSingleObject(_processHandle, 1000);
-            var code = GetExitCodeProcess(_processHandle, out var exit) ? (int)exit : 0;
-            SignalExited(code);
+            if (Volatile.Read(ref _closed) != 0) return;
+            code = GetExitCodeProcess(_processHandle, out var exit) ? (int)exit : -1;
         }
+        SignalExited(code);
     }
 
     public void Dispose()
@@ -928,7 +943,11 @@ internal sealed class WindowsConPtySession : IPtySession
 
         var code = GetExitCodeProcess(_processHandle, out var exit) ? (int)exit : 0;
         CloseHandle(_threadHandle);
-        CloseHandle(_processHandle);
+        lock (_eventLock)
+        {
+            _exitWait.Unregister(null);
+            _processExit.Dispose();
+        }
         SignalExited(code);
     }
 
@@ -950,11 +969,13 @@ internal sealed class WindowsConPtySession : IPtySession
 
     private void SignalExited(int code)
     {
-        _exitCode = code;
-        if (Interlocked.Exchange(ref _exitedSignaled, 1) != 0) return;
-
         Action<int>? handler;
-        lock (_eventLock) handler = _exited;
+        lock (_eventLock)
+        {
+            if (_exitCode.HasValue) return;
+            _exitCode = code;
+            handler = _exited;
+        }
         handler?.Invoke(code);
     }
 
