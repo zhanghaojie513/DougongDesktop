@@ -65,8 +65,42 @@ internal sealed class ChatEvolution : IAsyncDisposable
             bool requireGraph = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_REQUIRE_GRAPH") == "1";
             var recovery = Load<HarnessTaskEvaluation>(Environment.GetEnvironmentVariable("DOUGONG_PROJECT_RECOVERY_HISTORY"));
             bool requireOpen = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_REQUIRE_OPEN") == "1";
+            var independent = Environment.GetEnvironmentVariable("DOUGONG_INDEPENDENT_CASES");
+            var pin = Environment.GetEnvironmentVariable("DOUGONG_INDEPENDENT_SHA256");
+            if (!string.IsNullOrEmpty(independent) || !string.IsNullOrEmpty(pin))
+            {
+#if DOUGONG_CONSENSUS_PREVIEW
+                if (!requireOpen || !synthesize || requireGraph || traces == null || witnesses == null ||
+                    recovery == null || evidence != null || string.IsNullOrWhiteSpace(independent) ||
+                    !Path.IsPathFullyQualified(independent) || new FileInfo(independent).Length > 16777216 ||
+                    string.IsNullOrWhiteSpace(pin)) throw new InvalidDataException();
+                var independentCatalog=HarnessProjectCatalog.WithIndependentScoring(projects,File.ReadAllBytes(independent),pin,
+                        structuralReview: Environment.GetEnvironmentVariable("DOUGONG_STRUCTURAL_REVIEW") == "1");
+                var experience=Environment.GetEnvironmentVariable("DOUGONG_REPAIR_EXPERIENCE");
+                var approved=Environment.GetEnvironmentVariable("DOUGONG_REPAIR_SHA256");
+                if (experience!=null || approved!=null)
+                {
+                    if (experience==null || !Path.IsPathFullyQualified(experience) || new FileInfo(experience).Length>1048576 ||
+                        string.IsNullOrEmpty(approved)) throw new InvalidDataException("Invalid repair experience.");
+                    independentCatalog=projects.All(p=>p.Files.Count==2)
+                        ? independentCatalog.WithModuleRepairs(File.ReadAllBytes(experience),approved)
+                        : independentCatalog.WithRepairExperience(File.ReadAllBytes(experience),approved);
+                }
+                return independentCatalog.WithVerifiedToolFlow(traces,witnesses).WithRecoveryHistory(recovery);
+#else
+                throw new InvalidDataException("Independent scoring needs the SDK preview.");
+#endif
+            }
             if (requireOpen != projects.Any(p => p.OpenVerifier != null))
                 throw new InvalidDataException("Explicit differential verifier mode required.");
+#if DOUGONG_CONSENSUS_PREVIEW
+            // Isolated diagnostics have no grading service or promotion path.
+            if (requireOpen && ConsensusMode && !requireGraph && !synthesize && traces == null &&
+                evidence == null && witnesses == null && recovery == null &&
+                Environment.GetEnvironmentVariable("DOUGONG_PROJECT_REPAIR") == "1" &&
+                projects.All(p => p.Tests.Length == 0 && p.OpenVerifier?.Consensus != null))
+                return new HarnessProjectCatalog(projects);
+#endif
             if (requireOpen || requireGraph || witnesses != null || recovery != null)
             {
                 if (!synthesize || traces == null || witnesses == null)
@@ -101,6 +135,7 @@ internal sealed class ChatEvolution : IAsyncDisposable
         }
         catch(Exception ex){ Warn(ex.GetType().Name);return null; }
     });
+    private static bool ConsensusMode => Environment.GetEnvironmentVariable("DOUGONG_PROJECT_CONSENSUS") == "1";
     internal static string EditScope => Authoring.Value!=null ? "author-verifier" : Projects.Value != null ? "code-project" : "code-edit";
     private static readonly Lazy<HarnessEditCatalog?> Catalog = new(() =>
     {
@@ -113,8 +148,27 @@ internal sealed class ChatEvolution : IAsyncDisposable
         }
         catch (Exception ex) { Warn("Edit manifest: " + ex.GetType().Name); return null; }
     });
-    internal static string? EditIdentity(string key) => Authoring.Value is {} requests ?
-        ChatStatistics.Hash("author-v1/"+key+JsonSerializer.Serialize(requests)) : Projects.Value is { } p
+#if DOUGONG_CONSENSUS_PREVIEW
+    private static readonly Lazy<RepositoryRepair?> Repository = new(() =>
+    {
+        var file=Environment.GetEnvironmentVariable("DOUGONG_REPOSITORY_BATCH");
+        var pin=Environment.GetEnvironmentVariable("DOUGONG_REPOSITORY_SHA256");
+        if(string.IsNullOrEmpty(file) || string.IsNullOrEmpty(pin) ||
+            Environment.GetEnvironmentVariable("DOUGONG_CHAT_QUALITY")!="1") return null;
+        try
+        {
+            if(!Path.IsPathFullyQualified(file) || new FileInfo(file).Length>4194304) return null;
+            return new RepositoryRepair(File.ReadAllBytes(file),pin);
+        }
+        catch(Exception e) { Warn("Repository batch: "+e.GetType().Name); return null; }
+    });
+#endif
+    internal static string? EditIdentity(string key) =>
+#if DOUGONG_CONSENSUS_PREVIEW
+        Repository.Value is {} repository ? ChatStatistics.Hash("repository-v1/"+key+repository.Digest) :
+#endif
+        Authoring.Value is {} requests ?
+        ChatStatistics.Hash((ConsensusMode ? "consensus-v1/" : "author-v1/")+key+JsonSerializer.Serialize(requests)) : Projects.Value is { } p
         ? ChatStatistics.Hash("project-v1/"+key+p.Digest) : Catalog.Value is { } c ? ChatStatistics.Hash("edit-v1/"+key+c.Digest) : null;
     internal static bool JsonEnabled => Environment.GetEnvironmentVariable("DOUGONG_DAILY_JSON_REPLAY") == "1"
         && Environment.GetEnvironmentVariable("DOUGONG_CHAT_QUALITY") != "0";
@@ -242,6 +296,12 @@ internal sealed class ChatEvolution : IAsyncDisposable
             var input = request.UserInput[(reserved ? Reserve.Length : explicitLive ? Live.Length : 0)..];
             var development = input.StartsWith(EditPrefix,StringComparison.Ordinal);
             HarnessExample? task = null;
+#if DOUGONG_CONSENSUS_PREVIEW
+            if (development && edit!=null && request.History.Count==0 && !reserved && !explicitLive &&
+                Repository.Value!=null && Regex.IsMatch(input[EditPrefix.Length..],@"\A@repository/(baseline|candidate|active|preflight|binding|scope)/[a-z][a-z0-9-]{0,62}\z"))
+                task=new HarnessExample(input[EditPrefix.Length..],input,"{}");
+            else
+#endif
             if (development && edit!=null && request.History.Count==0 && !reserved && !explicitLive &&
                 Authoring.Value is {} requests && requests.Any(r=>input==EditPrefix+"@author/"+r.Id))
                 task=new HarnessExample(input[EditPrefix.Length..],input,"{}");
@@ -353,6 +413,34 @@ internal sealed class ChatEvolution : IAsyncDisposable
         try
         {
             model.Current.Value = capture;
+#if DOUGONG_CONSENSUS_PREVIEW
+            if(editing && item.Key.StartsWith("@repository/",StringComparison.Ordinal) && Repository.Value is {} repo)
+            {
+                var parts=item.Key.Split('/');
+                var scoped=parts[1]=="scope";
+                var binding=scoped || parts[1]=="binding";
+                var normalize=binding || parts[1]=="preflight";
+                var reuse=normalize || parts[1]=="candidate";
+                var destination=Path.Combine(root,"repository");
+                if(parts[1]=="active")
+                {
+                    var folder=Environment.GetEnvironmentVariable("DOUGONG_REPOSITORY_POLICY_STORE");
+                    if(string.IsNullOrEmpty(folder) || !Path.IsPathFullyQualified(folder) || !Directory.Exists(folder))
+                        throw new InvalidDataException("No repository policy store configured.");
+                    var store=new HarnessBundleStore(folder);
+                    var active=await store.GetActiveAsync("repository-repair",ct) ?? throw new InvalidDataException("No active repository policy.");
+                    var policy=await store.ReadAsync(active.Version,ct);
+                    (reuse,normalize,binding)=RepositoryCampaign.ReadSettings(policy,repo.Digest);
+                    scoped=RepositoryCampaign.UsesScope(policy,repo.Digest);
+                    destination=Path.Combine(root,"repository-active",active.Version.ContentHash);
+                }
+                if(parts[1]=="preflight")destination=Path.Combine(root,"repository-preflight");
+                if(parts[1]=="binding")destination=Path.Combine(root,"repository-binding");
+                if(parts[1]=="scope")destination=Path.Combine(root,"repository-scope");
+                var run=await repo.RunAsync(parts[2],reuse,destination,model,Meter,ct,normalize,binding,scoped);
+                return ($"仓库任务 {run.Id}，隔离检查结果 {run.Validation.Outcome}。没有修改原仓库。",run.Bills.Sum());
+            }
+#endif
             if (editing && item.Key.StartsWith("@receipt/",StringComparison.Ordinal) && Projects.Value is {} receiptCatalog)
                 return (receipts?.Recover(root,item.Key["@receipt/".Length..],receiptCatalog,ct) ?? "未授权或回执核验失败。",null);
             if(editing && item.Key.StartsWith("@repair/",StringComparison.Ordinal) && Projects.Value is {} catalog)
@@ -364,6 +452,11 @@ internal sealed class ChatEvolution : IAsyncDisposable
                 var fix=await catalog.RepairAsync(id,model,ct);
                 await using var file=File.Open(path,FileMode.CreateNew);
                 await JsonSerializer.SerializeAsync(file,fix,cancellationToken:ct);
+#if DOUGONG_CONSENSUS_PREVIEW
+                if (fix.Regressions > 0) return ($"检测到 {fix.Regressions} 条行为退步，已拒绝补丁。",fix.Tokens);
+                if (!fix.HasIndependentTests && fix.Replacement != null)
+                    return ("补丁通过自主检查，缺少独立评分，仅供审阅，禁止晋级。",fix.Tokens);
+#endif
                 return (fix.Replacement != null ? "补丁已通过差分检查，待独立验收。" :
                     fix.FailedBefore == 0 ? "未发现差分错误。" : "补丁未通过，保留原文件。",fix.Tokens);
             }
@@ -374,6 +467,32 @@ internal sealed class ChatEvolution : IAsyncDisposable
                 Directory.CreateDirectory(dir);
                 var output=Path.Combine(dir,task.Id+".json");
                 if(File.Exists(output))return ("验证器已生成。",null);
+                if (ConsensusMode)
+                {
+#if DOUGONG_CONSENSUS_PREVIEW
+                    var saved = Environment.GetEnvironmentVariable("DOUGONG_PROJECT_CALIBRATION");
+                    HarnessOpenVerifier verifier;
+                    if (string.IsNullOrEmpty(saved)) verifier = await HarnessConsensus.GenerateAsync(task,model,ct);
+                    else
+                    {
+                        var input = Path.Combine(saved,task.Id+".json");
+                        if (!Path.IsPathFullyQualified(saved) || new FileInfo(input).Length > 524288)
+                            throw new InvalidDataException();
+                        var draft = JsonSerializer.Deserialize<HarnessOpenVerifier>(await File.ReadAllBytesAsync(input,ct))!;
+                        verifier = await HarnessConsensus.ResolveAsync(task,draft,model,ct);
+                    }
+                    var witnesses = verifier.Consensus!;
+                    await using var file = File.Open(output,FileMode.CreateNew);
+                    await JsonSerializer.SerializeAsync(file,verifier,cancellationToken:ct);
+                    long Usage(HarnessConsensus x) => x.Direct.Tokens+x.Alternative.Tokens+x.Predicate.Tokens+(x.TieBreaker?.Tokens ?? 0);
+                    var used = string.IsNullOrEmpty(saved) ? verifier.Program.Tokens+Usage(witnesses)+
+                        (verifier.PriorConsensus == null ? 0 : Usage(verifier.PriorConsensus)) :
+                        witnesses.TieBreaker?.Tokens ?? 0;
+                    return ("已生成待验证的多路验证器。",used);
+#else
+                    return ("无参考验证需要启用对应的 SDK 预览构建。",null);
+#endif
+                }
                 var program=await HarnessOpenVerifier.GenerateAsync(task,model,ct);
                 await using var dest=File.Open(output,FileMode.CreateNew);
                 await JsonSerializer.SerializeAsync(dest,program,cancellationToken:ct);

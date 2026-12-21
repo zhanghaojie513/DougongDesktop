@@ -31,6 +31,7 @@
 
   <!-- Preview packages are local to the explicit staging build. -->
   <PropertyGroup Condition="'$(DougongUseDailyFeed)' == 'true'">
+    <DefineConstants>$(DefineConstants);DOUGONG_CONSENSUS_PREVIEW</DefineConstants>
     <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);$(MSBuildThisFileDirectory)artifacts/daily-feed</RestoreAdditionalProjectSources>
   </PropertyGroup>
 </Project>

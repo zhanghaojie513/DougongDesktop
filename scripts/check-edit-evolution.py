@@ -37,7 +37,7 @@ def test(home, server, mode):
         env['DOUGONG_PROJECT_AUTHOR']=str(manifest)
         if mode!='invalid-author':env['DOUGONG_EDIT_MANIFEST']=''
         if mode=='disabled-author':env['DOUGONG_CHAT_QUALITY']='0'
-    if mode in ('projects','both','synthesis','invalid-tools','invalid-links','invalid-graph','invalid-recovery','invalid-open'):
+    if mode in ('projects','both','synthesis','invalid-tools','invalid-links','invalid-graph','invalid-recovery','invalid-pin','invalid-open'):
         probe = dict(Module='left.js',Input=1,Expected=2)
         project = dict(Id='test-case',Requirement='Compute values',
                        Files={'left.js':'function left(x){return x}', 'right.js':'function right(x){return x}'},
@@ -53,6 +53,8 @@ def test(home, server, mode):
         env['DOUGONG_PROJECT_MANIFEST']=str(manifest)
         if mode=='invalid-graph':
             env['DOUGONG_PROJECT_REQUIRE_GRAPH']='1'
+        if mode=='invalid-pin':
+            env['DOUGONG_INDEPENDENT_SHA256']='0'*64
         if mode=='invalid-open':
             env['DOUGONG_PROJECT_REQUIRE_OPEN']='1'
         if mode=='invalid-recovery':
@@ -67,7 +69,7 @@ def test(home, server, mode):
             traces=home/'tools.json'
             traces.write_text('[]')
             env['DOUGONG_PROJECT_TOOL_HISTORY']=str(traces)
-        if mode in ('projects','synthesis','invalid-tools','invalid-links','invalid-graph','invalid-recovery','invalid-open'):
+        if mode in ('projects','synthesis','invalid-tools','invalid-links','invalid-graph','invalid-recovery','invalid-pin','invalid-open'):
             env['DOUGONG_EDIT_MANIFEST']=''
     with patch.dict(os.environ, env), launch(home, server) as port:
         label='Unknown.cs' if mode=='on' else 'Example.cs'
@@ -90,7 +92,7 @@ if __name__ == '__main__':
     with http.server.ThreadingHTTPServer(('127.0.0.1',0), Model) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            for mode in ['author','invalid-author','disabled-author','off','invalid','on','both','projects','synthesis','invalid-tools','invalid-links','invalid-graph','invalid-recovery','invalid-open']:
+            for mode in ['author','invalid-author','disabled-author','off','invalid','on','both','projects','synthesis','invalid-tools','invalid-links','invalid-graph','invalid-recovery','invalid-pin','invalid-open']:
                 with tempfile.TemporaryDirectory() as tmp:
                     test(Path(tmp),server,mode)
         finally:

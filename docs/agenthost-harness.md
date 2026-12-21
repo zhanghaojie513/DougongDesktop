@@ -186,3 +186,43 @@ SDK 从公开样例或受限需求语句推断单跳组合，在 boundaries/ 记
 3. 在新会话输入 `开发验收：@receipt/<evidenceId>`。宿主核对前台反馈、执行记录、绑定和输出摘要，重新运行公开、独立和差分检查，再交由 SDK 校验工具轨迹及回执摘要。只有全部匹配才返回原件。不会重发工具调用、改写评分或触发晋级。
 
 2026-12-18 隔离实测中，开放式验证器生成覆盖 `diamond` 与 `run-length-encoding` 两道新题；主评测两题提交代码均通过全部公开与差分检查，但因模型转述回执与原件不一致判失败，授权后通过 `@receipt/<evidenceId>` 均只读恢复原件（哈希与原始工具结果一致，未授权请求被拒）。独立修复验收中 `say` 由 13/17 提升至 17/17，`transpose` 补丁未通过检查被拦截，`isbn-verifier` 维持 19/19。
+
+### 无参考实现的诊断预览
+
+在相邻 SDK 仓库使用新版源码时，以 `bash scripts/stage-daily-sdk.sh` 构建本机预览。正式 alpha.8 不提供此功能。仅在隔离的 AgentHost 中使用，启用聊天质量与采集，设置 `DOUGONG_PROJECT_CONSENSUS=1`。
+
+1. 将 `DOUGONG_PROJECT_AUTHOR` 指向仅含 Id、Requirement、Examples 的 JSON 数组绝对路径。新会话输入 `开发验收：@author/<id>`。每题最多 8 次模型请求，生成器和验证程序保存在本机 service 目录下的 verifiers 中。
+2. 关闭作者进程，将对应 JSON 作为项目的 OpenVerifier，保留空 Oracle。纯诊断时将 Tests 设为 []。重新启动独立宿主，清除作者、历史、依赖与合成配置，设置 `DOUGONG_PROJECT_MANIFEST` 为清单绝对路径、`DOUGONG_PROJECT_REQUIRE_OPEN=1`、`DOUGONG_PROJECT_REPAIR=1`。新会话输入 `开发验收：@repair/<id>`。
+3. 在 repairs 目录检查原文件摘要、退步数和建议代码。无独立评分的补丁仅供审阅。不得用同模型的共识代替晋级验收。含独立评分的任务仍走原有轨迹和依赖校验。
+
+### 独立评分预览
+
+沿用独立的预览 AgentHost 和项目合成入口，开启聊天质量、采集、DOUGONG_PROJECT_REQUIRE_OPEN 与 DOUGONG_PROJECT_SYNTHESIS。保持工具历史、依赖见证及恢复历史配置。将 DOUGONG_PROJECT_MANIFEST 指向公开任务文件，关闭作者、关系历史和状态图模式。
+
+另外设置 DOUGONG_INDEPENDENT_CASES 为独立结果文件绝对路径，DOUGONG_INDEPENDENT_SHA256 为预先批准的文件 SHA-256 大写十六进制值。批准值应保存在模型不可写的启动配置中。每个项目的 Tests 为空。独立文件的每条记录包含 Id、Source、Requirement、Cases。每题前两条公开，随后六条可提供反馈，剩余至少四条独立评分。证据缺失、冲突或被改写时拒绝加载，不回退到模型自评。
+
+在新会话中先用“预留验收：开发验收：任务名”登记两个保留任务，再以“开发验收：任务名”运行十个不同开发任务。达到失败窗口后服务自动配对。通过门槛仅晋级本机隔离的 Harness 版本。原始评分、回放数据和备份均留在本机。正式 alpha.8 构建不支持此入口。
+
+在上述独立评分预览中设置 `DOUGONG_STRUCTURAL_REVIEW=1` 可启用 SDK 的结构检查和精简重试反馈。候选工作流仅在首次提交被拒后允许一次更正。长输入和输出可能只显示片段，偏移量按 JSON 字符串计算。不得据此推断完整用例已通过。工具回执仍需包含完整源码，独立评分用例不会发送给模型。切换 SDK 版本时使用独立的预览目录，避免混用不同版本的反馈。
+
+局部修复预览需要在上述配置中同时设置 `DOUGONG_REPAIR_EXPERIENCE`（历史摘要绝对路径）和 `DOUGONG_REPAIR_SHA256`（经批准的大写 SHA-256），并使用包含 WithRepairExperience 的本地 SDK 预览包。缺少任一值、摘要不符或任务重叠时拒绝加载。历史输入应来自已结束的其他批次。SDK 在提交前按已记账用量收紧生成上限，首次拒绝后允许用唯一文本片段替换。边界记录中的 repairMatches、limits 和 localEdit 分别表示匹配条数、请求输出上限和是否尝试局部修改。是否通过以执行评分为准。日常配置不默认启用。
+
+### P0 预检与诊断记录
+
+本地预览版 AgentHost 经上述独立评分入口加载 SDK，无需更换日常桌面实例。模型只能看到当前公开输入、受限的修复建议和重试反馈。首次被拒时，SDK 会在隔离环境中验证单处改动。只有能修复全部共享失败且保持原先通过项的唯一补丁才返回给模型，是否提交仍由模型决定。私有验收继续在提交后执行。
+
+在独立预览目录的服务根目录下，attempts 保存评分前的请求与提交快照，boundaries 保存共享检查和重试信息，executions 保存结果，projects 保存已提交代码。按同一 evidenceId 关联。interrupted 保存宿主仍能落盘的异常记录。原始响应和代码可能含敏感信息，不应上传整个配置目录或将完整日志作为下一轮模型输入。跨批只使用经过筛选的历史摘要与单独保管的摘要值。
+
+### P1 双文件经验复用（本机预览）
+
+在显式启用本地 SDK 预览的 AgentHost 上，独立评分项目清单全部为双文件并启用 `DOUGONG_STRUCTURAL_REVIEW=1` 时，`DOUGONG_REPAIR_EXPERIENCE` 和 `DOUGONG_REPAIR_SHA256` 指向经审核的模块经验文件及其固定摘要。单文件仍使用原数值经验格式。两种格式不可混用。工具历史、来源见证和恢复历史继续必需。
+
+模块经验含历史源码，宿主必须确认允许将匹配函数交给模型，不能直接导入日常用户会话。SDK 在检查项目和首次拒绝后验证候选，保留已通过的提交文件。模型仍要显式提交两份代码。查看隔离实例的 boundaries 中的 draftDigest 和 draftMatched 可区分给出建议与逐字采用。晋级只由独立评测决定。日常实例和默认 alpha.8 配置未变。
+
+## 仓库修复预览
+
+隔离预览实例通过 DOUGONG_REPOSITORY_BATCH 与 DOUGONG_REPOSITORY_SHA256 固定可信清单和摘要。开发验收入口使用 `@repository/baseline/<id>` 或 `@repository/candidate/<id>`。候选在 SDK 内对模型返回的行范围执行结构预检。原始请求与隔离补丁分别保存，检查结果不回传模型。ReviewReady 只表示可以审阅。Avro 保留集超出耗时门槛，日常实例未启用。
+
+同一预览环境可以通过 DOUGONG_REPOSITORY_POLICY_STORE 指向独立策略库的绝对路径。新会话的 `@repository/active/<id>` 固定读取活动版本并验证清单摘要，证据按活动版本分目录。第二批已在本机策略库晋级，后续迁移未通过。`@repository/preflight/<id>` 单独试用迁移后的参数修复，证据与正式候选隔离。两个入口都不写回源仓库。
+
+`@repository/binding/<id>` 在参数预检后增加 SDK 绑定检查，证据写入独立的 repository-binding 目录。`@repository/active/<id>` 校验清单摘要后按策略版本读取经验复用、参数预检及绑定检查设置。Thrift 的隔离策略库已晋级至第 2 版，但迁移未通过，未切换日常配置。
