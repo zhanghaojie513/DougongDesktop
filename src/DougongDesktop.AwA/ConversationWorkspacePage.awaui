@@ -60,7 +60,11 @@
                             @if (group.Name.Length > 0)
                             {
                                 <ExtensionMenu Extensions="@Extensions" Target="@group.Target">
-                                    <Button Class="workspace-group" Variant="ButtonVariant.Ghost" @onclick="() => ToggleGroup(group.Path)">@group.Label</Button>
+                                    <Button AsChild="true" Class="workspace-group" Variant="ButtonVariant.Ghost" @onclick="() => ToggleGroup(group.Path)">
+                                        <div style="width: 100%; min-width: 0; max-width: 100%; overflow: hidden; justify-content: flex-start;">
+                                            <text class="group-label">@group.Label</text>
+                                        </div>
+                                    </Button>
                                 </ExtensionMenu>
                             }
                             @if (!group.Closed)
@@ -343,7 +347,7 @@
     .stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
     .editor-choices { display: flex; flex-direction: column; max-height: 300px; overflow-y: auto; gap: 6px; }
     .recent-list { display: flex; flex-direction: column; max-height: 132px; overflow-y: auto; }
-    .workspace-group { width: 100%; min-width: 0; max-width: 100%; justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; }
+    .group-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .recent-folder { justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; }
     .session-list { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; }
     .conversation { width: 100%; height: 100%; display: flex; flex-direction: column; min-width: 0; min-height: 0; }

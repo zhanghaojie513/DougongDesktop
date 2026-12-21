@@ -44,7 +44,7 @@ var desktop = new WorkspaceDesktop
     {
         terminals.Add(options);
         var process = OperatingSystem.IsWindows()
-            ? PtySessionFactory.Start(options with { Shell = "cmd.exe", Arguments = ["/d", "/k", "echo ready"] })
+            ? PtySessionFactory.Start(options with { Shell = "cmd.exe", Arguments = ["/d", "/k", "cd > .terminal-cwd"] })
             : PtySessionFactory.Start(options with { Shell = "/bin/sh", Arguments = ["-c", "pwd -P > .terminal-cwd; read value; exit 7"] });
         processes.Add(process);
         return process;
@@ -2601,11 +2601,15 @@ Click(WorkspaceMenuRow("在应用中打开"));
 Click(WorkspaceMenuRow("测试应用"));
 Check(openedFolders.Single() == ("app", localFeed) && workspace.Workspace == alternate && workspace.Current == null,
     "Session application submenu opened the active directory or switched sessions");
-var parentName = Path.GetFileName(localFeed);
+// Exercise a name wider than the sidebar regardless of the platform's temporary directory format.
+const string parentName = "dougong-headless-long-workspace-name-0123456789";
+app.Preferences.EditWorkspace(localFeed, parentName, workspace.Workspace, workspace.Sessions);
 Press("session-mode");
 var parentGroup = GroupNamed(parentName);
 var groupBounds = parentGroup.GetBoundingClientRect();
 var sidebarBounds = Find(e => e.Id == "workspace-sidebar").GetBoundingClientRect();
+Check(groupBounds.Width > 0 && groupBounds.X >= sidebarBounds.X && groupBounds.Right <= sidebarBounds.Right,
+    $"Workspace group escaped sidebar: group={groupBounds}, sidebar={sidebarBounds}");
 Click(parentGroup);
 Check(!HasText("父目录会话") && HasText("子目录会话"),
     $"Grouped collapse failed: parent={HasText("父目录会话")}, child={HasText("子目录会话")}, mode={app.Preferences.ListMode}, " +
@@ -2764,8 +2768,12 @@ Press("terminal-stop");
 Press("terminal-confirm");
 Frame();
 Check(!childTerminal.Running && HasText("终端已停止") && processes[1].IsRunning, "Stop affected another terminal");
+var cmdReady = Path.Combine(subdir, ".terminal-cwd");
+if (OperatingSystem.IsWindows()) File.Delete(cmdReady);
 Press("dock-start-terminal");
 Check(childTerminal.Running && terminals.Count == 4, "Restart from stopped state failed");
+if (OperatingSystem.IsWindows())
+    Check(SpinWait.SpinUntil(() => File.Exists(cmdReady), 4000), "cmd.exe failed to start in the selected directory");
 childTerminal.Write(System.Text.Encoding.UTF8.GetBytes(OperatingSystem.IsWindows() ? "exit 7\r" : "done\r"));
 var exitWait = System.Diagnostics.Stopwatch.StartNew();
 while (!HasText("终端已退出（7）") && exitWait.ElapsedMilliseconds < 5000) { Thread.Sleep(10); Frame(); }
