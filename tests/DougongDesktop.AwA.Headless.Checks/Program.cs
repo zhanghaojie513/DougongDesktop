@@ -2601,11 +2601,15 @@ Click(WorkspaceMenuRow("在应用中打开"));
 Click(WorkspaceMenuRow("测试应用"));
 Check(openedFolders.Single() == ("app", localFeed) && workspace.Workspace == alternate && workspace.Current == null,
     "Session application submenu opened the active directory or switched sessions");
-var parentName = Path.GetFileName(localFeed);
+// Exercise a name wider than the sidebar regardless of the platform's temporary directory format.
+const string parentName = "dougong-headless-long-workspace-name-0123456789";
+app.Preferences.EditWorkspace(localFeed, parentName, workspace.Workspace, workspace.Sessions);
 Press("session-mode");
 var parentGroup = GroupNamed(parentName);
 var groupBounds = parentGroup.GetBoundingClientRect();
 var sidebarBounds = Find(e => e.Id == "workspace-sidebar").GetBoundingClientRect();
+Check(groupBounds.Width > 0 && groupBounds.X >= sidebarBounds.X && groupBounds.Right <= sidebarBounds.Right,
+    $"Workspace group escaped sidebar: group={groupBounds}, sidebar={sidebarBounds}");
 Click(parentGroup);
 Check(!HasText("父目录会话") && HasText("子目录会话"),
     $"Grouped collapse failed: parent={HasText("父目录会话")}, child={HasText("子目录会话")}, mode={app.Preferences.ListMode}, " +
