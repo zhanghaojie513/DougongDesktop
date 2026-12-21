@@ -410,7 +410,7 @@ macOS arm64 的 NativeAOT 发布在现有 IPC 的反射 JSON 序列化处报 `IL
 macOS 在导航完成时可能尚未提供标题，见 [AwAUI #59](https://github.com/AwAUI/AwAUI/issues/59)。应用在该平台额外读取一次页面标题，核对控制器实例和导航版本后再更新。没有持续轮询网页脚本，后续动态标题更新依赖后端事件。
 
 - AwAUI.Headless 使用 HeadlessWebViewBackend 和事件回调，覆盖延迟初始化、停止、失败重试、HTTP 503、进程退出、地址草稿、重定向和危险地址拦截。
-- macOS 运行 `bash scripts/check-awaui-webview-macos.sh`。本地 HTTP 服务保持慢请求，确认停止已关闭连接，再用 302 跳转和两页历史验证标题及前进后退。Windows 与 Linux 使用相同的原生测试入口，新增浏览器场景尚未在这两个平台实跑。
+- macOS 运行 `bash scripts/check-awaui-webview-macos.sh`。本地 HTTP 服务保持慢请求，确认停止已关闭连接，再用 302 跳转和两页历史验证标题及前进后退。Windows 和 Linux 使用同一原生测试入口，结果及待测项见[跨平台验收矩阵](awaui-parity.md#跨平台验收矩阵)。
 
 ## 审批与提问快捷键及回合计时
 
