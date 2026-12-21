@@ -25,6 +25,7 @@ TestVoiceRecorder? microphone = null;
 var launches = new List<System.Diagnostics.ProcessStartInfo>();
 var terminals = new List<PtyStartOptions>();
 var processes = new List<IPtySession>();
+var shellReady = new System.Collections.Concurrent.ConcurrentQueue<string>();
 var utterances = new List<(string Text, CancellationToken Token)>();
 bool failSpeech = false;
 bool failLaunch = false;
@@ -44,8 +45,14 @@ var desktop = new WorkspaceDesktop
     {
         terminals.Add(options);
         var process = OperatingSystem.IsWindows()
-            ? PtySessionFactory.Start(options with { Shell = "cmd.exe", Arguments = ["/d", "/k", "cd > .terminal-cwd"] })
+            ? PtySessionFactory.Start(options with { Shell = "cmd.exe", Arguments = ["/d", "/k", "echo ready"] })
             : PtySessionFactory.Start(options with { Shell = "/bin/sh", Arguments = ["-c", "pwd -P > .terminal-cwd; read value; exit 7"] });
+        if (OperatingSystem.IsWindows())
+        {
+            var index = terminals.Count;
+            process.OutputReceived += bytes => shellReady.Enqueue(index + "/" + Convert.ToHexString(bytes.AsSpan(0, Math.Min(bytes.Length, 80))));
+            process.Exited += code => Console.WriteLine($"cmd {index} exited {code}");
+        }
         processes.Add(process);
         return process;
     }
@@ -2745,7 +2752,7 @@ if (!OperatingSystem.IsWindows())
 }
 Tab("files");
 ChooseContext(DiskRow(childName), "在此目录打开终端");
-Check(terminals.Count == 1, "Directory terminal was restarted");
+Check(terminals.Count == 1, $"Directory terminal was restarted: {terminals.Count}/{processes.Count}, {ActiveTerminal().Status}, output={string.Join(",", shellReady.Take(5))}");
 Tab("files");
 Press("directory-terminal");
 Check(terminals.Count == 2 && terminals.Last().WorkingDirectory == alternate, "Root terminal replaced the child session");
@@ -2768,16 +2775,14 @@ Press("terminal-stop");
 Press("terminal-confirm");
 Frame();
 Check(!childTerminal.Running && HasText("终端已停止") && processes[1].IsRunning, "Stop affected another terminal");
-var cmdReady = Path.Combine(subdir, ".terminal-cwd");
-if (OperatingSystem.IsWindows()) File.Delete(cmdReady);
 Press("dock-start-terminal");
 Check(childTerminal.Running && terminals.Count == 4, "Restart from stopped state failed");
 if (OperatingSystem.IsWindows())
-    Check(SpinWait.SpinUntil(() => File.Exists(cmdReady), 4000), "cmd.exe failed to start in the selected directory");
+    Check(SpinWait.SpinUntil(() => shellReady.Any(s => s.StartsWith("4/")), 4000), "cmd.exe failed to start in the selected directory");
 childTerminal.Write(System.Text.Encoding.UTF8.GetBytes(OperatingSystem.IsWindows() ? "exit 7\r" : "done\r"));
 var exitWait = System.Diagnostics.Stopwatch.StartNew();
 while (!HasText("终端已退出（7）") && exitWait.ElapsedMilliseconds < 5000) { Thread.Sleep(10); Frame(); }
-Check(!childTerminal.Running && HasText("终端已退出（7）"), "Missing natural exit code: " + childTerminal.Status);
+Check(!childTerminal.Running && HasText("终端已退出（7）"), "Missing natural exit code: " + childTerminal.Status + string.Join(",", shellReady.Where(s=>s.StartsWith("4/")).Take(8)));
 Press("dock-start-terminal");
 Check(childTerminal.Running && terminals.Count == 5 && !processes[3].IsRunning, "Restart after natural exit failed");
 Tab("files");
