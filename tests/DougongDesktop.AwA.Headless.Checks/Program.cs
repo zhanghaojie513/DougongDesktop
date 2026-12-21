@@ -2768,10 +2768,12 @@ Press("terminal-stop");
 Press("terminal-confirm");
 Frame();
 Check(!childTerminal.Running && HasText("终端已停止") && processes[1].IsRunning, "Stop affected another terminal");
+var cmdReady = Path.Combine(subdir, ".terminal-cwd");
+if (OperatingSystem.IsWindows()) File.Delete(cmdReady);
 Press("dock-start-terminal");
 Check(childTerminal.Running && terminals.Count == 4, "Restart from stopped state failed");
 if (OperatingSystem.IsWindows())
-    Check(SpinWait.SpinUntil(() => File.Exists(Path.Combine(subdir, ".terminal-cwd")), 4000), "cmd.exe failed to start in the selected directory");
+    Check(SpinWait.SpinUntil(() => File.Exists(cmdReady), 4000), "cmd.exe failed to start in the selected directory");
 childTerminal.Write(System.Text.Encoding.UTF8.GetBytes(OperatingSystem.IsWindows() ? "exit 7\r" : "done\r"));
 var exitWait = System.Diagnostics.Stopwatch.StartNew();
 while (!HasText("终端已退出（7）") && exitWait.ElapsedMilliseconds < 5000) { Thread.Sleep(10); Frame(); }
