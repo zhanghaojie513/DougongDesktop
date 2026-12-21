@@ -260,7 +260,7 @@
     private readonly State<bool> _picking = new(false);
     private async void PickAttachments()
     {
-        if (_picking.Peek() || !Model.CanWriteDraft || Root?.StorageProvider is not { } storage ||
+        if (_picking.Peek() || !Model.CanWriteDraft || Root?.Platform.Files is not { IsSupported: true } storage ||
             Root.Host?.Dispatcher is not { } dispatcher) return;
         var target = Session;
         _picking.Value = true;

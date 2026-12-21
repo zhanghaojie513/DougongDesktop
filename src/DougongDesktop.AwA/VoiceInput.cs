@@ -95,7 +95,7 @@ public sealed class VoiceInput : Component
         {
             if (file)
             {
-                var storage = Root.StorageProvider ?? throw new InvalidOperationException("文件选择器不可用。");
+                if (Root.Platform.Files is not { IsSupported: true } storage) throw new InvalidOperationException("文件选择器不可用。");
                 var path = (await storage.OpenFilesAsync(new() { Title = "选择 16 kHz 单声道 PCM WAV" })).FirstOrDefault()?.Path;
                 if (path != null)
                 {

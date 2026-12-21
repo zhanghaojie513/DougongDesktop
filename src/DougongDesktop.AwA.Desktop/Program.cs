@@ -43,10 +43,8 @@ internal static class Program
             Environment.GetEnvironmentVariable("DOUGONG_PLUGIN_FEED"));
         var app = new AwAApplication { Preferences = preferences, TaskContext = contextModel, Workspace = workspace, Reconnect = connection is null ? null : connection.Retry };
         using var builder = AwAppBuilder.Create()
-            .UsePlatformDetect()
             .UsePlatformWebView()
             .UseGpuRenderer(!args.Contains("--software"))
-            .UseDefaultTextEngine()
             .ConfigureHost((host, context) =>
             {
                 app.ConfigureHost(host, context.Platform.GetService<IAppearancePreference>());

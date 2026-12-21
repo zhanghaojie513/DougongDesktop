@@ -20,10 +20,8 @@ internal static class Program
         using var settings = new ProbeProfile();
         var app = new ProbeApp(args[0], args[1], settings.Load());
         using var builder = AwAppBuilder.Create()
-            .UsePlatformDetect()
             .UsePlatformWebView()
             .UseGpuRenderer(true)
-            .UseDefaultTextEngine()
             .ConfigureHost((host, _) => app.Start(host));
         using var extensions = app.Extensions;
         var exit = builder.RunApplication(app, []);

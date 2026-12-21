@@ -5,7 +5,7 @@ namespace DougongDesktop.AwAFrontend;
 
 public static class PlatformWebView
 {
-    // The Desktop 0.2.16 NuGet assembly selects its default backend at package build time.
+    // Select the WebView backend for the current runtime platform.
     public static AwAppBuilder UsePlatformWebView(this AwAppBuilder builder)
     {
         if (OperatingSystem.IsMacOS())

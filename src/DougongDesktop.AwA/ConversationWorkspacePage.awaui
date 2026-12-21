@@ -569,7 +569,7 @@
 
     private async void PickWorkspace()
     {
-        if (Model.Opening || Model.Saving || Model.CanSave || Root?.StorageProvider is not { } storage) return;
+        if (Model.Opening || Model.Saving || Model.CanSave || Root?.Platform.Files is not { IsSupported: true } storage) return;
         var folder = await storage.OpenFolderAsync(new AwAUI.Platform.FilePickerOptions { Title = "选择工作区目录" });
         if (folder is null) return;
         Root?.Host?.Dispatcher?.Post(() => SwitchWorkspace(folder.Path));

@@ -67,7 +67,7 @@ public sealed partial class ManagementPage
 
     private async void PickPath(string key)
     {
-        if (Root?.StorageProvider is not { } storage || Root.Host?.Dispatcher is not { } dispatcher) return;
+        if (Root?.Platform.Files is not { IsSupported: true } storage || Root.Host?.Dispatcher is not { } dispatcher) return;
         var operation = _nativeOperation = new object();
         _confirm = null;
         Refresh();

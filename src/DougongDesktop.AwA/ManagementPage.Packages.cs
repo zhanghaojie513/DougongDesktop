@@ -100,7 +100,7 @@ public sealed partial class ManagementPage
 
     private async void PickPackage()
     {
-        if (Root?.StorageProvider is not { } storage || Root.Host?.Dispatcher is not { } dispatcher) return;
+        if (Root?.Platform.Files is not { IsSupported: true } storage || Root.Host?.Dispatcher is not { } dispatcher) return;
         var token = _nativeOperation = new();
         Refresh();
         string? file = null;

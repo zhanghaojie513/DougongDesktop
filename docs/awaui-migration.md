@@ -1,6 +1,6 @@
 # Dougong Desktop 渐进迁移到 AwAUI
 
-本轮以提交 `6653359` 为盘点基线，使用 NuGet 的 AwAUI 0.2.26 和 AwA.Arc 0.1.17。AwA.Arc 的包名前缀是 `AwAUI.Arc`，C# 命名空间是 `AwA.Arc`。
+本轮以提交 `6653359` 为盘点基线，使用 NuGet 的 AwAUI 0.3.0-preview.1 和 AwA.Arc 0.3.0-preview.5。AwA.Arc 的包名前缀是 `AwAUI.Arc`，C# 命名空间是 `AwA.Arc`。
 
 参考 [AwAUI 编码规则](https://awaui.com/llms/rules.txt)、[Avalonia 迁移手册](https://awaui.com/llms/migration.txt)和 [TKCode.Arc → AwA.Arc 控件与设计令牌迁移对照指南](https://github.com/AwAUI/AwA.Arc/blob/main/docs/migration-from-tkcode-arc.md)。
 
@@ -13,7 +13,7 @@
 | `.axaml` | 只有 [App.axaml](../src/DougongDesktop.App/App.axaml) 和 [ArcProbeWindow.axaml](../src/DougongDesktop.App/Views/ArcProbeWindow.axaml)。业务页面以 C# 构建 | [AwAApplication](../src/DougongDesktop.AwA/AwAApplication.cs) 对应新的应用启动和生命周期，[ArcProbePage.awaui](../src/DougongDesktop.AwA/ArcProbePage.awaui) 覆盖探针的基础控件、Markdown、表格、四个 Agent 控件和主题。首个实际业务切片选择本轮参考资料 |
 | 自定义控件 | `DougongDesktop.App` 有 31 个显式派生自 `UserControl` 的类型，另有窗口、`NativeControlHost` 和自绘控件。所用控件还包括用工厂组装的 Sidebar、标签页和弹层 | 先迁任务上下文、项目决策、交接和设置表单。再迁对话、输入器及其批准卡和状态组件，最后迁 Dock、终端、文件预览、浏览器和插件界面承载 |
 | 绑定与转换 | 产品源码中未发现 `IValueConverter` 或 `IMultiValueConverter` 实现。原任务上下文表单使用字符串绑定，`AppShellViewModel.ActivePanel` 是 Avalonia 属性，`Composer` 读取旧控件的 `PART_*` | 将表单、选中项和请求状态抽为纯 C# ViewModel，用带 getter/setter 的 `ObservableStateAdapter.For` 接入。将 `PART_*` 改成 AwA.Arc 的公开插槽、参数和事件。格式化和状态文案继续用强类型投影 |
-| `TopLevel` 与平台调用 | 14 处显式 `TopLevel.GetTopLevel`。涉及会话、终端、轨迹、插件和详情弹层的剪贴板，输入器与文档预览的存储选择，弹层焦点和工作区选择器挂载判断。主窗还直接使用 `Clipboard`、`StorageProvider`、通知和外部程序启动 | 剪贴板走 `Root?.Input.Clipboard`，文件选择走 `Root?.StorageProvider`，URI/文件打开走 `Root?.Launcher`。焦点走 FocusScope 和 Root 焦点管理，通知走平台服务。对显式选择第三方编辑器的行为保留桌面适配器 |
+| `TopLevel` 与平台调用 | 14 处显式 `TopLevel.GetTopLevel`。涉及会话、终端、轨迹、插件和详情弹层的剪贴板，输入器与文档预览的存储选择，弹层焦点和工作区选择器挂载判断。主窗还直接使用 `Clipboard`、`StorageProvider`、通知和外部程序启动 | 剪贴板走 `Root?.Input.Clipboard`，文件选择走 `Root?.Platform.Files`，URI/文件打开走 `Root?.Platform.Launcher`。焦点走 FocusScope 和 Root 焦点管理，通知走平台服务。对显式选择第三方编辑器的行为保留桌面适配器 |
 | 原生宿主和扩展 | `NativeWebViewHost`、`PtySession`、`TerminalPanel`、`DocumentPreviewPanel`、`RightDock`、`IDesktopUiExtension` 与 `SlotRegistry` | WebView 评估 `AwAUI.WebView` 的导航、叠层和生命周期。终端将现有 PTY 接到 AwA.Arc `ITerminalBackend`，验证工作区隔离与退出回收。Dock 和文件预览分别验证布局持久化与编辑器性能。插件 UI 需要新的宿主契约与兼容策略，因为旧插件的模板签名包含 Avalonia 控件 |
 
 产品有 AI 对话、工具运行、命令面板和工作区等场景。若按手册只在 Fluent 与 Shadcn 中选择，优先采用 Shadcn 的组合方式。Fluent 的优势在于经典桌面表单与 DataGrid/TreeDataGrid，本仓库未发现后两者的使用。按本次指定的生态，实际组件栈选 **AwA.Arc**，由其 Primitives、Tables、Markdown 和 Special.Ai 提供当前切片的组件与主题，禁用标记编译器内置组件命名空间，避免同名 `Button` 等组件解析到另一套库。
