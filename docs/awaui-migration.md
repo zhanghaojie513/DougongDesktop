@@ -1,6 +1,6 @@
 # Dougong Desktop 渐进迁移到 AwAUI
 
-本轮以提交 `6653359` 为盘点基线，使用 NuGet 的 AwAUI 0.3.3 和 AwA.Arc 0.3.2。AwA.Arc 的包名前缀是 `AwAUI.Arc`，C# 命名空间是 `AwA.Arc`。
+本轮以提交 `6653359` 为盘点基线，使用 NuGet 的 AwAUI 0.3.8 和 AwA.Arc 0.3.4。AwA.Arc 的包名前缀是 `AwAUI.Arc`，C# 命名空间是 `AwA.Arc`。
 
 参考 [AwAUI 编码规则](https://awaui.com/llms/rules.txt)、[Avalonia 迁移手册](https://awaui.com/llms/migration.txt)和 [TKCode.Arc → AwA.Arc 控件与设计令牌迁移对照指南](https://github.com/AwAUI/AwA.Arc/blob/main/docs/migration-from-tkcode-arc.md)。
 
