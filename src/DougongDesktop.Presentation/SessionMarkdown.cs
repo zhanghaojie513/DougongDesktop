@@ -119,9 +119,10 @@ public static class SessionMarkdown
         try
         {
             using var doc = System.Text.Json.JsonDocument.Parse(raw);
-            return System.Text.Json.JsonSerializer.Serialize(
-                doc.RootElement,
-                new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+            using var stream = new MemoryStream();
+            using (var writer = new System.Text.Json.Utf8JsonWriter(stream, new System.Text.Json.JsonWriterOptions { Indented = true }))
+                doc.RootElement.WriteTo(writer);
+            return System.Text.Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
         }
         catch
         {

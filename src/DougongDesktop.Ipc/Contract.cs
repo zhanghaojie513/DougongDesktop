@@ -77,24 +77,7 @@ public static class DesktopContract
     /// 这里用静态只读字段，天然早于任何调用。
     /// </para>
     /// </remarks>
-    public static JsonSerializerOptions Json { get; } = CreateJson();
-
-    private static JsonSerializerOptions CreateJson()
-    {
-        var options = new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-            NumberHandling = JsonNumberHandling.AllowReadingFromString,
-            WriteIndented = false,
-        };
-
-        // SDK 用的是同一个转换器实例的语义：字符串枚举、camelCase。
-        // allowIntegerValues: false —— 只接受名字，不接受 0/1/2。
-        options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false));
-
-        return options;
-    }
+    public static JsonSerializerOptions Json => DesktopJsonContext.Default.Options;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -216,7 +199,7 @@ public sealed record ToolCallItem : ConversationItem
 /// 缺这一档时，未识别的值会让整条消息反序列化失败；
 /// 有它则降级成"状态未知"，UI 仍能显示工具名与输出。
 /// </remarks>
-[JsonConverter(typeof(JsonStringEnumConverter<ToolCallStatus>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<ToolCallStatus>))]
 public enum ToolCallStatus
 {
     Requested,
@@ -257,7 +240,7 @@ public sealed record NoticeItem : ConversationItem
 }
 
 /// <summary>提示级别。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<NoticeLevel>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<NoticeLevel>))]
 public enum NoticeLevel
 {
     Info,
@@ -588,7 +571,7 @@ public sealed record TurnCompletedEvent : ServerEvent
 }
 
 /// <summary>回合状态。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<TurnStatus>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<TurnStatus>))]
 public enum TurnStatus
 {
     Running,
@@ -637,7 +620,7 @@ public sealed record EngineStatusEvent : ServerEvent
 }
 
 /// <summary>引擎状态。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<EngineState>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<EngineState>))]
 public enum EngineState
 {
     Starting,
@@ -672,7 +655,7 @@ public sealed record CommandFailedEvent : ServerEvent
 }
 
 /// <summary>命令失败的原因分类。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<CommandFailureReason>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<CommandFailureReason>))]
 public enum CommandFailureReason
 {
     Unsupported,
@@ -769,7 +752,7 @@ public sealed record SubagentInfo(
     int? ToolRounds);
 
 /// <summary>子 agent 运行状态。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<SubagentRunState>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<SubagentRunState>))]
 public enum SubagentRunState
 {
     Running,
@@ -866,7 +849,7 @@ public sealed record ApprovalResponse(
 /// 前者要终止整个回合（模型不该继续试别的路），后者只拒这一次。
 /// 合成一档后，"拒绝并停止"退化成"拒绝"，模型会绕道再来一次。
 /// </remarks>
-[JsonConverter(typeof(JsonStringEnumConverter<ApprovalDecision>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<ApprovalDecision>))]
 public enum ApprovalDecision
 {
     AllowOnce,

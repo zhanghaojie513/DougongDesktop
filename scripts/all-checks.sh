@@ -17,7 +17,7 @@ cd "$ROOT"
 # 只写 Windows 版的话，在 Mac 上这条会静默不生效，然后撞上它要防的那个坑。
 # 在已有实例运行时可选择保留进程；若平台锁定 DLL，构建会明确失败。
 if [ "${STOP_RUNNING_APPS:-1}" != "0" ]; then
-for name in DougongDesktop.App DougongDesktop.AgentHost; do
+for name in DougongDesktop.App DougongDesktop.AwA.Desktop DougongDesktop.AgentHost; do
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
       tasklist 2>/dev/null | grep -qi "^$name" \
@@ -160,7 +160,7 @@ checks="$checks approval-duplicate-answer-denied approval-session-scope-is-narro
 checks="$checks approval-silence-is-denial approval-channel-failure-denies"
 checks="$checks approval-deny-and-stop-really-stops"
 checks="$checks fs-list-rejects-escape dock-unimplemented-tabs-are-labeled fs-list-roundtrips"
-checks="$checks ipc-every-message-is-registered desktop-types-actually-registered"
+checks="$checks ipc-every-message-is-registered desktop-types-actually-registered ipc-source-gen-aot-ready"
 checks="$checks feedback-rating-roundtrips context-items-have-unique-ids"
 # 行为等价：迁移后线上格式必须没变（不是"编译通过"就算完成）
 checks="$checks wire-enum-format wire-null-omitted wire-cross-version-compat"

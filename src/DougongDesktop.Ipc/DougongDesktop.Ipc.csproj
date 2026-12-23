@@ -13,6 +13,7 @@
        csproj 文本里看不见，而那正是这条检查曾经漏报的原因。 -->
   <PropertyGroup>
     <Description>Dougong Desktop 的进程间契约：会话、回合、条目、审批与终端消息</Description>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
 </Project>

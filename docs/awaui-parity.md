@@ -54,11 +54,11 @@ P1-5 已通过 AwAUI.Headless，覆盖获取候选、增删与排序、能力校
 
 全面复检时在独立代码快照上通过 Release 构建（0 警告、0 错误）、AwAUI.Headless、98 项架构检查、37 项任务交接检查、96 项 Avalonia 无头检查及 macOS 原生 WebView 脚本。旧端检查用于确认基线，未将其折算成新端覆盖率。
 
-**兼容和发布**　旧 Avalonia 控件型插件需适配 AwAUI 扩展契约。实验性插件有开关不表示外部运行时或设备已就绪。NativeAOT 的 IPC 序列化问题单独追踪，见[发布记录](awaui-migration.md#phase-4--验证与发布)。
+**兼容和发布**　旧 Avalonia 控件型插件需适配 AwAUI 扩展契约。实验性插件有开关不表示外部运行时或设备已就绪。IPC、Presentation 与 Packages 的 JSON 序列化已全部完成源生成迁移，macOS arm64 NativeAOT 可直接链接产出原生二进制（零 JSON `IL2026`/`IL3050` 警告，仅第三方动态 `.nupkg` 加载保留 JIT 路径），见[发布记录](awaui-migration.md#phase-4--验证与发布)。
 
 ## 跨平台验收矩阵
 
-2026-12-21 使用 AwAUI 0.2.26 和 AwA.Arc 0.1.15 验收。macOS 在本机运行应用包，Windows 和 Ubuntu 24.04 在 [Native WebView #50708593713](https://github.com/zhanghaojie513/DougongDesktop/actions/runs/50708593713) 运行，代码为 `2bf6cc0`。Linux 使用 Xvfb 和 D-Bus。三端均运行完整 AwAUI.Headless，包含长工作区名称的按钮边界、点击折叠和树形导航。真实 WebView 检查通过 AwAUI 输入管理器分派右键事件，系统鼠标和默认菜单仍需实测。
+2026-12-23 已在 **AwAUI 0.3.8 + AwA.Arc 0.3.4** 完成 macOS arm64 本机真机 GPU + WKWebView + PTY 验收（含高对比度令牌切换、终端启动自动聚焦与实机 PTY 命令执行、`DshSlotView` 崩溃后 `<Alert>` + `.dsh-slot-retry` 重建恢复、`WorkspaceBrowser` 不安全弹窗拦截与站内跳转及应用侧零 `AW1005` 诊断）；Windows x64 与 Ubuntu 24.04 通过 [Native WebView 工作流](../.github/workflows/native-webview.yml) 持续回归。Linux 使用 Xvfb 和 D-Bus。三端均运行完整 AwAUI.Headless，包含长工作区名称的按钮边界、点击折叠和树形导航。真实 WebView 检查通过 AwAUI 输入管理器分派右键事件，系统鼠标和默认菜单仍需实测。
 
 | 验收对象 | macOS arm64 | Windows x64 | Linux x64 |
 | --- | --- | --- | --- |

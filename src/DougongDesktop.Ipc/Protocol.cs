@@ -69,15 +69,14 @@ public static class DesktopProtocol
     /// </remarks>
     public static string DescribeWireFormat()
     {
-        var sample = JsonSerializer.Serialize(
+        var sample = JsonSerializer.Serialize<ClientCommand>(
             new SwitchPermissionPresetCommand
             {
                 RequestId = "probe",
                 SessionId = "probe",
                 Key = "probe",
             },
-            typeof(ClientCommand),
-            Json);
+            DesktopJsonContext.Default.ClientCommand);
 
         return sample;
     }
@@ -230,7 +229,7 @@ public sealed record FileSavedEvent : ServerEvent
 // 判别器在 DesktopPolymorphism 登记（特性必须挂基类）。
 // [JsonDerivedType(typeof(WorkspaceChangedEvent), "fs/changed")]
 /// <summary>单个工作区文件的改动类型（P8d D3 交付物卡片）。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<WorkspaceFileChangeKind>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<WorkspaceFileChangeKind>))]
 public enum WorkspaceFileChangeKind
 {
     Added,
@@ -274,6 +273,7 @@ public sealed record WorkspaceChangedEvent : ServerEvent
 /// <b>三态而不是布尔</b>：撤回评分（<see cref="None"/>）是真会发生的动作——
 /// 用户点赞后改主意。两态表达不了"从有评价回到没评价"。
 /// </remarks>
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<FeedbackRating>))]
 public enum FeedbackRating
 {
     /// <summary>没有评价（或撤回）。</summary>
@@ -382,7 +382,7 @@ public sealed record RespondUserQuestionCommand : ClientCommand
 // ─────────────────────────────────────────────────────────────
 
 /// <summary>会话目标阶段（与 SDK <c>GoalPhase</c> 一一对应）。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<GoalPhaseKind>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<GoalPhaseKind>))]
 public enum GoalPhaseKind
 {
     Active,
@@ -392,7 +392,7 @@ public enum GoalPhaseKind
 }
 
 /// <summary>客户端对目标条带发起的控制动作。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<GoalCommandAction>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<GoalCommandAction>))]
 public enum GoalCommandAction
 {
     Create,
@@ -436,7 +436,7 @@ public sealed record UpdateGoalCommand : ClientCommand
 // ─────────────────────────────────────────────────────────────
 
 /// <summary>后台任务运行状态（与 SDK <c>JobState</c> 一一对应）。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<BackgroundJobState>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<BackgroundJobState>))]
 public enum BackgroundJobState
 {
     Running,

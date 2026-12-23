@@ -230,7 +230,7 @@ public sealed class IpcServer : IAsyncDisposable
         ClientCommand? command;
         try
         {
-            command = json.Deserialize<ClientCommand>(DesktopProtocol.Json);
+            command = IpcSerializer.ReadCommand(json);
         }
         catch (JsonException ex)
         {

@@ -77,11 +77,6 @@ public sealed class PluginMarketplaceClient : IDisposable
 {
     public const string DefaultDiscoveryQuery = "Dougong";
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-    };
-
     private readonly HttpClient _http;
     private readonly NuGetPluginInstaller _installer;
     private readonly bool _ownsHttp;
@@ -353,7 +348,7 @@ public sealed class PluginMarketplaceClient : IDisposable
         string? baseDir,
         int take)
     {
-        var doc = JsonSerializer.Deserialize<MarketplaceIndexDocument>(json, JsonOptions);
+        var doc = JsonSerializer.Deserialize(json, PackagesJsonContext.Default.MarketplaceIndexDocument);
         if (doc?.Plugins is null)
         {
             return new MarketplaceSearchResult(

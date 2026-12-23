@@ -960,8 +960,9 @@ public static class Program
 
         var src = File.ReadAllText(path);
 
-        // 定位反序列化那一段
-        var at = src.IndexOf("json.Deserialize<ClientCommand>", StringComparison.Ordinal);
+        // 定位反序列化那一段（源生成 IpcSerializer.ReadCommand 或直接 Deserialize）
+        var at = src.IndexOf("IpcSerializer.ReadCommand(json)", StringComparison.Ordinal);
+        if (at < 0) at = src.IndexOf("json.Deserialize<ClientCommand>", StringComparison.Ordinal);
         if (at < 0) return "找不到反序列化 ClientCommand 的位置";
 
         // 往后看 600 字符，应该能同时看到两种 catch

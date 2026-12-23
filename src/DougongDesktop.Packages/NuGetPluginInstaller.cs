@@ -177,12 +177,6 @@ public sealed class NuGetPluginInstaller : IDisposable
         @"^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
-    };
-
     private static readonly string[] PreferredBaseTfms =
     [
         "net11.0",
@@ -609,7 +603,7 @@ public sealed class NuGetPluginInstaller : IDisposable
                 TargetFramework: string.IsNullOrEmpty(selected.TargetFramework) ? null : selected.TargetFramework);
 
             var manifestPath = Path.Combine(stagingDir, ManifestFileName);
-            File.WriteAllText(manifestPath, JsonSerializer.Serialize(installedPkg, JsonOptions));
+            File.WriteAllText(manifestPath, JsonSerializer.Serialize(installedPkg, PackagesJsonContext.Default.InstalledPluginPackage));
 
             NuGetPackageInstallResult? result = null;
             _activate(() =>
@@ -698,7 +692,7 @@ public sealed class NuGetPluginInstaller : IDisposable
             try
             {
                 var text = File.ReadAllText(manifest);
-                var pkg = JsonSerializer.Deserialize<InstalledPluginPackage>(text, JsonOptions);
+                var pkg = JsonSerializer.Deserialize(text, PackagesJsonContext.Default.InstalledPluginPackage);
                 if (pkg is null || string.IsNullOrWhiteSpace(pkg.PackageId)) continue;
 
                 var dir = Path.GetDirectoryName(manifest) ?? pkg.EntryDirectory;
