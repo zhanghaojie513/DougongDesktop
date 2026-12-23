@@ -160,6 +160,12 @@ sealed class ProbeApp(string hostUrl, string fixture, DesktopPreferences setting
                 if (controller != null && step < expected.Length)
                 {
                     detail = $"{controller.Source} {controller.State} {controller.FailureMessage}";
+                    if (controller.State != WebViewState.Ready)
+                    {
+                        var initTimeout = step == 0 ? 25 : 8;
+                        if (timer.Elapsed.TotalSeconds < initTimeout) { Poll(); return; }
+                        throw new TimeoutException("WebView did not become Ready");
+                    }
                     var result = await controller.EvaluateScriptAsync("""
                         (() => {
                           const el = document.getElementById('probe')
@@ -199,7 +205,8 @@ sealed class ProbeApp(string hostUrl, string fixture, DesktopPreferences setting
                 }
             }
             catch (Exception ex) { detail += ex.Message; }
-            if (timer.Elapsed.TotalSeconds < 8) { Poll(); return; }
+            var stepTimeout = step == 0 ? 25 : 8;
+            if (timer.Elapsed.TotalSeconds < stepTimeout) { Poll(); return; }
             Console.Error.WriteLine($"WebView step {step} failed: {detail}");
             dispatcher.Post(() => ((DesktopApplicationLifetime)Lifetime!).Shutdown(1));
         }
