@@ -4,6 +4,7 @@ using AwA.Arc.Dock;
 using AwA.Arc.Terminal;
 using AwA.Arc.Special.Ai;
 using AwAUI;
+using AwAUI.Localization;
 using AwAUI.Platform;
 using AwAUI.UI;
 using DougongDesktop.Presentation;
@@ -38,6 +39,27 @@ public sealed class AwAApplication : Application
     public DougongDesktop.App.Services.WorkspaceDesktop Desktop { get; init; } = new();
     public Action? Reconnect { get; init; }
 
+    private static bool _localizationInitialized;
+
+    internal static LocalizationManager EnsureChineseLocalization()
+    {
+        var manager = LocalizationManager.Default;
+        if (!_localizationInitialized)
+        {
+            _localizationInitialized = true;
+            ArcLocalization.AddArcLocalization(manager,
+                typeof(AwA.Arc.Button).Assembly,
+                typeof(AwA.Arc.ChatComposer).Assembly,
+                typeof(ArcDockControls).Assembly,
+                typeof(ArcEditorControls).Assembly,
+                typeof(ArcTablesControls).Assembly,
+                typeof(ArcSpecialAiAgentsControls).Assembly,
+                typeof(ArcSpecialAiOpsControls).Assembly);
+            ArcLocalization.SetArcCulture(manager, "zh-Hans");
+        }
+        return manager;
+    }
+
     public override void Initialize()
     {
         ArcControls.Register();
@@ -49,6 +71,7 @@ public sealed class AwAApplication : Application
         ArcTerminalControls.Register();
         ArcEditorControls.Register();
         ArcTheme.Register();
+        EnsureChineseLocalization();
     }
 
     public override void OnFrameworkInitializationCompleted()
@@ -91,6 +114,7 @@ public sealed class AwAApplication : Application
             .GetManifestResourceStream("DougongDesktop.AwAFrontend.Styles.tokens.css")!;
         using var reader = new StreamReader(stream);
         host.AddStyleSheet(reader.ReadToEnd(), "dougong-tokens");
+        EnsureChineseLocalization();
         ArcTheme.Attach(host.Root);
 
         void SyncTheme()
@@ -105,9 +129,12 @@ public sealed class AwAApplication : Application
             var motion = Preferences.Reduced || reducedMotion?.PrefersReducedMotion == true
                 ? ArcMotionLevel.Reduced
                 : ArcMotionLevel.Full;
+            var contrast = host.Root.Platform.Settings?.HighContrast == true
+                ? ArcContrastMode.High
+                : ArcContrastMode.Standard;
             var current = ArcThemeManager.Peek();
-            if (current.Appearance != appearance || current.MotionLevel != motion)
-                ArcTheme.Apply(current with { Appearance = appearance, MotionLevel = motion });
+            if (current.Appearance != appearance || current.MotionLevel != motion || current.ContrastMode != contrast)
+                ArcTheme.Apply(current with { Appearance = appearance, MotionLevel = motion, ContrastMode = contrast });
         }
 
         void DispatchSyncTheme()
@@ -118,24 +145,36 @@ public sealed class AwAApplication : Application
 
         void OnPreferenceChanged(bool _) => DispatchSyncTheme();
         void OnReducedMotionChanged(bool _) => DispatchSyncTheme();
+        void OnPlatformSettingsChanged() => DispatchSyncTheme();
         void OnAppearanceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
         {
             if (args.PropertyName == nameof(ArcProbeViewModel.Appearance)) SyncTheme();
         }
+#if DEBUG
+        void OnDiagnostic(UIDiagnostic diagnostic) =>
+            System.Diagnostics.Debug.WriteLine($"[AwAUI {diagnostic.Code}] {diagnostic.Severity}: {diagnostic.Message}");
+        host.Root.Diagnostic += OnDiagnostic;
+#endif
 
         void ApplyPreferences()
         {
             Probe.Appearance = Preferences.Appearance;
             SyncTheme();
         }
+        var platformSettings = host.Root.Platform.Settings;
         Preferences.Changed += ApplyPreferences;
         ApplyPreferences();
         Probe.PropertyChanged += OnAppearanceChanged;
+        if (platformSettings is not null) platformSettings.Changed += OnPlatformSettingsChanged;
         if (preference is not null) preference.PrefersDarkChanged += OnPreferenceChanged;
         if (reducedMotion is not null) reducedMotion.PrefersReducedMotionChanged += OnReducedMotionChanged;
         host.Closed += _ =>
         {
             if (isPrimary) Extensions.Dispose();
+#if DEBUG
+            host.Root.Diagnostic -= OnDiagnostic;
+#endif
+            if (platformSettings is not null) platformSettings.Changed -= OnPlatformSettingsChanged;
             Preferences.Changed -= ApplyPreferences;
             Probe.PropertyChanged -= OnAppearanceChanged;
             if (preference is not null) preference.PrefersDarkChanged -= OnPreferenceChanged;

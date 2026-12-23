@@ -33,14 +33,14 @@ public sealed partial class ManagementPage
         _run = null;
     }
 
-    private static readonly AgentTimelineLabels TraceLabels = new()
+    private static readonly AgentTimelineLabels TraceLabels = CreateTraceLabels();
+
+    private static AgentTimelineLabels CreateTraceLabels()
     {
-        Running = "运行中", Paused = "已暂停", Ready = "就绪", Live = "实时", Thinking = "思考",
-        ToolCall = "工具调用", Waiting = "等待", Handoff = "交接", Failed = "失败", FinishedPrefix = "已结束",
-        Play = "播放", Pause = "暂停", Replay = "回放", Restart = "重新开始", PlaybackSpeed = "播放速度",
-        Legend = "图例", RunTime = "运行时间", Spans = "执行时间线", Agents = n => $"{n} 个智能体",
-        AgentsWorking = n => $"，{n} 个工作中", HandoffsDuring = n => $"期间交接 {n} 次"
-    };
+        var labels = AgentTimelineLabels.FromLocalization(AwAApplication.EnsureChineseLocalization());
+        labels.Spans = "执行时间线";
+        return labels;
+    }
 
     private static AgentTimelineRun Timeline(TrajectoryTurnView turn)
     {
@@ -87,7 +87,7 @@ public sealed partial class ManagementPage
             _traceLimit = 40;
             Refresh();
         }
-        Node Choice(string text, string filter) => Btn(text, () => Filter(_traceSearch, filter),
+        Node Choice(string text, string filter) => SelectedBtn(text, () => Filter(_traceSearch, filter),
             "trace-" + (filter.Length == 0 ? "all" : filter), _traceFilter == filter);
         content.Add(new Input
         {
@@ -190,7 +190,7 @@ public sealed partial class ManagementPage
             {
                 var timing = row.IsRunning ? "运行中" : row.EndSeconds is { } end ? $"{Math.Max(0, end - row.StartSeconds):0.###} 秒" : "";
                 var state = row.Status == TrajectorySpanStatus.Failed ? "失败 · " : "";
-                var entry = Row(Btn($"{row.StepNumber} · {row.RoleLabel} · {row.Title}", () =>
+                var entry = Row(SelectedBtn($"{row.StepNumber} · {row.RoleLabel} · {row.Title}", () =>
                 {
                     _traceTurn = id;
                     _traceEvent = row.Id;

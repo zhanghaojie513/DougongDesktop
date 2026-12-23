@@ -119,6 +119,7 @@ public partial class ConversationWorkspacePage
 
     private void EditFolder(string path, bool removing)
     {
+        CaptureDialogOrigin();
         _editPath = path;
         _removing = removing;
         _workspaceTitle.Value = WorkspaceName(path);
@@ -134,6 +135,7 @@ public partial class ConversationWorkspacePage
         _editPath = null;
         _sidebarError = null;
         Refresh();
+        RestoreDialogOrigin();
     }
 
     private void ConfirmFolder()

@@ -22,23 +22,35 @@ public sealed partial class ManagementPage
             Row(Btn("搜索", SearchPackages, "native-search", true, Busy),
                 Btn("选择本地 .nupkg", PickPackage, "native-pick", disabled: Busy))));
         foreach (var entry in _entries)
-            content.Add(Block($"{entry.PackageId}   {entry.Version}", Note(entry.Description), Note(entry.LocalPackagePath ?? entry.SourceUrl),
-                Confirm("install/" + entry.PackageId, "安装", () => InstallPackage(entry, directory))));
+        {
+            var card = Block($"{entry.PackageId}   {entry.Version}", Note(entry.Description), Note(entry.LocalPackagePath ?? entry.SourceUrl),
+                Confirm("install/" + entry.PackageId, "安装", () => InstallPackage(entry, directory)));
+            card.Key = "entry:" + entry.PackageId;
+            content.Add(card);
+        }
         content.Add(Row(Heading($"已加载 UI 扩展 · {Extensions.Loaded.Count}"),
             Btn("重新加载扩展", () => { Extensions.Reload(directory); Refresh(); }, "extensions-reload", disabled: Busy)));
         foreach (var (name, extension) in Extensions.ActiveExtensions)
-            content.Add(Row(Note(name), Btn("卸载扩展", () =>
+        {
+            var row = Row(Note(name), Btn("卸载扩展", () =>
             {
                 Extensions.Unload(extension);
                 Status("已卸载扩展，保留安装文件。重新加载后可恢复。");
-            }, "extension-unload", disabled: Busy)));
+            }, "extension-unload", disabled: Busy));
+            row.Key = "ext:" + name;
+            content.Add(row);
+        }
         foreach (var issue in Extensions.Diagnostics.Where(x => x.Status != ExtensionLoadStatus.Loaded))
             content.Add(Note($"{issue.AssemblyFile} · {issue.Reason}"));
         content.Add(Heading($"已安装原生包 · {_packages.Count}"));
         foreach (var package in _packages)
-            content.Add(Block($"{package.PackageId}   {package.Version}", Note(package.InstallDirectory),
+        {
+            var card = Block($"{package.PackageId}   {package.Version}", Note(package.InstallDirectory),
                 Confirm("remove/" + package.PackageId, "卸载", () =>
-                    RemovePackage(directory, package.PackageId), danger: true)));
+                    RemovePackage(directory, package.PackageId), danger: true));
+            card.Key = "pkg:" + package.PackageId;
+            content.Add(card);
+        }
     }
 
     private void RemovePackage(string directory, string id)

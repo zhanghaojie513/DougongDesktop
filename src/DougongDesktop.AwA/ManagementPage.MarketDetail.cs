@@ -50,8 +50,12 @@ public sealed partial class ManagementPage
         if (plugin.Homepage != null) content.Add(Note("主页 · " + plugin.Homepage));
         content.Add(Note(version.Compatible ? "兼容当前环境" : version.CompatibilityReason ?? "当前环境不兼容"));
         if (plugin.Versions.Count > 1)
-            content.Add(Row([..plugin.Versions.Select(v => Btn(v.Version,
-                () => ReadDetail(selection with { Version = v }), "market-version", v == version, Busy || v == version))]));
+            content.Add(Row([..plugin.Versions.Select(v =>
+            {
+                var btn = SelectedBtn(v.Version, () => ReadDetail(selection with { Version = v }), "market-version", v == version, Busy || v == version);
+                btn.Key = v.Version;
+                return (Node)btn;
+            })]));
         if (_detail is not { } detail) return;
         if (detail.Status != "ok" || string.IsNullOrWhiteSpace(detail.Markdown))
         {

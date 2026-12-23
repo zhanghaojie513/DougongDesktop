@@ -243,7 +243,7 @@ sealed class ProbePanel : Component
     protected override Node Build()
     {
         var step = Step.Value;
-        if (step == 8) return new WorkspaceBrowser { Desktop = new(), Mounted = b => Browser = b };
+        if (step == 8) return new WorkspaceBrowser { Desktop = new(), Mounted = (b, mounted) => Browser = mounted ? b : ReferenceEquals(Browser, b) ? null : Browser };
         if (step == 7)
         {
             _ = Extensions.Revision;

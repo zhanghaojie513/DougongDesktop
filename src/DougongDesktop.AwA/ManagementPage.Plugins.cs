@@ -59,7 +59,9 @@ public sealed partial class ManagementPage
                     if (bundle.Error is { } issue) lines.Add(Note(issue));
                     foreach (var row in bundle.Rows.Where(x => x.Diagnostic is not null))
                         lines.Add(Note($"{row.ModuleName} · {row.Diagnostic}"));
-                    content.Add(Block($"{bundle.Title ?? bundle.Name}   {bundle.Version}", [..lines]));
+                    var card = Block($"{bundle.Title ?? bundle.Name}   {bundle.Version}", [..lines]);
+                    card.Key = bundle.Name;
+                    content.Add(card);
                 }
                 break;
             case DshMarketIndexesListedEvent indexes: Market(content, indexes.Indexes); break;
@@ -67,16 +69,20 @@ public sealed partial class ManagementPage
             case McpServersListedEvent mcp:
                 var remote = Get("transport") == "sse";
                 content.Add(Block("添加连接器", Field("mcp-name", "名称"),
-                    Row(Btn("标准输入输出", () => SetTransport("stdio"), primary: !remote, disabled: Busy),
-                        Btn("HTTP / SSE", () => SetTransport("sse"), primary: remote, disabled: Busy)),
+                    Row(SelectedBtn("标准输入输出", () => SetTransport("stdio"), "mcp-transport-stdio", !remote, Busy),
+                        SelectedBtn("HTTP / SSE", () => SetTransport("sse"), "mcp-transport-sse", remote, Busy)),
                     Field("mcp-target", remote ? "服务地址" : "启动命令"),
                     Btn("添加连接器", AddServer, "mcp-add", true, Busy)));
                 if (mcp.Servers.Count == 0) content.Add(Note("暂无已配置的 MCP 连接器"));
                 foreach (var server in mcp.Servers)
-                    content.Add(Block(server.Name, Note(server.Transport), Row(
+                {
+                    var card = Block(server.Name, Note(server.Transport), Row(
                         Btn(server.Enabled ? "停用" : "启用", () => Send(new SaveMcpServerCommand
                             { RequestId = Id(), Server = server with { Enabled = !server.Enabled } }), "mcp-toggle", disabled: Busy),
-                        Confirm(server.Id, "删除", () => Send(new DeleteMcpServerCommand { RequestId = Id(), Id = server.Id }), danger: true))));
+                        Confirm(server.Id, "删除", () => Send(new DeleteMcpServerCommand { RequestId = Id(), Id = server.Id }), danger: true)));
+                    card.Key = server.Id;
+                    content.Add(card);
+                }
                 break;
         }
     }
@@ -148,9 +154,13 @@ public sealed partial class ManagementPage
             }, "add-index", disabled: Busy), Field("market-query", "关键词")));
         if (indexes.Count == 0) content.Add(Note("暂无插件市场索引，可在上方添加自定义索引地址。"));
         foreach (var index in indexes)
-            content.Add(Block(index.Title ?? index.Url, Note(index.Error ?? index.Url),
-                Row(Btn("搜索", () => Search(index.Url), "search-index", true, Busy),
-                    Confirm(index.Url, "移除索引", () => SetIndexes(urls.Where(url => url != index.Url)), danger: true))));
+        {
+            var card = Block(index.Title ?? index.Url, Note(index.Error ?? index.Url),
+                Row(Btn("搜索", () => Search(index.Url), "search-index", disabled: Busy),
+                    Confirm(index.Url, "移除索引", () => SetIndexes(urls.Where(url => url != index.Url)), danger: true)));
+            card.Key = index.Url;
+            content.Add(card);
+        }
         if (_results is not { } result) return;
         content.Add(Note($"找到 {result.Total} 个插件"));
         foreach (var plugin in result.Plugins)
@@ -158,7 +168,7 @@ public sealed partial class ManagementPage
             var version = plugin.Versions.FirstOrDefault(x => x.Compatible && x.Version == plugin.DefaultVersion)
                 ?? plugin.Versions.FirstOrDefault(x => x.Compatible);
             var info = plugin.Versions.FirstOrDefault(x => x.Version == plugin.DefaultVersion) ?? version ?? plugin.Versions.FirstOrDefault();
-            content.Add(Block(plugin.Title, Note(plugin.Description ?? plugin.Name),
+            var card = Block(plugin.Title, Note(plugin.Description ?? plugin.Name),
                 Row(Btn("详情", () =>
                     {
                         if (info != null) ReadDetail(new(result.IndexUrl, plugin, info));
@@ -166,7 +176,9 @@ public sealed partial class ManagementPage
                     Btn(version is null ? "暂无兼容版本" : $"检查 {version.Version}", () =>
                     {
                         if (version != null) Inspect(version.Install.Spec, version.Install.Registry);
-                    }, disabled: version is null || Busy))));
+                    }, disabled: version is null || Busy)));
+            card.Key = plugin.Name;
+            content.Add(card);
         }
         if (result.NextOffset is int next)
             content.Add(Btn("下一页", () => Search(result.IndexUrl, next), disabled: Busy));
@@ -194,12 +206,12 @@ public sealed partial class ManagementPage
     private void BuiltIns(List<Node> content, BuiltInPluginsConfigSnapshot config)
     {
         Node Choices(string key, params string[] values) =>
-            Row([..values.Select(value => Btn(value, () => { _fields[key] = value; Refresh(); },
-                primary: Get(key) == value, disabled: Busy))]);
+            Row([..values.Select(value => SelectedBtn(value, () => { _fields[key] = value; _formDirty = true; Refresh(); },
+                $"{key}-{value}", Get(key) == value, Busy))]);
         content.Add(Row(Btn("保存内置插件设置", () => SaveBuiltIns(config), "builtin-save", true, Busy),
             Note("密钥留空时保留原值。实验性插件开关单独生效。")));
         SubagentFields(content);
-        content.Add(Btn("选择模型与恢复默认值", () => Open(Section.Subagent), "subagent-settings", disabled: Busy));
+        content.Add(Btn("选择模型与恢复默认值", () => GuardUnsaved("切换页面将放弃当前未保存的修改。", () => Open(Section.Subagent)), "subagent-settings", disabled: Busy));
         content.Add(Block("网页搜索", Choices("search", "auto", "duckduckgo", "tavily", "brave", "custom", "disabled"),
             Field("count", "结果数量（1–50）"), Field("search-url", "搜索地址（可选）"), Field("search-key", "搜索 API Key", true)));
         content.Add(Block("网页获取", Choices("fetch", "http", "jina", "custom", "disabled"),
@@ -207,8 +219,8 @@ public sealed partial class ManagementPage
         content.Add(Block("智能体循环", Field("parallel", "并行工具调用上限")));
         content.Add(Block("终端执行器", Field("timeout", "超时（毫秒）"), Field("bytes", "输出上限（字节）")));
         content.Add(Heading("实验性插件"));
-        content.Add(Btn("管理电脑操作权限", () => Open(Section.ComputerUse), "cua-settings", disabled: Busy));
-        content.Add(Btn("配置语音输入", () => Open(Section.Voice), "voice-settings", disabled: Busy));
+        content.Add(Btn("管理电脑操作权限", () => GuardUnsaved("切换页面将放弃当前未保存的修改。", () => Open(Section.ComputerUse)), "cua-settings", disabled: Busy));
+        content.Add(Btn("配置语音输入", () => GuardUnsaved("切换页面将放弃当前未保存的修改。", () => Open(Section.Voice)), "voice-settings", disabled: Busy));
         foreach (var (id, title) in Experiments)
         {
             var enabled = config.ExperimentalFlags?.GetValueOrDefault(id) == true;
@@ -223,7 +235,7 @@ public sealed partial class ManagementPage
         content.Add(Block("子智能体", Field("depth", "最大深度（0 表示禁止嵌套）"), Field("active", "最大并发数"),
             Field("sub-model", "默认模型（可选）"), Field("allowed", "可选模型（用英文逗号分隔）"),
             new Switch { Id = "choose-model", Label = "允许智能体选择模型", Checked = Get("choose-model") == "on", Disabled = Busy,
-                CheckedChanged = value => { _fields["choose-model"] = value ? "on" : ""; Refresh(); } }));
+                CheckedChanged = value => { _fields["choose-model"] = value ? "on" : ""; _formDirty = true; Refresh(); } }));
     }
 
     private string[] AllowedModels() => Get("allowed")
@@ -279,11 +291,13 @@ public sealed partial class ManagementPage
         foreach (var route in Model.Models.Select(m => $"{m.ProviderId}/{m.Id}").Distinct(comparer))
         {
             bool selected = allowed.Contains(route, comparer);
-            rows.Add(Row(Btn(route, () => Set("sub-model", route), "subagent-model",
+            var row = Row(SelectedBtn(route, () => Set("sub-model", route), "subagent-model",
                     comparer.Equals(Get("sub-model"), route), Busy),
-                Btn(selected ? "移出可选模型" : "加入可选模型", () =>
+                SelectedBtn(selected ? "移出可选模型" : "加入可选模型", () =>
                     Set("allowed", string.Join(", ", selected ? allowed.Except([route], comparer) : allowed.Append(route))),
-                    "subagent-allow", selected, Busy)));
+                    "subagent-allow", selected, Busy));
+            row.Key = route;
+            rows.Add(row);
         }
         if (rows.Count > 0) content.Add(Block("点击模型设为默认", [..rows]));
     }

@@ -182,7 +182,7 @@
     .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .skills { display: flex; flex-wrap: wrap; gap: 4px; max-height: 88px; overflow-y: auto; }
     .goal { display: flex; flex-direction: column; max-height: 98px; overflow-y: auto; overflow-wrap: anywhere; padding: 8px 16px; background-color: var(--dg-surface); }
-    .muted { color: var(--dg-muted); }
+    .muted { color: var(--dg-muted); overflow-wrap: anywhere; }
     .error { color: var(--arc-danger); overflow-wrap: anywhere; }
 </style>
 
@@ -232,21 +232,15 @@
             return index < 0 ? start : Math.Clamp(index - position.PrecedingRows, 0, start);
         }
     }
-    private static readonly ChatComposerLabels Labels = new()
-    {
-        Send = "发送",
-        Attach = "添加附件",
-        Attachments = "附件",
-        RemoveFile = name => $"移除 {name}",
-    };
+    private static readonly ChatComposerLabels Labels = ChatComposerLabels.FromLocalization(AwAApplication.EnsureChineseLocalization());
     private bool QueueMode => Session.Running || Session.Queued.Count > 0;
-    private static readonly ChatComposerLabels QueueLabels = new()
+    private static readonly ChatComposerLabels QueueLabels = CreateQueueLabels();
+    private static ChatComposerLabels CreateQueueLabels()
     {
-        Send = "加入队列",
-        Attach = "添加附件",
-        Attachments = "附件",
-        RemoveFile = name => $"移除 {name}",
-    };
+        var labels = ChatComposerLabels.FromLocalization(AwAApplication.EnsureChineseLocalization());
+        labels.Send = "加入队列";
+        return labels;
+    }
     private static string Preview(QueuedMessage message)
     {
         var text = message.Text.ReplaceLineEndings(" ");
@@ -307,7 +301,7 @@
             Root?.RequestAfterLayout(FollowLatest);
     }
 
-    // Arc 0.1.11 resets controlled text immediately after OnSent, even for rejected drafts.
+    // Arc 0.3.4 ChatComposer still resets controlled text immediately after OnSent, even for rejected drafts.
     private bool _keepDraft;
     private void ComposerTextChanged(string text)
     {

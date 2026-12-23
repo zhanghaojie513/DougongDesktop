@@ -7,7 +7,22 @@ namespace DougongDesktop.AwAFrontend;
 public partial class ConversationWorkspacePage
 {
     private DougongDesktop.Presentation.ConversationSession? _feedbackSession;
-    private void CloseFeedback() { _feedbackSession = null; Refresh(); }
+    private Element? _dialogOrigin;
+
+    private void CaptureDialogOrigin() => _dialogOrigin = Root?.FocusManager.FocusedElement;
+
+    private void RestoreDialogOrigin()
+    {
+        var origin = _dialogOrigin;
+        _dialogOrigin = null;
+        Root?.RequestAfterLayout(() =>
+        {
+            if (!IsMounted || _renaming != null || Panel != 0 || HasBlockingOverlay) return;
+            if (origin is { IsAttached: true, IsFocusable: true } && origin.GetBoundingClientRect().Width > 0) origin.Focus();
+        });
+    }
+
+    private void CloseFeedback() { _feedbackSession = null; Refresh(); RestoreDialogOrigin(); }
 
     private Node MoreTrigger => new AwA.Arc.Button
     {
@@ -31,7 +46,7 @@ public partial class ConversationWorkspacePage
             Command("editor", "在编辑器中打开工作区", () => DiskActionFor(DiskAction.Editor, workspace, "", true)),
             Command("reveal", "在文件管理器中显示工作区", () => DiskActionFor(DiskAction.Reveal, workspace, "", true)),
             Command("terminal", "在工作区打开终端", () => DiskActionFor(DiskAction.Terminal, workspace, "", true)),
-            Command("feedback", "会话反馈", () => { _feedbackSession = session; Refresh(); })
+            Command("feedback", "会话反馈", () => { CaptureDialogOrigin(); _feedbackSession = session; Refresh(); })
         ];
     }
 
@@ -259,7 +274,7 @@ public partial class ConversationWorkspacePage
         var focus = Root?.FocusManager.FocusedElement;
         if (focus is InputElement { IsComposing: true }) return;
         var key = e.PhysicalKey;
-        var primary = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
+        var primary = AwA.Arc.ArcPlatformShortcuts.PrimaryModifier();
         if (WorkspaceActionsAvailable && e.Modifiers == KeyModifiers.None &&
             (DecisionShortcut(key, focus) || NavigateResults(key)))
         {
@@ -270,7 +285,6 @@ public partial class ConversationWorkspacePage
         if (key == PhysicalKey.Escape && e.Modifiers == KeyModifiers.None)
         {
             if (Panel != 0) { if (_management?.ClearTraceRange() != true) { if (_management is { } page) page.RequestClose(); else Back(); } }
-            else if (Active?.Slot == ReservedSlots.Overlay) ClosePanel();
             else if (_renaming != null) CancelRename();
             else if (Active != null) ClosePanel();
             else if (_composerTools?.DismissOpenMenu() == true) { }
@@ -286,7 +300,7 @@ public partial class ConversationWorkspacePage
             {
                 case PhysicalKey.KeyK: OpenPalette(); break;
                 case PhysicalKey.KeyN: NewSession(); break;
-                case PhysicalKey.KeyO when OperatingSystem.IsMacOS(): PickWorkspace(); break;
+                case PhysicalKey.KeyO when AwA.Arc.ArcPlatformShortcuts.IsApplePlatform: PickWorkspace(); break;
                 case PhysicalKey.Comma: Settings(); break;
                 case PhysicalKey.KeyB: ToggleSidebar(); break;
                 case PhysicalKey.Backslash or PhysicalKey.IntlBackslash: ToggleDock(); break;

@@ -17,8 +17,9 @@ public sealed class DshSlotView : Component
     public string? CurrentUrl { get; private set; }
     private WebViewController? _controller;
     private bool _loaded;
-    private bool _replaceController;
+    private bool _failed;
     private readonly State<string?> _error = new((string?)null);
+    private readonly State<int> _retryCount = new(0);
 
     internal static IEnumerable<ArcExtensionHost.Panel> Project(IReadOnlyList<DshBundleInfo> bundles, string? host, ConversationWorkspace model)
     {
@@ -74,7 +75,10 @@ public sealed class DshSlotView : Component
     {
         var next = (DshSlotView)other;
         if (HostUrl != next.HostUrl || Bundle != next.Bundle || Slot != next.Slot || SlotId != next.SlotId)
+        {
             _loaded = false;
+            _failed = false;
+        }
         HostUrl = next.HostUrl;
         Bundle = next.Bundle;
         Slot = next.Slot;
@@ -82,29 +86,76 @@ public sealed class DshSlotView : Component
         SessionId = next.SessionId;
     }
 
+    private static bool IsValidHostUrl(string? hostUrl) =>
+        Uri.TryCreate(hostUrl, UriKind.Absolute, out var origin) &&
+        origin.IsLoopback &&
+        origin.Scheme is "http" or "https";
+
+    private void Retry()
+    {
+        _failed = false;
+        _error.Value = null;
+        CurrentUrl = null;
+        _retryCount.Value = _retryCount.Peek() + 1;
+    }
+
     protected override Node Build()
     {
-        if (!Uri.TryCreate(HostUrl, UriKind.Absolute, out var origin) || !origin.IsLoopback ||
-            origin.Scheme is not ("http" or "https"))
+        _ = _retryCount.Value;
+        if (!IsValidHostUrl(HostUrl))
         {
-            if (_controller is not null)
-                Root?.RequestAfterLayout(() => { if (!IsMounted || HostUrl is null) ReleaseController(); });
-            return new Text("插件本地 Web 宿主尚未就绪");
+            if (_controller is { } stale)
+            {
+                _controller = null;
+                _loaded = false;
+                CurrentUrl = null;
+                Root?.RequestAfterLayout(stale.Dispose);
+            }
+            return new EmptyState { Title = "插件本地 Web 宿主尚未就绪", Description = "请等待本地插件服务启动完成后重试。" };
         }
         var url = DshSlotUrl.BuildTargetUrl(HostUrl!, Bundle, Slot, SlotId, SessionId ?? "",
             ArcTheme.Current.Appearance == ArcAppearance.Dark);
-        if (_controller is null || _replaceController)
+        if (_failed)
         {
-            var stale = _controller;
-            _controller = null;
-            _replaceController = false;
-            _loaded = false;
-            if (stale is not null) Root?.RequestAfterLayout(stale.Dispose);
-
+            CurrentUrl = url;
+            var reason = _error.Value ?? "插件 WebView 不可用";
+            return new Div
+            {
+                Class = "dg-client-slot",
+                Children =
+                [
+                    new Alert
+                    {
+                        Tone = AlertTone.Danger,
+                        Title = "插件视图已停止",
+                        Description = reason
+                    },
+                    new AwA.Arc.Button
+                    {
+                        Class = "dsh-slot-retry",
+                        Variant = ButtonVariant.Secondary,
+                        OnClick = _ => Retry(),
+                        Children = [new Text("重新加载")]
+                    }
+                ]
+            };
+        }
+        if (_controller is null)
+        {
             var controller = new WebViewController();
             bool Live() => IsMounted && ReferenceEquals(_controller, controller);
             bool SameOrigin(Uri? target) => CurrentUrl is not null && target is { IsAbsoluteUri: true } &&
                 target.GetLeftPart(UriPartial.Authority) == new Uri(CurrentUrl).GetLeftPart(UriPartial.Authority);
+
+            void FailAndDetach(string message)
+            {
+                if (!Live()) return;
+                _controller = null;
+                _loaded = false;
+                _failed = true;
+                Root?.RequestAfterLayout(controller.Dispose);
+                _error.Value = message;
+            }
 
             controller.NavigationStarting += e =>
             {
@@ -116,21 +167,8 @@ public sealed class DshSlotView : Component
                 if (Live() && SameOrigin(e.Uri)) controller.Navigate(e.Uri);
             };
             controller.PermissionRequested += e => e.Decision = WebPermissionDecision.Deny;
-            controller.InitializationFailed += _ =>
-            {
-                if (!Live()) return;
-                _loaded = false;
-                _replaceController = true;
-                _error.Value = "当前平台无法启动插件 WebView";
-            };
-            controller.ProcessTerminated += _ =>
-            {
-                if (!Live()) return;
-                _loaded = false;
-                _replaceController = true;
-                CurrentUrl = null;
-                _error.Value = "插件 WebView 进程已退出，请重新打开或刷新";
-            };
+            controller.InitializationFailed += _ => FailAndDetach("当前平台无法启动插件 WebView");
+            controller.ProcessTerminated += _ => FailAndDetach("插件 WebView 进程已退出，请点击重新加载。");
             controller.NavigationCompleted += e =>
             {
                 if (!Live()) return;
@@ -150,7 +188,7 @@ public sealed class DshSlotView : Component
         }
         var children = new List<Node>(2);
         if (_error.Value is { Length: > 0 } err)
-            children.Add(new Div { Class = "dg-cua-error", Children = [new Text(err)] });
+            children.Add(new Alert { Tone = AlertTone.Danger, Description = err });
         children.Add(new WebView { Controller = _controller, AutoFreezeOnOverlay = true, Class = "dg-client-web" });
         return new Div { Class = "dg-client-slot", Children = [..children] };
     }

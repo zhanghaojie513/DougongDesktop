@@ -8,17 +8,29 @@ namespace DougongDesktop.AwAFrontend;
 
 internal static class ToolCard
 {
-    public static ToolCallLabels Labels { get; } = new()
+    public static ToolCallLabels Labels { get; } = CreateLabels();
+
+    private static ToolCallLabels CreateLabels()
     {
-        Input = "参数", Output = "结果", Error = "诊断", CopyInput = "复制参数", CopyOutput = "复制结果",
-        CopyError = "复制诊断", Copied = "已复制", CopyFailed = "复制失败", ShowLess = "收起",
-        ShowMoreLines = n => $"再显示 {n} 行", ShowMoreRows = n => $"再显示 {n} 行",
-        RunningPlaceholder = "正在等待结果", ApprovalPlaceholder = "请在输入区确认审批请求",
-        DeniedPlaceholder = "未完成调用", EmptyOutput = "无输出", RunningStatus = "执行中",
-        DeniedMeta = "已中止", ApprovalStatus = "等待审批", DeniedStatus = "已中止",
-        FailedStatus = message => message ?? "执行失败", DoneStatus = (summary, duration) => summary ?? duration ?? "已完成",
-        Results = n => $"{n} 条结果", Rows = n => $"{n} 行", Fields = n => $"{n} 个字段", Items = n => $"{n} 项"
-    };
+        var l = ToolCallLabels.FromLocalization(AwAApplication.EnsureChineseLocalization());
+        return new()
+        {
+            Input = "参数", Output = "结果", Error = "诊断", CopyInput = "复制参数", CopyOutput = "复制结果",
+            CopyError = "复制诊断", Copied = "已复制", CopyFailed = "复制失败", ShowLess = "收起",
+            ShowMoreLines = n => $"再显示 {n} 行", ShowMoreRows = n => $"再显示 {n} 行",
+            EmptyTitle = l.EmptyTitle, Retry = l.Retry, Allow = l.Allow, Deny = l.Deny, ActionName = l.ActionName,
+            RunningPlaceholder = "正在等待结果", ApprovalPlaceholder = "请在输入区确认审批请求",
+            DeniedPlaceholder = "未完成调用", EmptyOutput = "无输出", RunningStatus = "执行中",
+            DeniedMeta = "已中止", ApprovalStatus = "等待审批", DeniedStatus = "已中止",
+            FailedStatus = message => message ?? "执行失败", DoneStatus = (summary, duration) => summary ?? duration ?? "已完成",
+            Results = n => $"{n} 条结果", Rows = n => $"{n} 行", Fields = n => $"{n} 个字段", Items = n => $"{n} 项",
+            Duration = l.Duration, RowName = l.RowName,
+            AnnounceRunning = l.AnnounceRunning, AnnounceSuccess = l.AnnounceSuccess,
+            AnnounceError = l.AnnounceError, AnnounceApproval = l.AnnounceApproval, AnnounceDenied = l.AnnounceDenied,
+            SimulatedNote = l.SimulatedNote, Using = l.Using, Used = l.Used,
+            WaitingForApproval = l.WaitingForApproval, Failed = l.Failed
+        };
+    }
 
     public static ArcItem Project(DougongDesktop.Ipc.ToolCallItem tool)
     {

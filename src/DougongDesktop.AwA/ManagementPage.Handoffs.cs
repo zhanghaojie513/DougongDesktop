@@ -94,23 +94,29 @@ public sealed partial class ManagementPage
 
     private void Handoffs(List<Node> content)
     {
-        content.Add(Row(Btn("生成交接草稿", () => Handoff("prepare"), "handoff-prepare", true,
+        content.Add(Row(Btn("生成交接草稿", () => GuardUnsaved("生成新草稿将放弃当前未保存的修改。", () => Handoff("prepare")), "handoff-prepare", true,
             !CanProject || Model.Current is not { Running: false }), Note("请等待当前回合结束再生成草稿。")));
         if (_handoff is { } selected) HandoffDetail(content, selected);
-        if (_data is not TaskHandoffsEvent data) return;
+        if (_data is not TaskHandoffsEvent data)
+        {
+            content.Add(Note(Busy ? "正在加载…" : Model.Connected ? "暂未加载数据，可点击上方「刷新」重试。" : "引擎未连接，重新连接后可刷新。"));
+            return;
+        }
         var items = data.Items.Where(i => DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(i.Workspace, _workspace)).ToArray();
         if (items.Length == 0) content.Add(Note("工作区暂无交接"));
         foreach (var item in items)
         {
-            var actions = new List<Node> { Btn("查看交接", () => Handoff("load", item), "handoff-load", disabled: !CanProject) };
+            var actions = new List<Node> { Btn("查看交接", () => GuardUnsaved("切换交接将放弃当前未保存的修改。", () => Handoff("load", item)), "handoff-load", disabled: !CanProject) };
             if (item.State == "committed")
             {
-                actions.Add(Btn("检查后接续", () => Handoff("inspect", item), "handoff-inspect", disabled: !CanProject));
-                actions.Add(Btn("关联到当前任务", () => Link(item), "handoff-link", disabled:
+                actions.Add(Btn("检查后接续", () => GuardUnsaved("检查其他交接将放弃当前未保存的修改。", () => Handoff("inspect", item)), "handoff-inspect", disabled: !CanProject));
+                actions.Add(Btn("关联到当前任务", () => GuardUnsaved("关联交接并离开页面将放弃未保存的修改。", () => Link(item)), "handoff-link", disabled:
                     !CanProject || Model.Current is not { Running: false, Context.CanPreview: true }));
             }
-            content.Add(Block(item.Content.Goal, Note($"{item.HandoffId}@{item.Revision} · {(item.State == "draft" ? "草稿" : "已确认")}"),
-                Row([..actions])));
+            var card = Block(item.Content.Goal, Note($"{item.HandoffId}@{item.Revision} · {(item.State == "draft" ? "草稿" : "已确认")}"),
+                Row([..actions]));
+            card.Key = $"{item.HandoffId}@{item.Revision}";
+            content.Add(card);
         }
     }
 

@@ -22,10 +22,10 @@ else if (Item is AssistantMessageItem assistant)
                 <Button Class="branch-assistant" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanBranchMessage)" @onclick="BranchHere">从此消息分叉</Button>
                 @if (Model.ReadAloudEnabled && !string.IsNullOrWhiteSpace(assistant.Text))
                 {
-                    <Button Class="message-speak" Variant="ButtonVariant.Ghost" @onclick="() => ReadAloud(assistant)">@(Speaking ? "停止朗读" : "朗读")</Button>
+                    <Button Class="message-speak" Variant="ButtonVariant.Ghost" aria-pressed="@(Speaking ? "true" : "false")" @onclick="() => ReadAloud(assistant)">@(Speaking ? "停止朗读" : "朗读")</Button>
                 }
-                <Button Class="feedback-up" Variant="ButtonVariant.Ghost" Disabled="@(!CanRate)" @onclick="Up">@UpLabel</Button>
-                <Button Class="feedback-down" Variant="ButtonVariant.Ghost" Disabled="@(!CanRate)" @onclick="Down">@DownLabel</Button>
+                <Button Class="feedback-up" Variant="ButtonVariant.Ghost" aria-pressed="@(Rated(FeedbackRating.Up) ? "true" : "false")" Disabled="@(!CanRate)" @onclick="Up">@UpLabel</Button>
+                <Button Class="feedback-down" Variant="ButtonVariant.Ghost" aria-pressed="@(Rated(FeedbackRating.Down) ? "true" : "false")" Disabled="@(!CanRate)" @onclick="Down">@DownLabel</Button>
                 @if (Turn is { } turn)
                 {
                     <Button Class="turn-usage" Variant="ButtonVariant.Ghost" aria-expanded="@(ShowUsage ? "true" : "false")" @onclick="ToggleUsage">用量 @turn.EffectiveTotalTokens tok</Button>
@@ -141,7 +141,7 @@ else if (Item is NoticeItem notice)
     .detail { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border: 1px solid var(--dg-border); border-radius: var(--arc-radius-panel); }
     .tool-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
     .body { white-space: pre-wrap; overflow-wrap: anywhere; }
-    .muted { color: var(--dg-muted); font-size: var(--arc-type-xs); }
+    .muted { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
     .error { color: var(--arc-danger); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
 </style>
 

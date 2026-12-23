@@ -84,12 +84,13 @@ public sealed partial class DshContextView
             nodes.Add(new Progress { Value = count, Max = total, Label = $"{name} · {count} tok · {(double)count / total:P0}" });
 
         nodes.Add(new Text($"消息预览 · {rows.Count} 条"));
-        if (rows.Count == 0) nodes.Add(new Text("暂无可预览的消息"));
+        if (rows.Count == 0) nodes.Add(new EmptyState { Title = "暂无可预览的消息" });
         Node Entry(Preview row, bool selected) => new Div
         {
             Key = row.Id, Class = "dg-admin-stack", Children = [
                 new Button { Class = selected ? "preview-selected" : "preview-locate",
-                    Variant = selected ? ButtonVariant.Primary : ButtonVariant.Secondary,
+                    Variant = selected ? ButtonVariant.Secondary : ButtonVariant.Ghost,
+                    Rest = selected ? new AttributeDictionary { ["aria-current"] = "true" } : null,
                     Disabled = Locate == null, OnClick = _ => Locate?.Invoke(row.Id),
                     Children = [new Text($"{row.Label} · 约 {row.Tokens} tok · 定位原消息")] },
                 new Text(Clip(row.Body))]

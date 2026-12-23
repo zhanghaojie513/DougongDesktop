@@ -66,7 +66,7 @@ public sealed partial class ManagementPage
         if (_decision != null)
         {
             content.Add(Row(Btn("保存候选修订", SaveDecision, "decision-save", true, !CanProject),
-                Btn("关闭编辑", () => { _decision = null; _formDirty = false; Status(""); }, "decision-close", disabled: Busy)));
+                Btn("关闭编辑", () => GuardUnsaved("关闭编辑将放弃未保存的修改。", () => { _decision = null; _formDirty = false; Status(""); }), "decision-close", disabled: Busy)));
             foreach (var (key, label) in DecisionFields)
                 content.Add(Field(key, label, multiline: key is not ("decision-title" or "decision-source")));
             if (_data is ProjectMemoriesEvent { History: { } history })
@@ -75,7 +75,11 @@ public sealed partial class ManagementPage
             return;
         }
         content.Add(Btn("新增决策", () => EditDecision(null), "decision-new", true, !CanProject));
-        if (_data is not ProjectMemoriesEvent data) return;
+        if (_data is not ProjectMemoriesEvent data)
+        {
+            content.Add(Note(Busy ? "正在加载…" : Model.Connected ? "暂未加载数据，可点击上方「刷新」重试。" : "引擎未连接，重新连接后可刷新。"));
+            return;
+        }
         var items = data.Items.Where(x => DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(x.Workspace, _workspace)).ToArray();
         if (items.Length == 0) content.Add(Note("工作区暂无项目决策"));
         foreach (var item in items)
@@ -89,10 +93,14 @@ public sealed partial class ManagementPage
         }
     }
 
-    private static Node DecisionCard(ProjectDecisionInfo item, params Node[] actions) =>
-        Block($"{item.Content.Title} · v{item.Revision} · {StateName(item.State)}",
+    private static Node DecisionCard(ProjectDecisionInfo item, params Node[] actions)
+    {
+        var card = Block($"{item.Content.Title} · v{item.Revision} · {StateName(item.State)}",
             Note($"{item.DecisionId}@{item.Revision} · {item.CreatedAt:g} · 审核人 {item.ApprovedBy ?? "待审核"}"),
             new Text(item.Content.Decision), Note("依据 · " + item.Content.Rationale),
             Note($"来源 · {item.Content.SourceReference} · {item.SourceVerifiedAt?.ToString("g") ?? "未核验"}"),
             new Text(item.Content.SourceExcerpt), Row(actions));
+        card.Key = $"{item.DecisionId}@{item.Revision}";
+        return card;
+    }
 }

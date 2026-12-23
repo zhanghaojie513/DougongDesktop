@@ -164,7 +164,9 @@ public sealed partial class ManagementPage
                 if (job.OmittedBytes > 0) rows.Add(Note($"已省略 {BackgroundJobStore.FormatBytes(job.OmittedBytes)}"));
                 rows.Add(Box("dg-task-output", new Text(entry.Output.Length > 0 ? entry.Output : "暂无输出")));
             }
-            content.Add(Block($"{BackgroundJobStore.FormatState(job)} · {job.Command}", [..rows]));
+            var card = Block($"{BackgroundJobStore.FormatState(job)} · {job.Command}", [..rows]);
+            card.Key = job.Id;
+            content.Add(card);
         }
     }
 
@@ -176,16 +178,22 @@ public sealed partial class ManagementPage
         if (tasks.Agents.Count == 0 && tasks.Results.Count == 0)
             content.Add(Note(tasks.AgentRequest == null ? "暂无子智能体" : "正在读取子智能体…"));
         foreach (var result in tasks.Results.Values)
-            content.Add(Block($"已领取 · {result.Id} · {AgentState(result.State)}",
-                Note($"工具轮次 {result.ToolRounds}"), Note(result.Diagnostic ?? ""), new Text(result.Text ?? "")));
+        {
+            var card = Block($"已领取 · {result.Id} · {AgentState(result.State)}",
+                Note($"工具轮次 {result.ToolRounds}"), Note(result.Diagnostic ?? ""), new Text(result.Text ?? ""));
+            card.Key = "result:" + result.Id;
+            content.Add(card);
+        }
         foreach (var agent in tasks.Agents.Values.OrderByDescending(a => a.StartedAt))
         {
             var running = agent.State == SubagentRunState.Running;
-            content.Add(Block($"{agent.Label} · {AgentState(agent.State)}",
+            var card = Block($"{agent.Label} · {AgentState(agent.State)}",
                 Note($"{agent.Id} · {agent.StartedAt:MM-dd HH:mm} · 来源回合 {agent.ParentTurnId ?? "未知"} · 工具轮次 {agent.ToolRounds?.ToString() ?? "未知"}"),
                 Confirm((running ? "cancel-" : "take-") + agent.Id, running ? "取消运行" : "领取结果",
                     () => { if (running) Model.CancelAgent(agent.Id); else Model.TakeResult(agent.Id); },
-                    !Model.Connected || tasks.AgentRequest != null, danger: running)));
+                    !Model.Connected || tasks.AgentRequest != null, danger: running));
+            card.Key = "agent:" + agent.Id;
+            content.Add(card);
         }
     }
 

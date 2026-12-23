@@ -5,6 +5,8 @@ namespace DougongDesktop.AwAFrontend;
 
 public sealed partial class ManagementPage
 {
+    private bool _voiceSaving;
+
     private void LoadVoice(VoiceStatusEvent state)
     {
         _fields["voice-provider"] = state.Provider;
@@ -13,6 +15,7 @@ public sealed partial class ManagementPage
         _fields["voice-endpoint"] = state.CloudEndpoint ?? "";
         _fields["voice-model"] = state.CloudModel ?? "";
         _fields["voice-key"] = "";
+        _formDirty = false;
     }
 
     private static string Permission(string? value) => value switch
@@ -36,9 +39,10 @@ public sealed partial class ManagementPage
             return;
         }
         content.Add(Note($"当前引擎 · {state.Provider} · {(state.Ready ? "已就绪" : "未就绪")} · 麦克风 {Permission(state.MicPermission)} · 系统语音 {Permission(state.SpeechPermission)}"));
-        Node Option(string field, string id, string label, string? suffix = null) => Btn(label, () =>
+        Node Option(string field, string id, string label, string? suffix = null) => SelectedBtn(label, () =>
         {
             _fields[field] = id;
+            _formDirty = true;
             _confirm = null;
             Refresh();
         }, field + "-" + (suffix ?? id), Get(field) == id, locked);
@@ -94,6 +98,7 @@ public sealed partial class ManagementPage
             CloudApiKey = clear ? "" : cloud ? Optional("voice-key") : null
         };
         _fields["voice-key"] = "";
+        _voiceSaving = true;
         Status("");
         Model.SaveVoice(command);
     }

@@ -19,6 +19,7 @@ public sealed class ConversationTurnRail : Component
     private readonly State<string> _active = new("");
     private readonly List<(string Turn, int First, string? Prompt)> _marks = [];
     private int _scanned;
+    private UIHost? _host;
 
     protected override bool PropsEqual(Component other) => other is ConversationTurnRail next &&
         Session == next.Session && Revision == next.Revision && First == next.First;
@@ -34,8 +35,20 @@ public sealed class ConversationTurnRail : Component
         Revision = next.Revision;
     }
 
-    protected override void OnMount() => Root!.Host!.FrameCompleted += Measure;
-    protected override void OnUnmount() => Root!.Host!.FrameCompleted -= Measure;
+    protected override void OnMount()
+    {
+        _host = Root?.Host;
+        if (_host is not null) _host.FrameCompleted += Measure;
+    }
+
+    protected override void OnUnmount()
+    {
+        if (_host is not null)
+        {
+            _host.FrameCompleted -= Measure;
+            _host = null;
+        }
+    }
 
     private void Measure(UIHost host)
     {

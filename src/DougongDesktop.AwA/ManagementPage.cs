@@ -44,7 +44,7 @@ public sealed partial class ManagementPage : Component
         (_section == Section.Automation && _editingTask != null && _formDirty) ||
         (_section == Section.Decisions && _decision != null && _formDirty) ||
         (_section == Section.Handoffs && _handoff?.State == "draft" && _formDirty) ||
-        (_section is Section.BuiltIns or Section.Subagent && _formDirty);
+        (_section is Section.BuiltIns or Section.Subagent or Section.Voice && _formDirty);
 
     internal void RequestClose() => GuardUnsaved("返回会话将放弃未保存的修改。", () => Close?.Invoke());
 
@@ -145,7 +145,15 @@ public sealed partial class ManagementPage : Component
         }
         if (_section == Section.Voice)
         {
-            if (Model.Voice is { } voice && !Model.VoiceConfigPending && !_fields.ContainsKey("voice-provider")) LoadVoice(voice);
+            if (!Model.VoiceConfigPending)
+            {
+                if (_voiceSaving)
+                {
+                    _voiceSaving = false;
+                    if (Model.VoiceNotice == "语音配置已保存。") _formDirty = false;
+                }
+                if (Model.Voice is { } voice && !_fields.ContainsKey("voice-provider")) LoadVoice(voice);
+            }
             Refresh();
         }
         if (_section >= Section.Handoffs)
@@ -186,6 +194,7 @@ public sealed partial class ManagementPage : Component
         _handoff = null;
         _decision = null;
         _formDirty = false;
+        _voiceSaving = false;
         _pendingNavigation = null;
         _discardPrompt = null;
         _cancellingInstall = false;
@@ -258,7 +267,7 @@ public sealed partial class ManagementPage : Component
         _confirm = null;
         if (_section == Section.ComputerUse) _cuaRequest = command;
         _pending = command.RequestId;
-        if (command is InstallDshBundleCommand) _installing = command.RequestId;
+        if (command is InstallDshBundleCommand) { _installing = command.RequestId; _cancellingInstall = false; }
         Progress("正在处理…");
         Model.RequestManagement(command);
     }
@@ -326,6 +335,7 @@ public sealed partial class ManagementPage : Component
                 break;
             case DshBundleChangedEvent change:
                 _installing = _pending = null;
+                _cancellingInstall = false;
                 if (change.Error is null) Open(Section.Installed);
                 else Status(change.Error);
                 return;
@@ -375,11 +385,11 @@ public sealed partial class ManagementPage : Component
             foreach (var section in sections)
             {
                 var target = section;
-                nav.Add(Btn(Titles[(int)target], () =>
+                nav.Add(SelectedBtn(Titles[(int)target], () =>
                 {
                     if (target == _section) return;
                     GuardUnsaved("切换页面将放弃当前未保存的修改。", () => Open(target));
-                }, $"admin-{target}", target == _section));
+                }, $"admin-{target}", target == _section, nav: true));
             }
         }
         Group("通用", Section.Appearance, Section.Notifications, Section.Memories);
@@ -388,15 +398,8 @@ public sealed partial class ManagementPage : Component
         Group("插件管理", Section.Installed, Section.Market, Section.BuiltIns, Section.Mcp, Section.Packages);
         Group("任务中心", Section.Fleet, Section.Trajectory, Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Sessions, Section.Automation);
         var content = new List<Node>();
-        if (_discardPrompt is { } discard)
-        {
-            content.Add(Block("未保存的修改",
-                Note(discard),
-                Row(Btn("继续编辑", CancelDiscardNavigation, "admin-keep-editing"),
-                    Btn("放弃修改", ConfirmDiscardNavigation, "admin-discard-changes", danger: true))));
-        }
         if (_section >= Section.Handoffs) TaskContent(content);
-        else if (_section == Section.ComputerUse) ComputerUseSettings(content);
+        else if (_section == Section.ComputerUse && _data is CuaStatusEvent) ComputerUseSettings(content);
         else if (_section == Section.Voice) VoiceSettings(content);
         else if (_section == Section.Notifications) NotificationSettings(content);
         else if (_section == Section.Subagent && _data is BuiltInPluginsConfigEvent built) SubagentSettings(content, built.Config.Subagent);
@@ -422,11 +425,56 @@ public sealed partial class ManagementPage : Component
                 Refresh();
                 Model.RequestManagement(new CancelDshInstallCommand { RequestId = Id(), TargetRequestId = targetInstall });
             }, "admin-cancel-install", disabled: _cancellingInstall));
-        return Box("dg-admin", Box("dg-admin-nav", [..nav]),
-            Box("dg-admin-main",
-                Row(Heading(Titles[(int)_section]), Btn("刷新", () => GuardUnsaved("刷新将放弃未保存的修改。", () => Open(_section)), "admin-refresh", disabled: Busy || Model.Opening)),
-                Note(_progress),
-                Box("dg-admin-scroll", Box("dg-admin-stack", [..content]))));
+        var navBar = Box("dg-admin-nav", [..nav]);
+        navBar.Role = Role.Navigation;
+        navBar.AriaLabel = "设置与管理导航";
+        var mainChildren = new List<Node>
+        {
+            Row(Heading(Titles[(int)_section]), Btn("刷新", () => GuardUnsaved("刷新将放弃未保存的修改。", () => Open(_section)), "admin-refresh", disabled: Busy || Model.Opening))
+        };
+        if (_progress.Length > 0)
+        {
+            var progressNode = Note(_progress);
+            progressNode.Attributes["aria-live"] = "polite";
+            mainChildren.Add(progressNode);
+        }
+        mainChildren.Add(Box("dg-admin-scroll", Box("dg-admin-stack", [..content])));
+        var rootChildren = new List<Node> { navBar, Box("dg-admin-main", [..mainChildren]) };
+        if (_discardPrompt is { } discard)
+        {
+            rootChildren.Add(new Dialog
+            {
+                Open = true,
+                OpenChanged = open => { if (!open) CancelDiscardNavigation(); },
+                Children =
+                [
+                    new DialogContent
+                    {
+                        CloseLabel = "取消",
+                        Children =
+                        [
+                            new DialogHeader
+                            {
+                                Children =
+                                [
+                                    new DialogTitle { Children = [new Text("未保存的修改")] },
+                                    new DialogDescription { Children = [new Text(discard)] }
+                                ]
+                            },
+                            new DialogFooter
+                            {
+                                Children =
+                                [
+                                    Btn("继续编辑", CancelDiscardNavigation, "admin-keep-editing"),
+                                    Btn("放弃修改", ConfirmDiscardNavigation, "admin-discard-changes", danger: true)
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            });
+        }
+        return Box("dg-admin", [..rootChildren]);
     }
 
     private static Div Box(string css, params Node[] children) => new() { Class = css, Children = [.. children] };
@@ -443,6 +491,22 @@ public sealed partial class ManagementPage : Component
         new() { Children = [new Text(text)], Class = css,
             Variant = danger ? ButtonVariant.Danger : primary ? ButtonVariant.Primary : ButtonVariant.Secondary,
             Disabled = disabled, OnClick = _ => action() };
+
+    private static Button SelectedBtn(string text, Action action, string css, bool selected, bool disabled = false, bool nav = false)
+    {
+        var rest = new AttributeDictionary();
+        if (nav) { if (selected) rest["aria-current"] = "page"; }
+        else rest["aria-pressed"] = selected ? "true" : "false";
+        return new()
+        {
+            Children = [new Text(text)],
+            Class = css,
+            Variant = selected ? ButtonVariant.Secondary : ButtonVariant.Ghost,
+            Disabled = disabled,
+            Rest = rest.Count > 0 ? rest : null,
+            OnClick = _ => action()
+        };
+    }
 
     private Node Confirm(string key, string title, Action action, bool disabled = false, string css = "admin-confirm", bool danger = false)
     {
@@ -464,7 +528,7 @@ public sealed partial class ManagementPage : Component
         void Update(string text)
         {
             _fields[key] = text;
-            if (_section is Section.Providers or Section.Automation or Section.Decisions or Section.Handoffs or Section.BuiltIns or Section.Subagent)
+            if (_section is Section.Providers or Section.Automation or Section.Decisions or Section.Handoffs or Section.BuiltIns or Section.Subagent or Section.Voice)
                 _formDirty = true;
             if (_section == Section.Providers && key == "provider-model") Refresh();
             if (_section == Section.Subagent && key is "allowed" or "sub-model") Refresh();

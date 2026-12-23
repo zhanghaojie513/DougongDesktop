@@ -9,7 +9,7 @@ public sealed partial class WorkspaceDock
     public DesktopPreferences Preferences { get; set; } = null!;
     private readonly HashSet<string> _dirtyLayouts = new(StringComparer.Ordinal);
     private readonly HashSet<string> _dirtyFolders = new(DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer);
-    private CancellationTokenSource? _saveDelay;
+    private IDisposable? _saveDelay;
 
     private DockWorkspace RestoreLayout(string key, DockPane[] panes)
     {
@@ -59,25 +59,17 @@ public sealed partial class WorkspaceDock
         ScheduleSave();
     }
 
-    private async void ScheduleSave()
+    private void ScheduleSave()
     {
-        if (Root?.Host?.Dispatcher is not { } dispatcher) return;
-        _saveDelay?.Cancel();
         _saveDelay?.Dispose();
-        var delay = _saveDelay = new CancellationTokenSource();
-        try
-        {
-            await Task.Delay(250, delay.Token).ConfigureAwait(false);
-            dispatcher.Post(() => { if (_saveDelay == delay) Flush(); });
-        }
-        catch (OperationCanceledException) { }
+        _saveDelay = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(250), Flush);
+        if (_saveDelay is null) Flush();
     }
 
     private void Closed(UIHost host) => Flush();
 
     private void Flush()
     {
-        _saveDelay?.Cancel();
         _saveDelay?.Dispose();
         _saveDelay = null;
         if (_dirtyLayouts.Count == 0 && _dirtyFolders.Count == 0) return;

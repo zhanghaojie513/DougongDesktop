@@ -86,6 +86,8 @@ public sealed partial class ManagementPage
             if (path != null)
             {
                 _fields[key] = path;
+                if (_section is Section.Providers or Section.Automation or Section.Decisions or Section.Handoffs or Section.BuiltIns or Section.Subagent or Section.Voice)
+                    _formDirty = true;
                 if (key == "native-feed") _entries = [];
             }
             Status(error ?? "");

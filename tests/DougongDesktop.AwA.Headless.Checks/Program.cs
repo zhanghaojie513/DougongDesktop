@@ -3,6 +3,7 @@ using AwA.Arc;
 using AwA.Arc.Dock;
 using AwAUI;
 using AwAUI.Headless;
+using AwAUI.Localization;
 using AwAUI.Platform;
 using AwAUI.Render;
 using AwAUI.Text.Testing;
@@ -114,6 +115,13 @@ using (var syntax = highlighter.CreateSession("csharp", StreamMark.Core.Highligh
 }
 var errors = new List<string>();
 host.Root.UnhandledError += error => errors.Add(error.ToString());
+var aw1005Diagnostics = new List<string>();
+host.Root.Diagnostic += d =>
+{
+    if (string.Equals(d.Code, "AW1005", StringComparison.OrdinalIgnoreCase) &&
+        (d.Component is null || d.Component.GetType().Assembly == typeof(AwAApplication).Assembly))
+        aw1005Diagnostics.Add($"{d.Code} ({d.Component?.GetType().Name ?? "unknown"}): {d.Message}");
+};
 var model = app.Probe;
 host.Mount(new ArcProbePage { ViewModel = model });
 window.Show();
@@ -152,7 +160,7 @@ Click(Find(element => element.HasClass("probe-complete")));
 Check(!model.IsStreaming && markdown.Find("列表二") > 0, "Complete did not flush and render the remaining chunks");
 
 Click(Find(element => element.HasClass("probe-dark")));
-Check(ProbeBackground() == Color.Parse("#151517"), $"Dark CSS token did not resolve: {ProbeBackground()} {Theme()} {model.Appearance}");
+Check(ProbeBackground() == Color.Parse("#141414"), $"Dark CSS token did not resolve: {ProbeBackground()} {Theme()} {model.Appearance}");
 Check(model.Appearance == ProbeAppearance.Dark && Theme() == "dark", $"Dark theme button failed: {model.Appearance} {Theme()} {Find(e => e.HasClass("probe-dark")).GetBoundingClientRect()}");
 Click(Find(element => element.HasClass("probe-light")));
 Check(ProbeBackground() == Color.Parse("#ffffff"), "Light CSS token did not resolve");
@@ -3670,12 +3678,147 @@ void CheckAuditRegressions()
     Check(HasText("未保存的修改"), "Dirty decision did not prompt before leaving ManagementPage");
     Press("admin-discard-changes");
     Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("admin-back")), "ManagementPage did not return to workspace");
+
+    // 11. Arc 0.3.4 zh-Hans localization is active with zero English leak in AgentTimelineLabels.
+    Check(LocalizationManager.Default.CurrentCulture.Peek().Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase),
+        $"ArcLocalization did not activate zh-Hans: {LocalizationManager.Default.CurrentCulture.Peek().Name}");
+    var zhTimeline = AwA.Arc.Special.Ai.AgentTimelineLabels.FromLocalization(LocalizationManager.Default);
+    Check(zhTimeline.Speedup(2.5).Contains("并行加速", StringComparison.Ordinal) &&
+        !zhTimeline.HandoffFrom("A", "B").StartsWith("From ", StringComparison.Ordinal),
+        $"AgentTimelineLabels leaked English strings: {zhTimeline.Speedup(2.5)} / {zhTimeline.HandoffFrom("A", "B")}");
+
+    // 12. ManagementPage unsaved-changes guard renders in a Dialog and catches BuiltIns Choices & Voice edits.
+    Shortcut(PhysicalKey.Comma, primary);
+    Press("admin-BuiltIns");
+    var builtInReq = restoredCommands.OfType<GetBuiltInPluginsConfigCommand>().Last();
+    reopenedWorkspace.Apply(new BuiltInPluginsConfigEvent
+    {
+        Sequence = 313, RequestId = builtInReq.RequestId, Config = new(new(), new(), new(), new())
+    });
+    Frame();
+    Press("search-tavily");
+    Press("admin-Appearance");
+    Check(host.Root.Overlay.Layers.Any(l => Elements(l).Any(n => n.Role == Role.Dialog && n.TextContent?.Contains("未保存的修改") == true)),
+        "BuiltIns Choice edit did not open unsaved-changes Dialog");
+    Press("admin-discard-changes");
+    Check(HasText("减少动态效果"), "Discard Dialog did not navigate to Appearance");
+
+    Press("admin-Voice");
+    var voiceReq = restoredCommands.OfType<GetVoiceStatusCommand>().Last();
+    reopenedWorkspace.Apply(new VoiceStatusEvent
+    {
+        Sequence = 314, RequestId = voiceReq.RequestId, Language = "auto", Provider = "apple-speech",
+        ModelOrigin = "auto", MicPermission = "authorized", SpeechPermission = "authorized"
+    });
+    Frame();
+    Press("voice-provider-cloud-whisper");
+    Press("admin-Appearance");
+    Check(host.Root.Overlay.Layers.Any(l => Elements(l).Any(n => n.Role == Role.Dialog && n.TextContent?.Contains("未保存的修改") == true)),
+        "Voice provider edit did not open unsaved-changes Dialog");
+    Press("admin-discard-changes");
+
+    // 13. ComputerUse section shows loading hint (never blank) when _data is null.
+    Press("admin-ComputerUse");
+    Check(HasText("正在加载…"), "ComputerUse rendered blank while waiting for status");
+
+    // 14. _cancellingInstall resets after failed DshBundleChangedEvent so next install can be cancelled.
+    Press("admin-Market");
+    var marketReq = restoredCommands.OfType<ListDshMarketIndexesCommand>().Last();
+    reopenedWorkspace.Apply(new DshMarketIndexesListedEvent
+    {
+        Sequence = 315, RequestId = marketReq.RequestId, Indexes = []
+    });
+    Frame();
+    Fill("bundle-spec", "demo-cancel-pkg");
+    Press("inspect-bundle");
+    var inspectReq = restoredCommands.OfType<InspectDshBundleCommand>().Last();
+    reopenedWorkspace.Apply(new DshBundleInspectedEvent
+    {
+        Sequence = 316, RequestId = inspectReq.RequestId,
+        Inspection = new("demo-cancel-pkg", "npm", "demo-cancel-pkg", "1.0.0", null, true, null, true, null, null, null)
+    });
+    Frame();
+    Press("install-bundle");
+    var installReq1 = restoredCommands.OfType<InstallDshBundleCommand>().Last();
+    Press("admin-cancel-install");
+    Check(Find(e => e.HasClass("admin-cancel-install")).IsDisabled, "Cancel install button did not disable while cancelling");
+    reopenedWorkspace.Apply(insightUpdate with
+    {
+        Sequence = 317, RequestId = installReq1.RequestId, Stage = "install", Target = "demo-cancel-pkg",
+        Error = "安装已取消", Bundles = [], Environment = environment
+    });
+    Frame();
+    Press("install-bundle");
+    var installReq2 = restoredCommands.OfType<InstallDshBundleCommand>().Last();
+    Check(!Find(e => e.HasClass("admin-cancel-install")).IsDisabled && HasText("取消安装"),
+        "_cancellingInstall remained stuck true after failed DshBundleChangedEvent");
+    reopenedWorkspace.Apply(insightUpdate with
+    {
+        Sequence = 318, RequestId = installReq2.RequestId, Stage = "install", Target = "demo-cancel-pkg",
+        Error = "已中止", Bundles = [], Environment = environment
+    });
+    Frame();
+
+    // 15. DshSlotView shows retry Alert (no crash loop) on WebView init failure and rejects non-loopback HostUrl.
+    Press("admin-Installed");
+    var installedReq = restoredCommands.OfType<ListDshBundlesCommand>().Last();
+    var validSlotEnv = new DshEnvironmentStatus(true, "v22", true, "9", true, "/profile", "running", ClientHostUrl: "http://127.0.0.1:45679");
+    var configBundle = new DshBundleInfo("cfg-sample", "1.0", "配置样例", null, null, null, true, true, "running", null, 0, 0, 0, [],
+        HasClientBundle: true, HasBundleConfig: true, ClientSlots: []);
+    reopenedWorkspace.Apply(new DshBundlesListedEvent
+    {
+        Sequence = 319, RequestId = installedReq.RequestId, Environment = validSlotEnv, Bundles = [configBundle]
+    });
+    Frame();
+    Press("client-config");
+    Check(Find(e => e.HasClass("dsh-slot-retry")).IsAttached && HasText("插件视图已停止"),
+        "DshSlotView did not show retry Alert on headless WebView InitializationFailed");
+    Press("dsh-slot-retry");
+    Check(Find(e => e.HasClass("dsh-slot-retry")).IsAttached && errors.Count == 0,
+        "DshSlotView retry errored or failed to stabilize");
+    Press("admin-refresh");
+    var invalidHostReq = restoredCommands.OfType<ListDshBundlesCommand>().Last();
+    var invalidSlotEnv = new DshEnvironmentStatus(true, "v22", true, "9", true, "/profile", "running", ClientHostUrl: "https://remote.example.com");
+    reopenedWorkspace.Apply(new DshBundlesListedEvent
+    {
+        Sequence = 320, RequestId = invalidHostReq.RequestId, Environment = invalidSlotEnv, Bundles = [configBundle]
+    });
+    Frame();
+    var slotView = Elements(host.Root.RootElement).SelectMany(Owners).OfType<DshSlotView>().First();
+    Check(slotView.CurrentUrl == null && HasText("插件本地 Web 宿主尚未就绪"),
+        "DshSlotView did not reject non-loopback HostUrl or clear CurrentUrl");
+    Press("admin-back");
+
+    // 16. DecisionCountdown must not flash red '0 秒后过期' on frame 1 when deadline is in the future.
+    var futureExpires = reopenedWorkspace.DecisionClock.GetUtcNow().AddSeconds(90);
+    reopenedWorkspace.Apply(new ApprovalRequestedEvent
+    {
+        Sequence = 321,
+        Request = new("approval-frame1", "layout-b", "turn-countdown", "call-1", "shell", "echo hi", "{}", "once", futureExpires, false)
+    });
+    platform.RunFrame();
+    Check(!HasText("0 秒后过期") && HasText("后过期"),
+        "DecisionCountdown flashed 0 秒后过期 on first frame");
+    Press("deny-once");
+    var denyCmd = restoredCommands.OfType<RespondApprovalCommand>().Last();
+    reopenedWorkspace.Delivered(denyCmd);
+    Frame();
+
+    // 17. WorkspaceDock.Browser clears cleanly on tab switch even after DockLayout rebuild.
+    var dock = Elements(host.Root.RootElement).SelectMany(Owners).OfType<WorkspaceDock>().First();
+    Tab("browser");
+    Check(dock.Browser != null, "WorkspaceDock.Browser did not bind when browser tab opened");
+    app.Extensions.Reload(livePrefs.PluginDirectory);
+    Frame();
+    Tab("plan");
+    Check(dock.Browser == null, "WorkspaceDock.Browser leaked stale instance after tab switch");
 }
 CheckAuditRegressions();
 Tab("terminal");
 Press("dock-start-terminal");
 Check(processes.Last().IsRunning, "Terminal missing before window close");
 Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
+Check(aw1005Diagnostics.Count == 0, "Unexpected AW1005 render-time state mutations: " + string.Join("; ", aw1005Diagnostics));
 window.Close();
 var closedPreferences = new DesktopPreferences(sandbox.Settings);
 Check(processes.All(p => !p.IsRunning) &&

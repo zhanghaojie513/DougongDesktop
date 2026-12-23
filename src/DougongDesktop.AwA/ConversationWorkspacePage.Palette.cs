@@ -9,7 +9,7 @@ public partial class ConversationWorkspacePage
     private readonly State<bool> _palette = new(false);
     private readonly ToastStore _notices = new();
     private Element? _paletteOrigin;
-    private static string ModifierLabel => OperatingSystem.IsMacOS() ? "⌘" : "Ctrl+";
+    private static string ModifierLabel => ArcPlatformShortcuts.IsApplePlatform ? ArcPlatformShortcuts.PrimaryModifierLabel() : ArcPlatformShortcuts.PrimaryModifierLabel() + "+";
     private static string PaletteLabel => $"命令 {ModifierLabel}K";
 
     private void OpenPalette()

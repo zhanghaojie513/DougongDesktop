@@ -157,9 +157,9 @@ public sealed partial class DshContextView : Component
             new Div { Class = "dg-admin-row", Children = [new Text($"上下文洞察 · {Bundle.Name} {Bundle.Version}"), refresh] },
             new Text($"{Bundle.ProjectionCount} 个投影 · {Bundle.RouteCount} 个接口")
         };
-        if (_pending != null) nodes.Add(new Text("正在读取上下文快照…"));
-        else if (!Model.Connected) nodes.Add(new Text("引擎离线，快照暂停更新"));
-        else if (_error != null) nodes.Add(new Text("快照读取失败 · " + _error));
+        if (_pending != null) nodes.Add(new StatusDot { Tone = StatusDotTone.Info, Pulse = true, ShowLabel = true, Label = "正在读取上下文快照…", Size = StatusDotSize.Sm });
+        else if (!Model.Connected) nodes.Add(new Alert { Tone = AlertTone.Warning, Description = "引擎离线，快照暂停更新" });
+        else if (_error != null) nodes.Add(new Alert { Tone = AlertTone.Danger, Description = "快照读取失败 · " + _error });
         if (_stats.Count != 0 || (_pending == null && _error == null && Model.Connected))
         {
             if (_pending != null || _error != null || !Model.Connected) nodes.Add(new Text("上次成功快照"));
@@ -171,7 +171,7 @@ public sealed partial class DshContextView : Component
                 nodes.Add(new Text($"覆盖 {_stats.Count} 个会话 · 累计 {totals.Sum(s => (decimal)(s.Turns ?? 0))} 轮 · {totals.Sum(s => (decimal)(s.Tokens ?? 0))} tokens"));
                 var rows = new List<Node>();
                 foreach (var session in Model.Sessions)
-                    rows.Add(new Div { Class = "dg-admin-row", Children = [
+                    rows.Add(new Div { Key = session.Id, Class = "dg-admin-row", Children = [
                         new Button { Class = "snapshot-open", Variant = ButtonVariant.Ghost, Children = [new Text(session.Title)],
                             Disabled = !Model.CanStartSession || Model.Current?.Id == session.Id, OnClick = _ => Model.Open(session.Id) },
                         new Text(_stats.GetValueOrDefault(session.Id)?.ToString() ?? "暂无快照")] });

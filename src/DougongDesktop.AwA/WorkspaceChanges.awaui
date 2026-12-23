@@ -1,7 +1,7 @@
 <div id="dock-changes" class="changes">
     @if (Model.CanSave || Model.Saving)
     {
-        <text>请先在文件页保存或放弃修改，再预览其他文件。</text>
+        <Alert Tone="AlertTone.Warning" Description="请先在文件页保存或放弃修改，再预览其他文件。" />
     }
     @if (Current?.Diff is { } diff)
     {
@@ -34,7 +34,7 @@
     }
     else
     {
-        <text class="empty">本回合暂无文件改动</text>
+        <EmptyState Title="本回合暂无文件改动" />
     }
 </div>
 <style>

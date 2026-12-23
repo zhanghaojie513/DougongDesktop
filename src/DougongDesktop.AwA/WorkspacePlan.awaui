@@ -11,7 +11,7 @@
     }
     else
     {
-        <text class="empty">本会话暂无计划</text>
+        <EmptyState Title="本会话暂无计划" />
     }
 </div>
 <style>

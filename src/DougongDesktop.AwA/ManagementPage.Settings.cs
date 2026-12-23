@@ -45,7 +45,7 @@ public sealed partial class ManagementPage
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
             { Status("无法保存工作详情，请检查 ui.json"); }
         }
-        Node Mode(string name, TranscriptViewMode value) => Btn(name, () => Save(mode: value),
+        Node Mode(string name, TranscriptViewMode value) => SelectedBtn(name, () => Save(mode: value),
             "work-" + ChatPresentation.ToKey(value), current.Mode == value);
         bool next = current.CollapseTiming == CollapseTiming.NextInput;
         bool final = current.FoldedReplies == FoldedReplies.Final;
@@ -60,11 +60,11 @@ public sealed partial class ManagementPage
                 _ => "始终显示全部步骤和回复。"
             }),
             Note("轮次折叠时机"),
-            Row(Btn("完成时折叠", () => Save(timing: CollapseTiming.Completion), "work-completion", !next, !current.FoldCompletedTurns),
-                Btn("下一次输入时折叠", () => Save(timing: CollapseTiming.NextInput), "work-next", next, !current.FoldCompletedTurns)),
+            Row(SelectedBtn("完成时折叠", () => Save(timing: CollapseTiming.Completion), "work-completion", !next, !current.FoldCompletedTurns),
+                SelectedBtn("下一次输入时折叠", () => Save(timing: CollapseTiming.NextInput), "work-next", next, !current.FoldCompletedTurns)),
             Note("折叠时保留的回复"),
-            Row(Btn("全部回复", () => Save(replies: FoldedReplies.All), "work-all", !final, !current.FoldCompletedTurns),
-                Btn("仅最终答复", () => Save(replies: FoldedReplies.Final), "work-final", final, !current.FoldCompletedTurns))));
+            Row(SelectedBtn("全部回复", () => Save(replies: FoldedReplies.All), "work-all", !final, !current.FoldCompletedTurns),
+                SelectedBtn("仅最终答复", () => Save(replies: FoldedReplies.Final), "work-final", final, !current.FoldCompletedTurns))));
     }
 
     private void Appearance(List<Node> content)
@@ -76,7 +76,7 @@ public sealed partial class ManagementPage
             { Status("无法写入界面偏好，请检查 ui.json"); }
         }
         Node Theme(string title, ProbeAppearance value) =>
-            Btn(title, () => Save(value, Preferences.Reduced), "theme-" + value, Preferences.Appearance == value);
+            SelectedBtn(title, () => Save(value, Preferences.Reduced), "theme-" + value, Preferences.Appearance == value);
         content.Add(Block("主题", Row(Theme("跟随系统", ProbeAppearance.System), Theme("浅色", ProbeAppearance.Light),
             Theme("深色", ProbeAppearance.Dark)),
             new Switch { Id = "reduce-motion", Label = "减少动态效果", Checked = Preferences.Reduced,
@@ -94,9 +94,13 @@ public sealed partial class ManagementPage
             case PermissionPresetListedEvent permissions:
                 content.Add(Note("全局默认权限 · " + permissions.State.CurrentName));
                 foreach (var option in permissions.State.Options)
-                    content.Add(Block(option.Name, Note(option.Description ?? ""),
+                {
+                    var card = Block(option.Name, Note(option.Description ?? ""),
                         Confirm(option.Key, "切换到" + option.Name, () =>
-                            Send(new SwitchPermissionPresetCommand { RequestId = Id(), Key = option.Key }), !option.Selectable || option.Key == permissions.State.CurrentKey)));
+                            Send(new SwitchPermissionPresetCommand { RequestId = Id(), Key = option.Key }), !option.Selectable || option.Key == permissions.State.CurrentKey));
+                    card.Key = option.Key;
+                    content.Add(card);
+                }
                 break;
             case AgentPresetsListedEvent presets:
                 content.Add(Block("新建预设", Field("preset-name", "名称"), Field("preset-prompt", "系统提示", multiline: true),
@@ -114,7 +118,9 @@ public sealed partial class ManagementPage
                         Send(new ActivateAgentPresetCommand { RequestId = Id(), Id = active ? null : preset.Id }), disabled: Busy) };
                     if (!preset.IsBuiltIn) actions.Add(Confirm(preset.Id, "删除", () =>
                         Send(new DeleteAgentPresetCommand { RequestId = Id(), Id = preset.Id }), danger: true));
-                    content.Add(Block(preset.Name, Note(preset.Description), Row([.. actions])));
+                    var card = Block(preset.Name, Note(preset.Description), Row([.. actions]));
+                    card.Key = preset.Id;
+                    content.Add(card);
                 }
                 break;
             case MemoriesListedEvent memory:
@@ -124,8 +130,12 @@ public sealed partial class ManagementPage
                 var activeMemories = memory.Items.Where(x => x.IsActive).ToArray();
                 if (activeMemories.Length == 0) content.Add(Note("暂无生效的偏好记忆"));
                 foreach (var item in activeMemories)
-                    content.Add(Block(item.Key, Note(item.Scope), new Text(item.Value), Confirm(item.ArtifactId, "停用", () =>
-                        Send(new DeleteMemoryCommand { RequestId = Id(), ArtifactId = item.ArtifactId, Workspace = Model.Workspace }), danger: true)));
+                {
+                    var card = Block(item.Key, Note(item.Scope), new Text(item.Value), Confirm(item.ArtifactId, "停用", () =>
+                        Send(new DeleteMemoryCommand { RequestId = Id(), ArtifactId = item.ArtifactId, Workspace = Model.Workspace }), danger: true));
+                    card.Key = item.ArtifactId;
+                    content.Add(card);
+                }
                 break;
         }
     }
@@ -189,16 +199,20 @@ public sealed partial class ManagementPage
             content.Add(Note($"当前模型 · 上下文 {config.ContextWindowTokens} · 最大输出 {config.MaxOutputTokens} tokens"));
         var choices = new List<Node>();
         foreach (var profile in profiles)
-            choices.Add(Btn(profile.DisplayName ?? profile.ProviderId, () =>
+        {
+            var choice = SelectedBtn(profile.DisplayName ?? profile.ProviderId, () =>
                 GuardUnsaved("切换服务商档案将放弃当前未保存的修改。", () => Edit(config, profile.ProviderId,
                     profile.DisplayName ?? profile.ProviderId, profile.BaseUrl, profile.Protocol, profile.DefaultModel,
-                    profile.IsCustom, profile.CustomModels, profile.RetryPolicy)), css: "provider-profile-" + choices.Count,
-                primary: profile.ProviderId == _profile, disabled: Busy || EditingModel));
+                    profile.IsCustom, profile.CustomModels, profile.RetryPolicy)), "provider-profile-" + choices.Count,
+                profile.ProviderId == _profile, Busy || EditingModel);
+            choice.Key = profile.ProviderId;
+            choices.Add(choice);
+        }
         choices.Add(Btn("新增自定义", () =>
             GuardUnsaved("新增自定义服务将放弃当前未保存的修改。", () => Edit(config, "custom-" + Id()[..12], "", "", "openai", null, true)),
             "provider-new", disabled: Busy || EditingModel));
         content.Add(Row([.. choices]));
-        Node Protocol(string name, string value) => Btn(name, () => { _fields["protocol"] = value; _formDirty = true; Refresh(); },
+        Node Protocol(string name, string value) => SelectedBtn(name, () => { _fields["protocol"] = value; _formDirty = true; Refresh(); },
             "protocol-" + value, Get("protocol") == value, Busy);
         var fields = new List<Node>();
         if (_custom) fields.Add(Field("provider-name", "显示名称"));

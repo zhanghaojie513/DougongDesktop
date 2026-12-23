@@ -48,14 +48,34 @@
         }
         return _steps;
     }
-    private static readonly AgentPlanLabels Labels = new()
+    private static readonly AgentPlanLabels Labels = CreateLabels();
+    private static AgentPlanLabels CreateLabels()
     {
-        Heading = "实施步骤", StepCount = count => $"{count} 步", StepsName = "计划步骤",
-        TitlePlaceholder = "填写步骤", TitleName = i => $"步骤 {i}", AddStep = "添加步骤",
-        KeepPlanning = "提出修改意见", Approve = "批准并开始实施", EditHint = "可编辑、删除或调整顺序",
-        EmptyPlan = "请添加步骤或提出修改意见", MoveName = (i, title) => $"移动步骤 {i} {title}",
-        RemoveName = (i, title) => $"移除步骤 {i} {title}"
-    };
+        var l = AgentPlanLabels.FromLocalization(AwAApplication.EnsureChineseLocalization());
+        return new()
+        {
+            Heading = "实施步骤", HeadingSeparator = l.HeadingSeparator, StepCount = count => $"{count} 步",
+            Position = l.Position, PlanName = l.PlanName, StepsName = "计划步骤", ActivityName = l.ActivityName,
+            TitlePlaceholder = "填写步骤", TitleName = i => $"步骤 {i}",
+            MoveName = (i, title) => $"移动步骤 {i} {title}", RemoveName = (i, title) => $"移除步骤 {i} {title}",
+            EditHint = "可编辑、删除或调整顺序", EmptyPlan = "请添加步骤或提出修改意见",
+            AddStep = "添加步骤", KeepPlanning = "提出修改意见", Approve = "批准并开始实施",
+            Pause = l.Pause, Resume = l.Resume, Retry = l.Retry, Skip = l.Skip, StartOver = l.StartOver,
+            Suggested = l.Suggested, AddedByAgent = l.AddedByAgent, FailedPrefix = l.FailedPrefix, SkippedTag = l.SkippedTag,
+            StatePending = l.StatePending, StateActive = l.StateActive, StateDone = l.StateDone,
+            StateFailed = l.StateFailed, StateSkipped = l.StateSkipped,
+            Working = l.Working, Paused = l.Paused, Failed = l.Failed, DoneIn = l.DoneIn,
+            ProgressName = l.ProgressName, ProgressValue = l.ProgressValue, Duration = l.Duration,
+            AnnounceRenamed = l.AnnounceRenamed, AnnounceMoved = l.AnnounceMoved, AnnounceRemoved = l.AnnounceRemoved,
+            AnnounceRemovedEmpty = l.AnnounceRemovedEmpty, AnnounceAdded = l.AnnounceAdded,
+            AnnouncePlanning = l.AnnouncePlanning, AnnounceSuggested = l.AnnounceSuggested,
+            AnnounceApproved = l.AnnounceApproved, AnnounceSimulated = l.AnnounceSimulated,
+            AnnounceDone = l.AnnounceDone, AnnounceInserted = l.AnnounceInserted, AnnounceFailed = l.AnnounceFailed,
+            AnnounceRetrying = l.AnnounceRetrying, AnnounceSkipped = l.AnnounceSkipped,
+            AnnouncePaused = l.AnnouncePaused, AnnounceResumed = l.AnnounceResumed,
+            AnnounceFinished = l.AnnounceFinished, AnnounceBackToDraft = l.AnnounceBackToDraft
+        };
+    }
     private void Revise() => Model.RevisePlan(Session, Item);
     private void Approve() => Model.ApprovePlan(Session, Item);
     private void ApproveSteps(IReadOnlyList<AgentPlanStep> steps)

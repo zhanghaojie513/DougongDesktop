@@ -104,8 +104,8 @@ public sealed partial class ManagementPage
         }
         var visible = members.Where(m => Matches(m.Info)).ToArray();
         var selected = visible.FirstOrDefault(m => m.Info.Id == _memberId);
-        if (_memberId is not (null or Lead) && selected == null) SelectMember(null);
-        Node FilterButton(string id, string name) => Btn(name, () => Filter(_memberQuery, id),
+        var effectiveMemberId = _memberId is null or Lead || selected != null ? _memberId : null;
+        Node FilterButton(string id, string name) => SelectedBtn(name, () => Filter(_memberQuery, id),
             "fleet-filter-" + (id.Length == 0 ? "all" : id), _memberFilter == id);
         content.Add(new Input
         {
@@ -116,22 +116,22 @@ public sealed partial class ManagementPage
         content.Add(Row(FilterButton("", "全部状态"), FilterButton("running", "运行中"),
             FilterButton("done", "已完成"), FilterButton("failed", "失败或取消"),
             Btn("清除筛选", () => Filter("", ""), "fleet-clear")));
-        void Pick(string? id) { SelectMember(_memberId == id ? null : id); Refresh(); }
+        void Pick(string? id) { SelectMember(effectiveMemberId == id ? null : id); Refresh(); }
         var buttons = new List<Node>
         {
-            Btn("全部成员", () => Pick(null), "fleet-all", _memberId == null),
-            Btn("主控", () => Pick(Lead), "fleet-lead", _memberId == Lead)
+            SelectedBtn("全部成员", () => Pick(null), "fleet-all", effectiveMemberId == null),
+            SelectedBtn("主控", () => Pick(Lead), "fleet-lead", effectiveMemberId == Lead)
         };
         foreach (var record in visible)
         {
             var agent = record.Info;
             var state = agent.State == SubagentRunState.Running && !Registered(agent) ? "状态待核实" : AgentState(agent.State);
-            var button = Btn($"{MemberName(agent)} · {state}", () => Pick(agent.Id), "fleet-member", _memberId == agent.Id);
+            var button = SelectedBtn($"{MemberName(agent)} · {state}", () => Pick(agent.Id), "fleet-member", effectiveMemberId == agent.Id);
             button.Key = agent.Id;
             buttons.Add(button);
         }
         content.Add(Row([..buttons]));
-        if (_memberId == Lead) content.Add(Note("已选择主控 · 显示各轮输入、推理、工具调用与回复"));
+        if (effectiveMemberId == Lead) content.Add(Note("已选择主控 · 显示各轮输入、推理、工具调用与回复"));
         if (members.Length == 0 && tasks.AgentRequest == null) content.Add(Note("当前会话尚无可关联的委派记录"));
         else if (visible.Length == 0 && members.Length > 0) content.Add(Note("没有匹配的成员"));
         if (selected is { Info: var member })
@@ -157,17 +157,17 @@ public sealed partial class ManagementPage
             else lines.Add(Note("当前注册表中已无此任务，仅展示历史记录。"));
             content.Add(Block(MemberName(member), [..lines]));
         }
-        FleetActivity(content, turns, visible);
+        FleetActivity(content, turns, visible, effectiveMemberId);
     }
 
     private void FleetActivity(List<Node> content, IReadOnlyList<TrajectoryTurnView> turns,
-        IReadOnlyList<TrajectorySubagentRecord> members)
+        IReadOnlyList<TrajectorySubagentRecord> members, string? activeMemberId)
     {
         var byEvent = members.ToDictionary(m => "subagent:" + m.Info.Id, m => m.Info, StringComparer.Ordinal);
         bool Include(TrajectoryEventRow row)
         {
-            if (_memberId == Lead) return row.Kind != TrajectoryEventKind.Subtool;
-            if (_memberId != null) return row.Kind == TrajectoryEventKind.Subtool && row.Id == "subagent:" + _memberId;
+            if (activeMemberId == Lead) return row.Kind != TrajectoryEventKind.Subtool;
+            if (activeMemberId != null) return row.Kind == TrajectoryEventKind.Subtool && row.Id == "subagent:" + activeMemberId;
             if (row.Kind == TrajectoryEventKind.Subtool) return byEvent.ContainsKey(row.Id);
             return _memberFilter == "" && string.IsNullOrWhiteSpace(_memberQuery);
         }
@@ -229,7 +229,7 @@ public sealed partial class ManagementPage
             var role = row.Kind == TrajectoryEventKind.Subtool ? "委派" : row.RoleLabel;
             var state = row.Kind == TrajectoryEventKind.Subtool ? AgentState(byEvent[row.Id].State)
                 : row.IsRunning ? "运行中" : row.Status == TrajectorySpanStatus.Failed ? "失败" : "已结束";
-            var entry = Row(Btn($"第 {source.TurnNumber} 轮 · {role} · {row.Title}",
+            var entry = Row(SelectedBtn($"第 {source.TurnNumber} 轮 · {role} · {row.Title}",
                 () => ShowActivity(_activity == key ? null : key), "fleet-event", _activity == key),
                 Note($"{row.StartedAt.ToLocalTime():HH:mm:ss} · {state}"));
             entry.Key = key;

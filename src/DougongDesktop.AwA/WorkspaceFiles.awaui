@@ -32,7 +32,7 @@
         </div>
         @if (_discard.Value is { } pending && Model.CanSave && pending.Text == Model.FileDraft)
         {
-            <text>放弃对 @file.Path 的未保存修改？此操作无法撤销。</text>
+            <Alert Tone="AlertTone.Warning" Title="未保存的修改" Description="@($"放弃对 {file.Path} 的未保存修改？此操作无法撤销。")" />
             <div class="actions">
                 <Button Class="dock-keep-editing" Variant="ButtonVariant.Secondary" @onclick="CancelClose">继续编辑</Button>
                 <Button Class="dock-discard-file" Variant="ButtonVariant.Danger" @onclick="ConfirmClose">放弃修改</Button>
@@ -40,7 +40,7 @@
         }
         @if (_imageError is { } imgErr)
         {
-            <text class="error">@imgErr</text>
+            <Alert Tone="AlertTone.Danger" Description="@imgErr" />
         }
         else if (Image is { } image)
         {
@@ -77,7 +77,7 @@
         }
         else if (file.IsBinary)
         {
-            <text>二进制文件 · @file.SizeBytes 字节</text>
+            <EmptyState Title="二进制文件" Description="@($"{file.SizeBytes} 字节")" />
         }
     }
     else if (Directory is { } directory)
@@ -85,11 +85,11 @@
         <div class="body-scroll">
             @if (directory.Error is { } error)
             {
-                <text class="error">@error</text>
+                <Alert Tone="AlertTone.Danger" Description="@error" />
             }
             @if (directory.Truncated is { } truncated)
             {
-                <text>@truncated</text>
+                <Alert Tone="AlertTone.Warning" Description="@truncated" />
             }
             @foreach (var entry in directory.Entries)
             {
@@ -106,13 +106,13 @@
             }
             @if (directory.Entries.Count == 0 && directory.Error is null)
             {
-                <text class="path">目录为空</text>
+                <EmptyState Title="目录为空" />
             }
         </div>
     }
     else
     {
-        <text class="path">@(Model.Connected ? "正在读取目录…" : "连接引擎后查看文件")</text>
+        <EmptyState Title="@(Model.Connected ? "正在读取目录…" : "连接引擎后查看文件")" />
     }
     @if (FileStatus is { } status)
     {

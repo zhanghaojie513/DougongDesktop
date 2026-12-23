@@ -9,7 +9,7 @@
                 <Button Variant="ButtonVariant.Secondary" Disabled="@(Model.Opening || Model.Saving || Model.CanSave || _pickingWorkspace.Value)" @onclick="PickWorkspace">选择工作区</Button>
                 @if (RecentFolders.Any())
                 {
-                    <Button Class="recent-workspaces" Variant="ButtonVariant.Ghost" @onclick="ToggleRecent">最近工作区</Button>
+                    <Button Class="recent-workspaces" Variant="ButtonVariant.Ghost" aria-expanded="@(_recent.Value ? "true" : "false")" @onclick="ToggleRecent">最近工作区</Button>
                     @if (_recent.Value)
                     {
                         <div class="recent-list">
@@ -60,7 +60,7 @@
                             @if (group.Name.Length > 0)
                             {
                                 <ExtensionMenu Extensions="@Extensions" Target="@group.Target">
-                                    <Button AsChild="true" Class="workspace-group" Variant="ButtonVariant.Ghost" @onclick="() => ToggleGroup(group.Path)">
+                                    <Button AsChild="true" Class="workspace-group" Variant="ButtonVariant.Ghost" aria-expanded="@(!group.Closed ? "true" : "false")" @onclick="() => ToggleGroup(group.Path)">
                                         <div style="width: 100%; min-width: 0; max-width: 100%; overflow: hidden; justify-content: flex-start;">
                                             <text class="group-label">@group.Label</text>
                                         </div>
@@ -131,7 +131,7 @@
         </div>
         <div id="workspace-center" class="conversation">
             <div class="toolbar">
-                <Button Class="workspace-toggle-sidebar" Variant="ButtonVariant.Ghost" @onclick="ToggleSidebar">@SidebarLabel</Button>
+                <Button Class="workspace-toggle-sidebar" Variant="ButtonVariant.Ghost" aria-expanded="@(_sidebar.Value ? "true" : "false")" @onclick="ToggleSidebar">@SidebarLabel</Button>
                 <div class="stack">
                     <text class="heading">@(Model.Current?.Title ?? "Dougong Desktop")</text>
                     <text class="muted">@Status</text>
@@ -141,7 +141,7 @@
                     <Button Class="workspace-reconnect" Variant="ButtonVariant.Secondary" @onclick="Retry">重新连接</Button>
                 }
                 <Button Class="open-palette" Variant="ButtonVariant.Ghost" @onclick="OpenPalette">@PaletteLabel</Button>
-                <Button Class="workspace-toggle-dock" Variant="ButtonVariant.Secondary" @onclick="ToggleDock">@DockLabel</Button>
+                <Button Class="workspace-toggle-dock" Variant="ButtonVariant.Secondary" aria-expanded="@(DockVisible ? "true" : "false")" @onclick="ToggleDock">@DockLabel</Button>
             </div>
             @if (Model.Current is { } selected && Active is null)
             {
@@ -173,14 +173,14 @@
                 </div>
             }
             <div class="view-tabs">
-                <Button Class="conversation-home" Variant="@(Active == null ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="ClosePanel">会话</Button>
+                <Button Class="conversation-home" Variant="@(Active == null ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-current="@(Active == null ? "page" : null)" @onclick="ClosePanel">会话</Button>
                 @if (Model.Current != null && ViewPinned("trajectory"))
                 {
                     <Button Class="session-trajectory" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenTrajectory">轨迹</Button>
                 }
                 @foreach (var tab in ConversationTabs.Where(t => ViewPinned(t.Id)))
                 {
-                    <Button @key="tab.MountKey" Class="client-tab" Variant="@(Active == tab ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="() => Show(tab.Id)">@tab.Title</Button>
+                    <Button @key="tab.MountKey" Class="client-tab" Variant="@(Active == tab ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-current="@(Active == tab ? "page" : null)" @onclick="() => Show(tab.Id)">@tab.Title</Button>
                 }
                 @if (Model.Current != null && ViewPinned("fleet"))
                 {
@@ -218,7 +218,7 @@
         </div>
         <div id="workspace-right-dock" class="@DockClass">
             <div class="view-tabs">
-                <Button Class="dock-maximize" Variant="ButtonVariant.Ghost" @onclick="ToggleDockMax">@(_dockMax.Value ? "还原右栏" : "最大化右栏")</Button>
+                <Button Class="dock-maximize" Variant="ButtonVariant.Ghost" aria-pressed="@(_dockMax.Value ? "true" : "false")" @onclick="ToggleDockMax">@(_dockMax.Value ? "还原右栏" : "最大化右栏")</Button>
                 <DropdownMenu Trigger="@ViewTrigger(true)" Items="@ViewMenu(true)" />
             </div>
             <WorkspaceDock Preferences="@Preferences" Mounted="MountDock" FileAction="FileAction" Desktop="@Desktop" Extensions="@Extensions" Model="@Model" />
@@ -234,10 +234,7 @@
             </Dialog>
         }
     </div>
-    @if (_notices.Entries.Length > 0)
-    {
-        <ToastStack Store="@_notices" Position="ToastPosition.TopCenter" />
-    }
+    <ToastStack Store="@_notices" Position="ToastPosition.TopCenter" />
     @if (Panel != 0)
     {
         <ManagementPage Notices="@_notices" StartMarket="@(Panel == 8)" BindTrace="BindTrace" StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
@@ -369,8 +366,8 @@
     .conversation-body { min-width: 0; width: 100%; flex: 1; display: flex; min-height: 0; }
     .right-dock { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; border-left: 1px solid var(--dg-border); background-color: var(--dg-surface); }
     .dock-hidden { display: none; }
-    .heading { font-size: 17px; font-weight: 600; }
-    .muted { color: var(--dg-muted); font-size: 12px; }
+    .heading { font-size: var(--arc-type-lg); font-weight: 600; overflow-wrap: anywhere; }
+    .muted { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
     .wrap { overflow-wrap: anywhere; }
     .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; }
 </style>

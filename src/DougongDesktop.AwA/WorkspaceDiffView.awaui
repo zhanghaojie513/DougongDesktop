@@ -3,11 +3,11 @@
     <text class="file-name">@Summary</text>
     @if (File.Truncated is { } note)
     {
-        <text class="diff-warning">@note</text>
+        <Alert Tone="AlertTone.Warning" Description="@note" />
     }
     @if (File.IsBinary)
     {
-        <text>二进制文件，无法显示文本差异。</text>
+        <EmptyState Title="二进制文件" Description="无法显示文本差异。" />
     }
     else if (HasSnapshots || !string.IsNullOrWhiteSpace(File.UnifiedDiff))
     {
@@ -47,7 +47,7 @@
     }
     else if (File.Truncated == null)
     {
-        <text>没有可显示的文本差异</text>
+        <EmptyState Title="没有可显示的文本差异" />
     }
 </div>
 <style>

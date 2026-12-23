@@ -35,6 +35,7 @@ public partial class ConversationWorkspacePage
                     break;
                 case DiskAction.Editor:
                     var editors = Desktop.Editors().OrderByDescending(e => e.Id == Preferences.PreferredEditor).ToArray();
+                    CaptureDialogOrigin();
                     _editorRequest = new(workspace, relative, directory, editors);
                     Refresh();
                     break;
@@ -44,7 +45,7 @@ public partial class ConversationWorkspacePage
     }
 
     private void EditorOpenChanged(bool open) { if (!open) CancelEditor(); }
-    private void CancelEditor() { _editorRequest = null; Refresh(); }
+    private void CancelEditor() { _editorRequest = null; Refresh(); RestoreDialogOrigin(); }
     private void ChooseEditor(DesktopAppTarget editor)
     {
         if (_editorRequest is not { } request || !request.Apps.Contains(editor)) return;

@@ -18,6 +18,7 @@ public sealed partial class WorkspaceDock : Component
 
     public ArcExtensionHost Extensions { get; set; } = null!;
     private readonly Dictionary<string, ArcExtensionHost.Panel> _installed = new(StringComparer.Ordinal);
+    private UIHost? _host;
 
     public Action<WorkspaceDock?>? Mounted { get; set; }
     private string LayoutKey => Model.Current is { } session ? "session:" + session.Id : "workspace:" + Model.Workspace;
@@ -26,12 +27,19 @@ public sealed partial class WorkspaceDock : Component
     public string? Selected => Current?.ActivePaneId;
     public void Select(string id) => Current?.ActivatePane(id);
 
+    private void BindBrowser(WorkspaceBrowser browser, bool mounted)
+    {
+        if (mounted) Browser = browser;
+        else if (ReferenceEquals(Browser, browser)) Browser = null;
+    }
+
     protected override void OnMount()
     {
         Mounted?.Invoke(this);
         Model.Changed += Refresh;
         Model.SessionDeleted += ForgetLayout;
-        Root!.Host!.Closed += Closed;
+        _host = Root?.Host;
+        if (_host is not null) _host.Closed += Closed;
         Extensions.Changed += PanelsChanged;
         PanelsChanged();
     }
@@ -65,7 +73,11 @@ public sealed partial class WorkspaceDock : Component
     protected override void OnUnmount()
     {
         Flush();
-        Root!.Host!.Closed -= Closed;
+        if (_host is not null)
+        {
+            _host.Closed -= Closed;
+            _host = null;
+        }
         Model.SessionDeleted -= ForgetLayout;
         Mounted?.Invoke(null);
         Model.Changed -= Refresh;
@@ -94,21 +106,9 @@ public sealed partial class WorkspaceDock : Component
                 Pane("plan", "计划", () => new WorkspacePlan { Model = Model }),
                 Pane("context", "参考资料", () => session is null
                     ? new Text("打开会话后查看参考资料")
-                    : new TaskContextPage { ViewModel = session.Context }),
+                    : new TaskContextPage { Key = session.Id, ViewModel = session.Context }),
                 Pane("terminal", "终端", () => new WorkspaceTerminalPane { Terminals = Terminals() }),
-                Pane("browser", "浏览器", () =>
-                {
-                    WorkspaceBrowser? current = null;
-                    return new WorkspaceBrowser
-                    {
-                        Desktop = Desktop,
-                        Mounted = browser =>
-                        {
-                            if (browser is not null) { current = browser; Browser = browser; }
-                            else if (ReferenceEquals(Browser, current)) Browser = null;
-                        }
-                    };
-                }),
+                Pane("browser", "浏览器", () => new WorkspaceBrowser { Desktop = Desktop, Mounted = BindBrowser }),
                 ..Extensions.DockPanels.Select(panel => PluginPane(panel, key))
             ];
             layout = RestoreLayout(key, panes);

@@ -62,6 +62,7 @@ public partial class ConversationWorkspacePage
         {
             if (!Available() || !Model.CanPreparePlugin) return;
             var title = dock ? "右侧栏工具" : "会话视图";
+            CaptureDialogOrigin();
             _guide = new(session, workspace, dock ? "sidebar.right.pane.tab" : "conversation.view",
                 title, $"创建一个 DSH {title}插件。");
             Refresh();
@@ -70,7 +71,7 @@ public partial class ConversationWorkspacePage
     }
 
     private void GuideChanged(bool open) { if (!open) CloseGuide(); }
-    private void CloseGuide() { _guide = null; Refresh(); }
+    private void CloseGuide() { _guide = null; Refresh(); RestoreDialogOrigin(); }
     private void PreparePlugin()
     {
         if (_guide is not { } guide || guide.Origin != Model.Current || guide.Workspace != Model.Workspace ||

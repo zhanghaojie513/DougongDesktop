@@ -69,12 +69,23 @@ public sealed partial class WorkspacePalette : Component
             {
                 Key = $"{entry.Group}:{entry.Label}:{i}",
                 Class = i == active ? "palette-row palette-current" : "palette-row",
-                Variant = i == active ? ButtonVariant.Primary : ButtonVariant.Ghost,
+                Variant = i == active ? ButtonVariant.Secondary : ButtonVariant.Ghost,
                 OnClick = _ => Finish(entry),
-                Rest = new AttributeDictionary { ["aria-selected"] = i == active ? "true" : "false" },
+                Rest = new AttributeDictionary
+                {
+                    ["id"] = $"palette-option-{i}",
+                    ["role"] = "option",
+                    ["aria-selected"] = i == active ? "true" : "false"
+                },
                 Children = [new Text(entry.Group + " · " + entry.Label), new Text(entry.Hint ?? "")]
             });
         }
+        var queryRest = new AttributeDictionary
+        {
+            ["aria-label"] = "搜索命令、工作区或会话",
+            ["aria-controls"] = "palette-results"
+        };
+        if (active >= 0) queryRest["aria-activedescendant"] = $"palette-option-{active}";
         return new Dialog
         {
             Open = true, OpenChanged = open => { if (!open) Finish(); },
@@ -94,12 +105,12 @@ public sealed partial class WorkspacePalette : Component
                     new Input
                     {
                         Id = "palette-query", Ref = _input,
-                        Rest = new AttributeDictionary { ["aria-label"] = "搜索命令、工作区或会话" },
+                        Rest = queryRest,
                         Value = _query.Value, ValueChanged = Search,
                         Placeholder = "搜索命令、工作区或会话",
                         OnSubmit = _ => { if (active >= 0) Finish(matches[active]); }
                     },
-                    new Div { Class = "palette-results", Role = Role.ListBox, AriaLabel = "匹配结果", Children = rows },
+                    new Div { Id = "palette-results", Class = "palette-results", Role = Role.ListBox, AriaLabel = "匹配结果", Children = rows },
                     new Div { Class = "dg-admin-row", Children =
                     [
                         new Text($"↑ ↓ 选择   ↵ 执行   Esc 返回   {active + 1}/{matches.Length}"),

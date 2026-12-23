@@ -1,6 +1,6 @@
 @using DougongDesktop.Ui.Core
 <div class="run-time">
-    <Badge Variant="BadgeVariant.Secondary">@_label.Value</Badge>
+    <Badge Variant="BadgeVariant.Secondary">@ElapsedLabel</Badge>
 </div>
 <style>
     .run-time { display: flex; flex-shrink: 0; }
@@ -8,15 +8,22 @@
 @code {
     public DateTimeOffset StartedAt { get; set; }
     public TimeProvider Clock { get; set; } = TimeProvider.System;
-    private readonly State<string> _label = new("");
+    private readonly State<int> _tick = new(0);
     private IDisposable? _timer;
+    private string ElapsedLabel
+    {
+        get
+        {
+            _ = _tick.Value;
+            return ChatPresentation.FormatElapsed(Clock.GetUtcNow() - StartedAt);
+        }
+    }
     protected override void OnMount() => Tick();
     protected override void OnUnmount() => _timer?.Dispose();
     private void Tick()
     {
         if (!IsMounted) return;
-        var elapsed = Clock.GetUtcNow() - StartedAt;
-        _label.Value = ChatPresentation.FormatElapsed(elapsed);
+        _tick.Value = _tick.Peek() + 1;
         _timer = Root?.Clock?.Schedule(TimeSpan.FromSeconds(1), Tick);
     }
 }

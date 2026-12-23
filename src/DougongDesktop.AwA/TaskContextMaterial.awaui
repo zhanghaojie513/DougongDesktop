@@ -5,11 +5,11 @@
     </CardHeader>
     <CardContent Class="evidence">
         <text class="body">@Item.Text</text>
-        @foreach (var source in Item.Sources)
+        @foreach (var entry in Item.Sources.Index())
         {
-            <div @key="source" class="source">
-                <text>@source.Reference</text>
-                <text class="body">@source.Excerpt</text>
+            <div @key="entry.Index" class="source">
+                <text>@entry.Item.Reference</text>
+                <text class="body">@entry.Item.Excerpt</text>
             </div>
         }
         @if (Item.Review is { } review)
@@ -22,7 +22,7 @@
 
 <style>
     .evidence, .source { display: flex; flex-direction: column; gap: 8px; }
-    .source { padding: 8px; border: 1px solid var(--dg-border); }
+    .source { padding: 8px; border: 1px solid var(--dg-border); border-radius: var(--arc-radius-control); }
     .body { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 

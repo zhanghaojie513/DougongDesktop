@@ -285,7 +285,8 @@ public sealed class ExtensionMenu : Component
             Style = "position: relative;",
             OnPointerDownCapture = e =>
             {
-                if (e.Button != PointerButtons.Right && !(e.Button == PointerButtons.Left && (e.Modifiers & KeyModifiers.Control) != 0)) return;
+                if (e.Button != PointerButtons.Right &&
+                    !(ArcPlatformShortcuts.IsApplePlatform && e.Button == PointerButtons.Left && (e.Modifiers & KeyModifiers.Control) != 0)) return;
                 if (e.CurrentTarget is not { } element) return;
                 e.StopPropagation();
                 e.PreventDefault();

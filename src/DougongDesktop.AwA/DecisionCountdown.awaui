@@ -1,12 +1,12 @@
 <div class="deadline">
     <text>@(Count > 1 ? $"待处理 {Count} 项" : "等待答复")</text>
-    @if (_seconds.Value <= 30)
+    @if (RemainingSeconds <= 30)
     {
-        <Badge Variant="BadgeVariant.Danger">@(_seconds.Value) 秒后过期</Badge>
+        <Badge Variant="BadgeVariant.Danger">@(RemainingSeconds) 秒后过期</Badge>
     }
     else
     {
-        <text>@(_seconds.Value / 60):@((_seconds.Value % 60).ToString("00")) 后过期</text>
+        <text>@(RemainingSeconds / 60):@((RemainingSeconds % 60).ToString("00")) 后过期</text>
     }
 </div>
 <style>
@@ -16,8 +16,17 @@
     public DateTimeOffset ExpiresAt { get; set; }
     public ConversationWorkspace Model { get; set; } = null!;
     public int Count { get; set; }
-    private readonly State<int> _seconds = new(0);
+    private readonly State<int> _tick = new(0);
     private IDisposable? _timer;
+    private int RemainingSeconds
+    {
+        get
+        {
+            _ = _tick.Value;
+            var remaining = ExpiresAt - Model.DecisionClock.GetUtcNow();
+            return remaining <= TimeSpan.Zero ? 0 : (int)Math.Ceiling(remaining.TotalSeconds);
+        }
+    }
     protected override void OnMount() => Tick();
     protected override void OnUnmount() => _timer?.Dispose();
     private void Tick()
@@ -29,7 +38,7 @@
             Model.CheckDeadlines();
             return;
         }
-        _seconds.Value = (int)Math.Ceiling(remaining.TotalSeconds);
+        _tick.Value = _tick.Peek() + 1;
         _timer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(Math.Min(1000, remaining.TotalMilliseconds)), Tick);
     }
 }

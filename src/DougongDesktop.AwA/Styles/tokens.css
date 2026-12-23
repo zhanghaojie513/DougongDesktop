@@ -1,5 +1,5 @@
 [data-arc-theme="light"] {
-  --dg-background: #ffffff;
+  --dg-background: var(--arc-background);
   --dg-surface: var(--arc-surface);
   --dg-foreground: var(--arc-foreground);
   --dg-muted: var(--arc-text-muted);
@@ -7,7 +7,7 @@
 }
 
 [data-arc-theme="dark"] {
-  --dg-background: #151517;
+  --dg-background: var(--arc-background);
   --dg-surface: var(--arc-surface);
   --dg-foreground: var(--arc-foreground);
   --dg-muted: var(--arc-text-muted);
@@ -37,7 +37,7 @@
 
 .workspace-palette { max-width: min(620px, 94vw); max-height: 90vh; }
 .palette-results { display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; }
-.palette-row { justify-content: space-between; width: 100%; overflow: hidden; }
+.palette-row { justify-content: space-between; width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .dg-split[data-slot="arc-resizable-panels"] { border: 0; border-radius: 0; }
 .dg-left-hidden > :first-child, .dg-right-hidden > :last-child,

@@ -59,11 +59,13 @@ public sealed partial class ManagementPage
         foreach (var app in state.AuthorizedApps)
         {
             var scope = app.Scope == "always" ? "长期" : "会话";
-            grants.Add(Row(Note($"{app.AppName} · {app.BundleId} · {scope}"),
+            var row = Row(Note($"{app.AppName} · {app.BundleId} · {scope}"),
                 Confirm("revoke:" + app.BundleId, "撤销", () => Send(new SetCuaAppAuthorizationCommand
                 {
                     RequestId = Id(), BundleId = app.BundleId, Authorized = false
-                }), css: "cua-revoke")));
+                }), css: "cua-revoke"));
+            row.Key = app.BundleId;
+            grants.Add(row);
         }
         if (state.AuthorizedApps.Count == 0) grants.Add(Note("暂无已授权应用"));
         content.Add(Block($"已授权应用（{state.AuthorizedApps.Count}）", [..grants]));
@@ -79,14 +81,18 @@ public sealed partial class ManagementPage
                 { RequestId = Id(), IncludeRunningApps = true }), "cua-list", disabled: Busy)
         };
         foreach (var app in state.RunningApps)
-            form.Add(Btn($"{app.AppName} · {app.BundleId}", () =>
+        {
+            var btn = Btn($"{app.AppName} · {app.BundleId}", () =>
             {
                 _confirm = null;
                 _fields["cua-id"] = app.BundleId;
                 _fields["cua-name"] = app.AppName;
                 _data = state with { RunningApps = [] };
                 Status("请核对应用标识后确认长期授权。");
-            }, "cua-select", disabled: Busy));
+            }, "cua-select", disabled: Busy);
+            btn.Key = app.BundleId;
+            form.Add(btn);
+        }
         content.Add(Block("添加应用", [..form]));
 
         Node Permission(string label, bool allowed, string pane) =>

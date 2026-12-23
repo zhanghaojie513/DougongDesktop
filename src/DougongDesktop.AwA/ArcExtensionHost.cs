@@ -138,8 +138,16 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
         Notify();
     }
 
+    private int _batchDepth;
+    private bool _batchDirty;
+
     private void Notify()
     {
+        if (_batchDepth > 0)
+        {
+            _batchDirty = true;
+            return;
+        }
         _revision.Value = _revision.Peek() + 1;
         Changed?.Invoke();
     }
@@ -149,12 +157,24 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
         if (_disposed) return;
         if (_host != null && _directory != directory) Watch(_host, directory);
         var previousDiagnostics = Diagnostics;
-        var previousRevision = _revision.Peek();
-        foreach (var entry in _entries.ToArray()) Unload(entry);
-        if (directory != null && Directory.Exists(directory)) LoadFromDirectory(directory);
-        else Diagnostics = [];
-        if (_revision.Peek() == previousRevision && !previousDiagnostics.SequenceEqual(Diagnostics))
-            Notify();
+        _batchDepth++;
+        try
+        {
+            foreach (var entry in _entries.ToArray()) Unload(entry);
+            if (directory != null && Directory.Exists(directory)) LoadFromDirectory(directory);
+            else Diagnostics = [];
+            if (!previousDiagnostics.SequenceEqual(Diagnostics))
+                _batchDirty = true;
+        }
+        finally
+        {
+            _batchDepth--;
+            if (_batchDepth == 0 && _batchDirty)
+            {
+                _batchDirty = false;
+                Notify();
+            }
+        }
         _workspace?.RefreshSkills();
     }
 

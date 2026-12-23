@@ -31,7 +31,7 @@ public sealed partial class ManagementPage
 
     private void RetryChoices(List<Node> fields)
     {
-        Node Option(string key, string label) => Btn(label, () =>
+        Node Option(string key, string label) => SelectedBtn(label, () =>
         {
             _retryPolicy = key;
             _formDirty = true;
@@ -77,19 +77,22 @@ public sealed partial class ManagementPage
             int index = i;
             var m = _models[i];
             bool active = SameModel(m.Id, Get("provider-model"));
-            rows.Add(Note($"{m.DisplayName ?? m.Id} · {m.Id} · 上下文 {m.ContextWindow} · 输出 {m.MaxOutputTokens}" +
-                (m.SupportsTextInput ? " · 文本" : "") + (m.SupportsImageInput ? " · 图片" : "") + (m.SupportsReasoning ? " · 推理" : "")));
-            rows.Add(Row(Btn(active ? "默认模型" : "设为默认", () => { _fields["provider-model"] = m.Id; _formDirty = true; Refresh(); },
-                    $"model-default-{i}", active, Busy || active),
-                Btn("编辑", () => EditModel(index), $"model-edit-{i}", disabled: Busy),
-                Btn("上移", () => MoveModel(index, -1), $"model-up-{i}", disabled: Busy || i == 0),
-                Btn("下移", () => MoveModel(index, 1), $"model-down-{i}", disabled: Busy || i == _models.Count - 1),
-                Confirm($"remove-model-{i}", "移除", () =>
-                {
-                    _models.RemoveAt(index);
-                    if (active) _fields["provider-model"] = _models.FirstOrDefault()?.Id ?? "";
-                    CatalogChanged();
-                }, css: $"model-remove-{i}", danger: true)));
+            var item = Box("dg-admin-stack",
+                Note($"{m.DisplayName ?? m.Id} · {m.Id} · 上下文 {m.ContextWindow} · 输出 {m.MaxOutputTokens}" +
+                    (m.SupportsTextInput ? " · 文本" : "") + (m.SupportsImageInput ? " · 图片" : "") + (m.SupportsReasoning ? " · 推理" : "")),
+                Row(SelectedBtn(active ? "默认模型" : "设为默认", () => { _fields["provider-model"] = m.Id; _formDirty = true; Refresh(); },
+                        $"model-default-{i}", active, Busy || active),
+                    Btn("编辑", () => EditModel(index), $"model-edit-{i}", disabled: Busy),
+                    Btn("上移", () => MoveModel(index, -1), $"model-up-{i}", disabled: Busy || i == 0),
+                    Btn("下移", () => MoveModel(index, 1), $"model-down-{i}", disabled: Busy || i == _models.Count - 1),
+                    Confirm($"remove-model-{i}", "移除", () =>
+                    {
+                        _models.RemoveAt(index);
+                        if (active) _fields["provider-model"] = _models.FirstOrDefault()?.Id ?? "";
+                        CatalogChanged();
+                    }, css: $"model-remove-{i}", danger: true)));
+            item.Key = m.Id;
+            rows.Add(item);
         }
         content.Add(Block($"模型列表（{_models.Count}）", [..rows]));
         if (_candidates.Count == 0) return;
@@ -98,12 +101,14 @@ public sealed partial class ManagementPage
         foreach (var m in _candidates.Skip(_candidateOffset).Take(page))
         {
             bool exists = _models.Any(x => SameModel(x.Id, m.Id));
-            candidates.Add(Btn((exists ? "已添加 · " : "添加 · ") + m.Id, () =>
+            var candidateBtn = Btn((exists ? "已添加 · " : "添加 · ") + m.Id, () =>
             {
                 _models.Add(m);
                 if (Get("provider-model") == "") _fields["provider-model"] = m.Id;
                 CatalogChanged();
-            }, "candidate-" + candidates.Count, disabled: Busy || exists));
+            }, "candidate-" + candidates.Count, disabled: Busy || exists);
+            candidateBtn.Key = m.Id;
+            candidates.Add(candidateBtn);
         }
         void Page(int change) { _candidateOffset += change; Refresh(); }
         content.Add(Block($"获取到的模型（{_candidates.Count}）", Row([..candidates]),

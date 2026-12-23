@@ -8,7 +8,7 @@
         <Button Class="browser-reload" Variant="ButtonVariant.Ghost" Disabled="@(Phase == LoadPhase.Empty)" @onclick="ReloadOrStop">@ReloadLabel</Button>
         @if (Phase == LoadPhase.Loading)
         {
-            <text>加载中…</text>
+            <StatusDot Tone="StatusDotTone.Info" Pulse="true" ShowLabel="true" Label="加载中…" Size="StatusDotSize.Sm" />
         }
     </div>
     <div class="actions">
@@ -24,7 +24,14 @@
     </div>
     @if (Status is { } status)
     {
-        <text class="@(Phase == LoadPhase.Failed ? "error" : "page-title")">@status</text>
+        @if (Phase == LoadPhase.Failed)
+        {
+            <Alert Tone="AlertTone.Danger" Description="@status" />
+        }
+        else
+        {
+            <text class="page-title">@status</text>
+        }
     }
     @if (Title is { Length: > 0 } title)
     {
@@ -36,7 +43,7 @@
     }
     else if (Phase == LoadPhase.Empty)
     {
-        <div class="empty-hint">输入 HTTP/HTTPS 地址或选择上方快捷入口以打开内置预览。</div>
+        <EmptyState Title="内置浏览器预览" Description="输入 HTTP/HTTPS 地址或选择上方快捷入口以打开内置预览。" />
     }
 </div>
 <style>
@@ -108,8 +115,8 @@
         }
     }
 
-    public Action<WorkspaceBrowser?>? Mounted { get; set; }
-    protected override void OnMount() => Mounted?.Invoke(this);
+    public Action<WorkspaceBrowser, bool>? Mounted { get; set; }
+    protected override void OnMount() => Mounted?.Invoke(this, true);
     public void Open(string address)
     {
         if (!IsMounted) return;
@@ -166,6 +173,21 @@
         }
         controller.InitializationFailed += _ => Unavailable("当前平台无法启动内置浏览器");
         controller.ProcessTerminated += _ => Unavailable("浏览器进程已退出");
+        controller.PermissionRequested += args => args.Decision = WebPermissionDecision.Deny;
+        controller.NewWindowRequested += args =>
+        {
+            args.Handled = true;
+            if (!Live()) return;
+            if (args.Uri is { } next && Allowed(next))
+            {
+                Start(next);
+                controller.Navigate(next);
+            }
+            else
+            {
+                _status.Value = "已阻止不安全的新窗口跳转";
+            }
+        };
         controller.NavigationStarting += args =>
         {
             args.Cancel = !Live() || !Allowed(args.Uri);
@@ -243,7 +265,7 @@
 
     protected override void OnUnmount()
     {
-        Mounted?.Invoke(null);
+        Mounted?.Invoke(this, false);
         Release();
     }
     private static bool Allowed(Uri uri) => uri.IsAbsoluteUri && WorkspaceDesktop.WebAddress(uri.OriginalString) != null;

@@ -71,7 +71,7 @@ public sealed partial class ManagementPage
         if (_editingTask is { } edit)
         {
             content.Add(Row(Btn("保存任务", () => SaveTask(edit), "schedule-save", true, !CanProject),
-                Btn("取消编辑", () => { _editingTask = null; _formDirty = false; Status(""); }, "schedule-close", disabled: Busy),
+                Btn("取消编辑", () => GuardUnsaved("取消编辑将放弃未保存的修改。", () => { _editingTask = null; _formDirty = false; Status(""); }), "schedule-close", disabled: Busy),
                 Btn(edit.Enabled ? "已启用，点击暂停" : "已暂停，点击启用", () =>
                 { _editingTask = edit with { Enabled = !edit.Enabled }; _formDirty = true; Refresh(); }, "schedule-enabled", disabled: Busy)));
             content.Add(Field("schedule-name", "任务名称"));
@@ -85,7 +85,11 @@ public sealed partial class ManagementPage
         }
         content.Add(Row(Btn("新建自动化任务", () => EditTask(new("", "", "", _workspace, 60, false)),
             "schedule-new", true, !CanProject || _data == null), Note("引擎运行时按计划执行，每次创建独立会话。")));
-        if (_data is not ScheduledTasksListedEvent list) return;
+        if (_data is not ScheduledTasksListedEvent list)
+        {
+            content.Add(Note(Busy ? "正在加载…" : Model.Connected ? "暂未加载数据，可点击上方「刷新」重试。" : "引擎未连接，重新连接后可刷新。"));
+            return;
+        }
         if (list.Tasks.Count == 0) content.Add(Note("暂无自动化任务"));
         foreach (var task in list.Tasks)
         {
@@ -104,10 +108,12 @@ public sealed partial class ManagementPage
                 actions.Add(Btn("打开执行会话", () => { Close?.Invoke(); Model.Open(id); },
                     "schedule-open", disabled: !Model.CanStartSession || Busy));
             var first = task.LastRunAt == null && task.FirstRunAt != null ? " · 首次 " + FirstTime(task) : "";
-            content.Add(Block(task.Name + (task.Enabled ? " · 已启用" : " · 已暂停"),
+            var card = Block(task.Name + (task.Enabled ? " · 已启用" : " · 已暂停"),
                 Note($"{task.Workspace} · 每 {task.IntervalMinutes} 分钟{first}"),
                 Note($"最近执行 · {task.LastRunAt?.ToLocalTime():g} {task.LastStatus ?? "尚未执行"}"),
-                Row([..actions]), new Text(task.Prompt)));
+                Row([..actions]), new Text(task.Prompt));
+            card.Key = task.Id;
+            content.Add(card);
         }
     }
 }

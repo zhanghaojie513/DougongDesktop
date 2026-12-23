@@ -126,14 +126,26 @@ public sealed class VoiceInput : Component
         var children = new List<Node>();
         var active = Model.Voice;
         var ready = active?.Ready == true && Model.CanCompose && !Model.VoiceConfigPending;
-        if (Model.Transcribing(Session.Id)) children.Add(new Text("正在转写语音…"));
+        if (Model.Transcribing(Session.Id))
+        {
+            var status = new Div { Class = "dg-admin-note", Children = [new Text("正在转写语音…")] };
+            status.Attributes["aria-live"] = "polite";
+            children.Add(status);
+        }
         else if (_operation != null)
         {
-            if (_stopping) children.Add(new Text("正在读取音频…"));
+            if (_stopping)
+            {
+                var status = new Div { Class = "dg-admin-note", Children = [new Text("正在读取音频…")] };
+                status.Attributes["aria-live"] = "polite";
+                children.Add(status);
+            }
             else
             {
                 children.Add(new Progress { Class = "voice-level", Value = _level, Max = 1, Label = "麦克风电平" });
-                children.Add(new Text($"录音中 · {_ms / 1000.0:F1} 秒"));
+                var status = new Div { Class = "dg-admin-note", Children = [new Text($"录音中 · {_ms / 1000.0:F1} 秒")] };
+                status.Attributes["aria-live"] = "polite";
+                children.Add(status);
                 children.Add(new Button { Class = "voice-stop", Children = [new Text("停止并转写")], OnClick = _ => ReadAudio(false) });
             }
             children.Add(new Button { Class = "voice-cancel", Variant = ButtonVariant.Secondary,
@@ -149,7 +161,12 @@ public sealed class VoiceInput : Component
                 children.Add(new Text($"云端转写 · {active.CloudEndpoint}"));
             if (active?.Ready != true)
                 children.Add(new Text(Model.VoiceConfigPending ? "正在读取语音配置…" : "请在「插件管理 → 语音输入」配置引擎。"));
-            if ((_error ?? Session.VoiceNotice) is { } message) children.Add(new Text(message));
+            if ((_error ?? Session.VoiceNotice) is { } message)
+            {
+                var notice = new Div { Class = "dg-cua-error", Children = [new Text(message)] };
+                notice.Attributes["aria-live"] = "polite";
+                children.Add(notice);
+            }
         }
         return new Div { Class = "dg-admin-row", Children = [..children] };
     }

@@ -1,6 +1,7 @@
 @using AwA.Arc.Terminal
 <div class="terminal">
     <div class="bar">
+        <StatusDot Tone="@(Running ? StatusDotTone.Success : StatusDotTone.Neutral)" Pulse="@Running" Size="StatusDotSize.Sm" />
         <text class="terminal-status">@Status</text>
         @if (Running)
         {
@@ -12,8 +13,8 @@
             <Button Class="dock-start-terminal" Variant="ButtonVariant.Secondary" @onclick="Start">@(Terminal.Generation == 0 ? "启动终端" : "重新启动")</Button>
         }
     </div>
-    <div class="surface">
-        <TerminalView Backend="@Terminal.Backend" FillContainer="true" OnData="@Terminal.Write"
+    <div class="surface" @ref="_surface">
+        <TerminalView Backend="@Terminal.Backend" ShowBorder="false" FillContainer="true" OnData="@Terminal.Write"
                       OnViewportSizeChanged="@Terminal.Resize" />
     </div>
     @if (_confirmation.Value is { } request && Running)
@@ -41,6 +42,7 @@
 </style>
 @code {
     public WorkspaceTerminal Terminal { get; set; } = null!;
+    private readonly Ref<Element> _surface = new();
     private sealed record Pending(int Generation, bool Restart);
     private readonly State<Pending?> _confirmation = new((Pending?)null);
     private readonly State<int> _version = new(0);
@@ -66,6 +68,21 @@
     }
     private void Start()
     {
-        if (Root?.Host?.Dispatcher is { } dispatcher) Terminal.Start(dispatcher);
+        if (Root?.Host?.Dispatcher is not { } dispatcher) return;
+        Terminal.Start(dispatcher);
+        Root?.RequestAfterLayout(FocusTerminalView);
+    }
+    private void FocusTerminalView()
+    {
+        if (!IsMounted || _surface.Current is not { } root) return;
+        var stack = new Stack<Element>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var el = stack.Pop();
+            for (var owner = el.Owner; owner != null; owner = owner.ParentComponent)
+                if (owner is TerminalView view) { view.FocusTerminal(); return; }
+            foreach (var child in el.Children) stack.Push(child);
+        }
     }
 }
