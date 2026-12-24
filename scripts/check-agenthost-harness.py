@@ -82,6 +82,14 @@ def turn(home, port, prompt="PRIVATE_PROMPT"):
         return session
 
 
+def send_feedback(port, session_id, item_id, rating, reason):
+    with socket.create_connection(('127.0.0.1', port), timeout=20) as conn:
+        cmd = dict(method='feedback/submit', requestId='fb-'+session_id,
+                   sessionId=session_id, itemId=item_id, rating=rating, reason=reason)
+        conn.sendall((json.dumps(cmd)+'\n').encode())
+        time.sleep(.2)
+
+
 def test(home, server):
     root = home/'auto-harness'
     status = root/'status.json'
@@ -93,10 +101,22 @@ def test(home, server):
         requests = json.loads(data)['modelRequests']
         assert requests and requests[0]['outputTokens'] == 4, requests
         assert b'PRIVATE_' not in data and session.encode() not in data
-        turn(home,port,"只输出 JSON 对象，字段为 PRIVATE_PROMPT")
+        session2 = turn(home,port,"只输出 JSON 对象，字段为 PRIVATE_PROMPT，联系 alice@example.com，密钥 sk-secret12345678")
         report = wait(lambda: next(root.glob("quality/*/format/*.json"),None))
         assert not json.loads(report.read_text())["valid"]
         assert b"PRIVATE_" not in report.read_bytes()
+        # Exercise SDK 0.2.0-alpha.10 feedback persistence -> EvidenceHarnessDiagnoser ->
+        # AutoHarnessScheduler -> cross-session AutoHarnessAggregator -> redacted HarnessTaskFactory drafts.
+        send_feedback(port, session, 'session:' + session, 'down', '[service-stability] 响应慢')
+        send_feedback(port, session2, 'session:' + session2, 'down', '[service-stability] 连接抖动')
+        wait(lambda: status.exists() and json.loads(status.read_text()).get('intake', {}).get('clusters', 0) >= 1)
+        st = json.loads(status.read_text())
+        assert st['intake']['workItems'] >= 2 and st['intake']['clusters'] >= 1, st['intake']
+        assert b'PRIVATE_' not in status.read_bytes() and b'sk-secret12345678' not in status.read_bytes()
+        aggregate = json.loads((root/'intake'/'aggregate.json').read_text())
+        assert aggregate['sessions'] >= 2 and aggregate['clusters'][0]['sessions'] >= 2, aggregate
+        drafts_raw = (root/'intake'/'draft-tasks.json').read_text()
+        assert '[redacted]' in drafts_raw and 'sk-secret12345678' not in drafts_raw and 'alice@example.com' not in drafts_raw, drafts_raw
         backup = next((root/'backups').glob(row.stem+'.*.json'))
         assert backup.read_bytes() == data
     assert json.loads(status.read_text())['state'] == 'stopped'
@@ -112,7 +132,7 @@ def test(home, server):
     with launch(home, server, False) as port:
         turn(home, port)
     assert status.read_bytes() == old
-    print('PASS AgentHost IPC, usage, content exclusion, shutdown, recovery, damaged backup and opt-out')
+    print('PASS AgentHost IPC, usage, content exclusion, alpha.10 intake/redaction, shutdown, recovery, damaged backup and opt-out')
 
 
 if __name__ == '__main__':

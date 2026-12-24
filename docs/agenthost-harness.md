@@ -226,3 +226,13 @@ SDK 从公开样例或受限需求语句推断单跳组合，在 boundaries/ 记
 同一预览环境可以通过 DOUGONG_REPOSITORY_POLICY_STORE 指向独立策略库的绝对路径。新会话的 `@repository/active/<id>` 固定读取活动版本并验证清单摘要，证据按活动版本分目录。第二批已在本机策略库晋级，后续迁移未通过。`@repository/preflight/<id>` 单独试用迁移后的参数修复，证据与正式候选隔离。两个入口都不写回源仓库。
 
 `@repository/binding/<id>` 在参数预检后增加 SDK 绑定检查，证据写入独立的 repository-binding 目录。`@repository/active/<id>` 校验清单摘要后按策略版本读取经验复用、参数预检及绑定检查设置。Thrift 的隔离策略库已晋级至第 2 版，但迁移未通过，未切换日常配置。
+
+## Auto Harness 证据诊断、跨会话聚合与脱敏草稿（0.2.0-alpha.10）
+
+用户通过界面提交消息或会话反馈（`feedback/submit`）时，`DesktopHarnessMonitor` 将评价写入会话伴生文件 `<session>.jsonl.feedback`（使用 SDK `JsonlMessageFeedbackStore`，不写入主会话日志、不进入模型上下文）。收到负面反馈且未关闭 `DOUGONG_CHAT_QUALITY` 时，后台调度 `AutoHarnessScheduler` + `EvidenceHarnessDiagnoser`（纯本地基于已提交工具/构建记录分流，零模型调用、不自动激活任何版本），并在 `auto-harness/intake/` 下持久化：
+
+- `stats.json`：累计调度轮次、工作项与跨会话聚类计数（非敏感汇总指标亦同步至 `status.json` 的 `intake` 字段）。
+- `aggregate.json`：由 `AutoHarnessAggregator` 生成的跨会话信号汇总与重复问题聚类（`sessions >= 2`）。
+- `draft-tasks.json`：由 `HarnessTaskFactory` 从失败回合提取并经 `HarnessEvidenceRedaction.Redact` 过滤常见密钥与邮箱后的待审评测任务草稿；原始证据快照保留在私密工作项目录中。
+
+离线回归验证包含在 `python3 scripts/check-agenthost-harness.py`。

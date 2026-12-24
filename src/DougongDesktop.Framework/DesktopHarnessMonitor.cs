@@ -1,6 +1,9 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using Dougong.Agent;
 using Dougong.Evolution;
@@ -10,7 +13,14 @@ namespace DougongDesktop.Framework;
 /// <summary>One local monitor per AgentHost. Transport health does not grade the user's task.</summary>
 public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncDisposable
 {
+    private const string IntakePolicyId = "desktop-evidence-v1";
+    private const string IntakeSignal = "__intake__";
     private readonly string _root;
+    private readonly string _sessionDirectory;
+    private readonly string _intakeRoot;
+    private readonly AutoHarnessScheduler _scheduler;
+    private readonly SemaphoreSlim _intakeGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, WeakReference<IAgentStore>> _liveStores = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChatEvolution> _services = new();
     private ChatEvolution SelectService(EngineOptions options, bool json = false, bool edit = false)
     {
@@ -29,6 +39,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private readonly Dictionary<string, ChatQuality> _quality = new();
     internal IAgentRuntime WithQuality(IAgentRuntime runtime, Microsoft.Extensions.AI.IChatClient client, IAgentStore store, EngineOptions options, HarnessLiveCapture capture)
     {
+        _liveStores[store.SessionId] = new WeakReference<IAgentStore>(store);
         if (Environment.GetEnvironmentVariable("DOUGONG_CHAT_QUALITY") == "0") return ChatEvolution.Wrap(runtime, client, store, null, null);
         ChatQuality Select(bool text)
         {
@@ -49,6 +60,8 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         new UnboundedChannelOptions { SingleReader = true });
     private readonly Task _worker;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions IndentedJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly Regex CategoryPrefix = new(@"\A\[([a-z0-9-]+)\]\s*(.*)\z", RegexOptions.Singleline | RegexOptions.CultureInvariant);
     private readonly HashSet<string> _seen = new();
     private readonly List<Point> _recent = new();
     private long _requests;
@@ -60,10 +73,15 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private sealed record Point(DateTime Time, bool Failed, bool Truncated);
     private int _damaged;
     private int _recovered;
+    private AutoHarnessRunStats? _intakeStats;
+    private int _draftTasks;
 
-    private DesktopHarnessMonitor(string directory)
+    private DesktopHarnessMonitor(string directory, string sessionDirectory)
     {
         _root = directory;
+        _sessionDirectory = Path.GetFullPath(sessionDirectory);
+        _intakeRoot = Path.Combine(directory, "intake");
+        _scheduler = new AutoHarnessScheduler(_intakeRoot, new EvidenceHarnessDiagnoser());
         _sink = new(directory);
         _worker = Task.Run(RunAsync);
     }
@@ -73,9 +91,9 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         if (Environment.GetEnvironmentVariable("DOUGONG_HARNESS_CAPTURE") is "0" or "false") return null;
         try
         {
-            var root = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(Path.TrimEndingDirectorySeparator(options.SessionDirectory)))!,
-                "auto-harness");
-            var monitor = new DesktopHarnessMonitor(root);
+            var sessionDirectory = Path.GetFullPath(Path.TrimEndingDirectorySeparator(options.SessionDirectory));
+            var root = Path.Combine(Path.GetDirectoryName(sessionDirectory)!, "auto-harness");
+            var monitor = new DesktopHarnessMonitor(root, sessionDirectory);
             if (Environment.GetEnvironmentVariable("DOUGONG_CHAT_QUALITY") != "0" && !string.IsNullOrWhiteSpace(options.ApiKey) &&
                 File.Exists(Path.Combine(root, "service", ChatEvolution.Identity(options, BuiltInPluginsConfigStore.Current.ReasoningEffort), "contract.json")))
                 monitor.SelectService(options);
@@ -177,6 +195,225 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         catch (Exception ex) { _damaged++; Warn(ex.GetType().Name); }
     }
 
+    /// <summary>
+    /// Persist user feedback to the SDK sidecar (<c>.feedback</c>, never inside the session log)
+    /// and schedule a local, zero-model-cost evidence intake &amp; cross-session aggregation pass.
+    /// </summary>
+    public async Task RecordFeedbackAsync(
+        string? sessionId,
+        string itemId,
+        DougongDesktop.Ipc.FeedbackRating rating,
+        string? reason,
+        SessionRuntime? liveRuntime = null,
+        CancellationToken ct = default)
+    {
+        if (!DailyEnabled || string.IsNullOrWhiteSpace(sessionId)) return;
+        try
+        {
+            var jsonlPath = SessionIndexStore.JsonlPath(_sessionDirectory, sessionId);
+            if (!File.Exists(jsonlPath)) return;
+            var records = await SnapshotSessionRecordsAsync(sessionId, jsonlPath, liveRuntime, ct).ConfigureAwait(false);
+            var sequence = ResolveFeedbackSequence(records, itemId);
+            if (sequence <= 0) return;
+
+            using var store = new JsonlMessageFeedbackStore(JsonlMessageFeedbackStore.PathFor(jsonlPath));
+            var listed = await store.ListAsync(ct).ConfigureAwait(false);
+            var existing = listed.Items.FirstOrDefault(i => i.RecordSequence == sequence);
+
+            if (rating == DougongDesktop.Ipc.FeedbackRating.None)
+            {
+                if (existing is not null)
+                    await store.DeleteAsync(new MessageFeedbackDelete(sequence, existing.Version), ct).ConfigureAwait(false);
+                return;
+            }
+
+            var (category, note) = ParseFeedbackReason(reason);
+            var sdkRating = rating == DougongDesktop.Ipc.FeedbackRating.Up
+                ? Dougong.Agent.FeedbackRating.Positive
+                : Dougong.Agent.FeedbackRating.Negative;
+            await store.PutAsync(new MessageFeedbackPut(sequence, sdkRating, note, category, existing?.Version), ct)
+                .ConfigureAwait(false);
+
+            if (sdkRating == Dougong.Agent.FeedbackRating.Negative)
+                _updates.Writer.TryWrite(IntakeSignal);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Warn("intake-feedback: " + ex.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Run one local Auto Harness intake + cross-session clustering + redacted draft task pass.
+    /// Produces review artifacts only; never invokes models or activates versions.
+    /// </summary>
+    public async Task<AutoHarnessScheduleResult?> RunIntakePassAsync(CancellationToken ct = default)
+    {
+        if (!DailyEnabled || !Directory.Exists(_sessionDirectory)) return null;
+        await _intakeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var sources = new List<AutoHarnessSessionSource>();
+            var feedbackStores = new List<JsonlMessageFeedbackStore>();
+            try
+            {
+                foreach (var feedbackPath in Directory.EnumerateFiles(_sessionDirectory, "*" + JsonlMessageFeedbackStore.Suffix)
+                    .OrderBy(p => p, StringComparer.Ordinal))
+                {
+                    if (sources.Count >= 128) break;
+                    var jsonlPath = feedbackPath[..^JsonlMessageFeedbackStore.Suffix.Length];
+                    if (!jsonlPath.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) || !File.Exists(jsonlPath))
+                        continue;
+                    var sessionId = Path.GetFileNameWithoutExtension(jsonlPath);
+                    var records = await SnapshotSessionRecordsAsync(sessionId, jsonlPath, null, ct).ConfigureAwait(false);
+                    if (records.Count == 0) continue;
+                    var fbStore = new JsonlMessageFeedbackStore(feedbackPath);
+                    feedbackStores.Add(fbStore);
+                    sources.Add(new AutoHarnessSessionSource(new SnapshotAgentStore(sessionId, records), fbStore));
+                }
+
+                if (sources.Count == 0) return null;
+                var result = await _scheduler.ProcessAsync(sources, new AutoHarnessPolicy(IntakePolicyId), ct)
+                    .ConfigureAwait(false);
+                _intakeStats = result.Stats;
+                Publish(Path.Combine(_intakeRoot, "aggregate.json"),
+                    JsonSerializer.SerializeToUtf8Bytes(result.Aggregates, IndentedJson), overwrite: true);
+
+                var evidences = new List<HarnessEvidence>();
+                foreach (var item in result.Aggregates.Items)
+                {
+                    var evidencePath = Path.Combine(_intakeRoot, item.Id, "evidence.json");
+                    if (!File.Exists(evidencePath)) continue;
+                    var evidence = JsonSerializer.Deserialize<HarnessEvidence>(
+                        await File.ReadAllBytesAsync(evidencePath, ct).ConfigureAwait(false), Json);
+                    if (evidence is not null) evidences.Add(evidence);
+                }
+                var drafts = HarnessTaskFactory.FromEvidenceItems(evidences)
+                    .Select(t => t with { Prompt = HarnessEvidenceRedaction.Redact(t.Prompt) })
+                    .ToArray();
+                _draftTasks = drafts.Length;
+                Publish(Path.Combine(_intakeRoot, "draft-tasks.json"),
+                    JsonSerializer.SerializeToUtf8Bytes(drafts, IndentedJson), overwrite: true);
+                return result;
+            }
+            finally
+            {
+                foreach (var fbStore in feedbackStores) fbStore.Dispose();
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Warn("intake-pass: " + ex.GetType().Name);
+            return null;
+        }
+        finally
+        {
+            _intakeGate.Release();
+        }
+    }
+
+    private async Task<IReadOnlyList<StoreRecord>> SnapshotSessionRecordsAsync(
+        string sessionId, string jsonlPath, SessionRuntime? liveRuntime, CancellationToken ct)
+    {
+        if (liveRuntime is not null && string.Equals(liveRuntime.SessionId, sessionId, StringComparison.Ordinal))
+            return await liveRuntime.SnapshotCommittedRecordsAsync(ct).ConfigureAwait(false);
+        if (_liveStores.TryGetValue(sessionId, out var weak) && weak.TryGetTarget(out var liveStore))
+        {
+            try
+            {
+                var list = new List<StoreRecord>();
+                await foreach (var record in liveStore.ReadCommittedAsync(ct).ConfigureAwait(false))
+                    list.Add(record with { Payload = record.Payload.Clone() });
+                return list;
+            }
+            catch (ObjectDisposedException)
+            {
+                _liveStores.TryRemove(sessionId, out _);
+            }
+        }
+        return await ReadJsonlSnapshotAsync(jsonlPath, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IReadOnlyList<StoreRecord>> ReadJsonlSnapshotAsync(string path, CancellationToken ct)
+    {
+        var records = new List<StoreRecord>();
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, useAsync: true);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                var hasSeq = root.TryGetProperty("Sequence", out var seqEl) || root.TryGetProperty("sequence", out seqEl);
+                var hasKind = root.TryGetProperty("Kind", out var kindEl) || root.TryGetProperty("kind", out kindEl);
+                var hasPayload = root.TryGetProperty("Payload", out var payloadEl) || root.TryGetProperty("payload", out payloadEl);
+                if (!hasSeq || !hasKind || !hasPayload || seqEl.ValueKind != JsonValueKind.Number || kindEl.ValueKind != JsonValueKind.String)
+                    continue;
+                if (!seqEl.TryGetInt64(out var seq) || !Enum.TryParse<StoreRecordKind>(kindEl.GetString(), out var kind))
+                    continue;
+                records.Add(new StoreRecord(seq, kind, payloadEl.Clone()));
+            }
+            catch (JsonException) { break; }
+        }
+        return records;
+    }
+
+    private static long ResolveFeedbackSequence(IReadOnlyList<StoreRecord> records, string itemId)
+    {
+        if (records.Count == 0) return 0;
+        if (long.TryParse(itemId, out var explicitSeq) && records.Any(r => r.Sequence == explicitSeq && r.Kind == StoreRecordKind.ModelResponse))
+            return explicitSeq;
+        for (int i = records.Count - 1; i >= 0; i--)
+        {
+            if (records[i].Kind == StoreRecordKind.ModelResponse)
+                return records[i].Sequence;
+        }
+        return 0;
+    }
+
+    private static (FeedbackCategory? Category, string? Note) ParseFeedbackReason(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) return (null, null);
+        var trimmed = reason.Trim();
+        var match = CategoryPrefix.Match(trimmed);
+        if (!match.Success) return (null, trimmed);
+        FeedbackCategory? category = match.Groups[1].Value switch
+        {
+            "task-result" => FeedbackCategory.TaskResult,
+            "instruction-following" => FeedbackCategory.InstructionFollowing,
+            "product-interaction" => FeedbackCategory.ProductInteraction,
+            "service-stability" => FeedbackCategory.ServiceStability,
+            "resource-cost" => FeedbackCategory.ResourceCost,
+            "security-privacy-permission" => FeedbackCategory.SecurityPrivacyPermission,
+            "other" => FeedbackCategory.Other,
+            _ => null
+        };
+        if (category is null) return (null, trimmed);
+        var rest = match.Groups[2].Value.Trim();
+        return (category, rest.Length > 0 ? rest : null);
+    }
+
+    private sealed class SnapshotAgentStore(string sessionId, IReadOnlyList<StoreRecord> records) : IAgentStore
+    {
+        public string SessionId => sessionId;
+        public StoreDurability Durability => StoreDurability.SurvivesProcessCrash;
+        public ValueTask CommitAsync(StoreRecord record, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("Read-only intake snapshot.");
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public async IAsyncEnumerable<StoreRecord> ReadCommittedAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var record in records)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return record;
+            }
+            await Task.CompletedTask;
+        }
+    }
+
     private void Heartbeat(string state)
     {
         var failures = _recent.Count(p => p.Failed);
@@ -191,6 +428,10 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
             daily = new { enabled = DailyEnabled, verdicts = _verdicts, followUps = _followUps,
                 toolFailures = _toolFailures, retries = _retries, missingUsage = _unmetered, replay = ChatEvolution.JsonEnabled,
                 editReplay = ChatEvolution.EditIdentity("") != null },
+            intake = _intakeStats is { } intakeStats
+                ? new { runs = intakeStats.Runs, sessions = intakeStats.Sessions, workItems = intakeStats.WorkItems,
+                    clusters = intakeStats.Clusters, draftTasks = _draftTasks, lastRunUtc = intakeStats.LastRunUtc }
+                : new { runs = 0, sessions = 0, workItems = 0, clusters = 0, draftTasks = _draftTasks, lastRunUtc = (DateTimeOffset?)null },
             recentTurns = _recent.Count,
             recentFailures = failures,
             recentTruncations = _recent.Count(p => p.Truncated),
@@ -230,7 +471,13 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 catch (IOException ex) { Warn(ex.GetType().Name); }
                 if (await Task.WhenAny(ready, Task.Delay(TimeSpan.FromSeconds(30))) != ready) continue;
                 if (!await ready) break;
-                while (reader.TryRead(out var id)) Observe(id);
+                bool runIntake = false;
+                while (reader.TryRead(out var id))
+                {
+                    if (id == IntakeSignal) runIntake = true;
+                    else Observe(id);
+                }
+                if (runIntake) await RunIntakePassAsync().ConfigureAwait(false);
                 ready = reader.WaitToReadAsync().AsTask();
             }
             Heartbeat("stopped");
@@ -248,5 +495,6 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         foreach (var worker in workers) await worker.DisposeAsync();
         _updates.Writer.TryComplete();
         await _worker.ConfigureAwait(false);
+        _intakeGate.Dispose();
     }
 }

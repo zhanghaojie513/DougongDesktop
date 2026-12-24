@@ -358,6 +358,15 @@ public sealed class SessionRuntime : IAsyncDisposable
         }
     }
 
+    internal async Task<IReadOnlyList<StoreRecord>> SnapshotCommittedRecordsAsync(CancellationToken ct)
+    {
+        if (_store == null) return [];
+        var list = new List<StoreRecord>();
+        await foreach (var record in _store.ReadCommittedAsync(ct).ConfigureAwait(false))
+            list.Add(record with { Payload = record.Payload.Clone() });
+        return list;
+    }
+
     // UI item IDs and event sequence numbers are not durable log offsets.
     // Match the ordered message stream, including repeated text, before allowing a cut.
     public async Task<MessageBoundary> ResolveBranchAsync(BranchMessageCommand command, CancellationToken ct)
