@@ -2,7 +2,7 @@
 
 桌面应用通过 EngineClient 启动独立 AgentHost。每个引擎进程启动一个 DesktopHarnessMonitor，退出时停止。已有进程不会热加载新程序集。界面关闭后若引擎仍在运行，监控也会继续。无需登录项或额外服务。
 
-主会话使用 Dougong.Evolution 0.2.0-alpha.8 的 HarnessLiveCapture。普通聊天沿用原有运行时。用户明确要求“只输出 JSON 对象”等格式时，额外检查最终文本的 JSON 语法和顶层类型。这不能证明内容正确，不会据此晋级。
+主会话使用 Dougong.Evolution 0.2.0-alpha.10 的 HarnessLiveCapture。普通聊天沿用原有运行时。用户明确要求“只输出 JSON 对象”等格式时，额外检查最终文本的 JSON 语法和顶层类型。这不能证明内容正确，不会据此晋级。
 
 ## 统计类任务
 
@@ -72,7 +72,7 @@ python3 scripts/audit-chat-evolution.py ../dougong/artifacts/desktop-chat/sdk7-f
 
 ## 日常反馈与故障恢复
 
-桌面端默认从 nuget.org 使用 `0.2.0-alpha.8`。日常评价、JSON 回放和开发任务路由都随公开包编译。普通构建不读取旧的 `artifacts/daily-feed/version.txt`。如需联调未发布的 SDK，可用 `bash scripts/stage-daily-sdk.sh` 指定一次性本地包源，下一次常规 `dotnet build DougongDesktop.slnx -c Release` 会重新还原公开版本。
+桌面端默认从 nuget.org 使用 `0.2.0-alpha.10`。日常评价、JSON 回放、开发任务路由，以及共识验证、独立评分、局部/双模块修复经验复用和仓库修复入口均已随公开包直接编译（不再需要本机 `DOUGONG_CONSENSUS_PREVIEW` 预览宏）。普通构建不读取旧的 `artifacts/daily-feed/version.txt`。如需联调未发布的 SDK，可用 `bash scripts/stage-daily-sdk.sh` 指定一次性本地包源，下一次常规 `dotnet build DougongDesktop.slnx -c Release` 会重新还原公开版本。
 
 引擎随桌面连接启动。连接中断时桌面客户端在两分钟内最多尝试三次恢复，依次等待 1、2、4 秒，串行重连，重新打开当前会话并刷新列表。不会重新发送任务、工具调用或审批。关闭客户端取消重连。应用关闭期间不提供系统守护服务。设置页的诊断信息读取心跳与端点 PID，超过 90 秒的旧心跳不视为可用。状态在打开设置页和连接状态变化时更新。
 
