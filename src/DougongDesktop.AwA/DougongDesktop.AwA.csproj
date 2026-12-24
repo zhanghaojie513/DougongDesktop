@@ -23,6 +23,7 @@
     <PackageReference Include="AwAUI.Arc.Tables" />
     <PackageReference Include="AwAUI.Arc.Highlighting" />
     <PackageReference Include="AwAUI.Arc.Markdown" />
+    <PackageReference Include="AwAUI.Arc.StreamMark.Mermaid" />
     <PackageReference Include="AwAUI.Arc.Special.Ai.Agents" />
     <PackageReference Include="AwAUI.Arc.Special.Ai.Ops" />
   </ItemGroup>

@@ -28,6 +28,7 @@
     <PackageVersion Include="AwAUI.Arc.Tables" Version="0.3.6" />
     <PackageVersion Include="AwAUI.Arc.Highlighting" Version="0.3.6" />
     <PackageVersion Include="AwAUI.Arc.Markdown" Version="0.3.6" />
+    <PackageVersion Include="AwAUI.Arc.StreamMark.Mermaid" Version="0.3.6" />
     <PackageVersion Include="AwAUI.Arc.Special.Ai.Agents" Version="0.3.6" />
     <PackageVersion Include="AwAUI.Arc.Special.Ai.Ops" Version="0.3.6" />
 

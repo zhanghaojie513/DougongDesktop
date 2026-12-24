@@ -15,7 +15,7 @@
 else if (Item is AssistantMessageItem assistant)
 {
     <div class="assistant">
-        <Markdown Text="@assistant.Text" IsPaced="false" />
+        <Markdown Text="@assistant.Text" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
         @if (!assistant.IsStreaming)
         {
             <div class="message-actions">
@@ -60,7 +60,7 @@ else if (Item is ReasoningItem reasoning)
         }
         @if (Expanded)
         {
-            <Markdown Text="@reasoning.Text" IsPaced="false" />
+            <Markdown Text="@reasoning.Text" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
             @if (!reasoning.IsStreaming && !string.IsNullOrWhiteSpace(reasoning.Text))
             {
                 @if (Model.TranslationEnabled)

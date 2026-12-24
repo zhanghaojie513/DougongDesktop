@@ -63,7 +63,7 @@
             @if (!Editing && Model.Location == null && IsMarkdown(file.Path))
             {
                 <div class="body-scroll">
-                    <Markdown Text="@text" IsPaced="false" />
+                    <Markdown Text="@text" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
                 </div>
             }
             else

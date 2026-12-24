@@ -35,7 +35,7 @@
             <CardHeader><CardTitle>Markdown 流式渲染</CardTitle></CardHeader>
             <CardContent Class="fields">
                 <div id="probe-markdown" class="markdown">
-                    <Markdown Text="@MarkdownAdapter.Value" IsPaced="false" />
+                    <Markdown Text="@MarkdownAdapter.Value" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
                 </div>
                 <div class="row">
                     <Button Class="probe-start" @onclick="StartStream">开始流式</Button>

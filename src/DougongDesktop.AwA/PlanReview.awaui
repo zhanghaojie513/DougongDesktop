@@ -10,7 +10,7 @@
     }
     else
     {
-        <Markdown Text="@Text" IsPaced="false" />
+        <Markdown Text="@Text" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
         @if (Ready)
         {
             <div class="actions">

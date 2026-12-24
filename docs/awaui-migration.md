@@ -188,7 +188,7 @@ AwAUI.Headless 覆盖键盘和按钮排队、单条取消、附件快照、顺�
 
 AwAUI.Headless 检查菜单服务先到和页面先挂载两种顺序、卸载恢复、文件编辑保护、目标编辑、清空和打开命令面板。macOS 应用包另行验证了 AppKit 菜单中的「视图 → 命令面板」。
 
-升级到 AwA.Arc 0.1.11 后，宿主在初始化时调用 `ArcHighlighting.Enable()`，Markdown 代码块使用 Monarch 高亮。无头检查覆盖 C# 增量追加和未知语言识别。
+升级到 AwA.Arc 0.1.11 后，宿主在初始化时调用 `ArcHighlighting.Enable()`，Markdown 代码块使用 Monarch 高亮。无头检查覆盖 C# 增量追加和未知语言识别。升级到 AwA.Arc 0.3.6 后，通过 `AwAUI.Arc.StreamMark.Mermaid`（纯托管 24 种图表原生 SVG 引擎，兼容 NativeAOT 裁剪）为所有会话回复、推理过程、计划评审、插件 README 与右栏 Markdown 预览统一接入离线 Mermaid 图表渲染，并覆盖浅/深色 Mermaid 渲染与相邻脚注解析无头检查。
 
 ### 配置文件、工作详情和焦点恢复
 
@@ -363,7 +363,7 @@ STOP_RUNNING_APPS=0 bash scripts/all-checks.sh
 
 `DougongDesktop.Ipc` 已全面迁移至源生成 `DesktopJsonContext`（零反射、`<IsAotCompatible>true</IsAotCompatible>`）与 `CamelCaseStrictEnumConverter<TEnum>`，`DougongDesktop.Presentation`（`SessionMarkdown`）与 `DougongDesktop.Packages`（`PackagesJsonContext`）也已消除全部 JSON 反射。macOS arm64 的 `dotnet publish -p:PublishAot=true` 可直接链接出原生二进制，整棵 `AwA.Desktop` 闭包零 JSON `IL2026`/`IL3050` 警告（仅 `ArcExtensionHost.LoadOne` 动态加载第三方 `.nupkg` DLL 属 JIT 专属能力）。协议守卫 `ipc-source-gen-aot-ready` 固定校验全量消息元数据、枚举严格 camelCase 契约与线上字节序一致性。
 
-在 AwAUI 0.3.8 / AwA.Arc 0.3.4 上，`AwAApplication` 已注册全部 7 个 Arc 包的内置 `zh-Hans` 本地化资源、订阅 `Platform.Settings` 同步系统高对比度至 `ArcThemeState.ContrastMode`，并在无头与真机窗口检查中启用 `UIRoot.Diagnostic` 应用侧零 `AW1005` 断言。后续仍需在 Windows/Linux 实机持续验证系统 IME、剪贴板、文件选择与多显示器行为。
+在 AwAUI 0.3.16 / AwA.Arc 0.3.6 上，`AwAApplication` 已注册全部 7 个 Arc 包的内置 `zh-Hans` 本地化资源、原生纯托管 Mermaid 图表插件（`AwAUI.Arc.StreamMark.Mermaid`）、订阅 `Platform.Settings` 同步系统高对比度至 `ArcThemeState.ContrastMode`，并在无头与真机窗口检查中启用 `UIRoot.Diagnostic` 应用侧零 `AW1005` 断言；同时受益于 AwAUI 0.3.16 原生平台字体解析（macOS CoreText San Francisco / SF Mono、Windows DirectWrite、Linux fontconfig）与 StreamMark 脚注/行内解析修复。后续仍需在 Windows/Linux 实机持续验证系统 IME、剪贴板、文件选择与多显示器行为。
 
 ## 临时提示与扩展菜单
 

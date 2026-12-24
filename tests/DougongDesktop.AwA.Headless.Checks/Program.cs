@@ -11,6 +11,10 @@ using AwAUI.UI;
 using DougongDesktop.AwAFrontend;
 using DougongDesktop.App.Services;
 using DougongDesktop.Presentation;
+using StreamMark.AwAUI.Extensions;
+using StreamMark.Core.Parsing;
+using StreamMark.Core.Model;
+using StreamMark.Mermaid;
 
 VoiceCaptureChecks.Run();
 if (args.Contains("--voice-capture-only")) return;
@@ -112,6 +116,21 @@ using (var syntax = highlighter.CreateSession("csharp", StreamMark.Core.Highligh
     var appended = syntax.Update("int count = 1;\nreturn count;");
     Check(!firstLine.IsEmpty && appended.Count == 2 && firstLine.SequenceEqual(appended[0]) &&
         !appended[1].IsEmpty, "Incremental syntax highlighting lost prior tokens");
+}
+// AwA.Arc 0.3.5+ native pure-managed Mermaid engine & 0.3.6 StreamMark adjacent footnotes fix.
+{
+    var mermaidRenderer = AwAApplication.MarkdownServices.Registry.Diagrams.OfType<MermaidDiagramRenderer>().FirstOrDefault();
+    Check(mermaidRenderer != null && mermaidRenderer.CanRender("mermaid"), "Native Mermaid plugin was not registered on MarkdownServices");
+    var lightDiagram = mermaidRenderer!.Render("flowchart LR\nA[Start] --> B[Done]",
+        new DiagramRenderContext(false, Color.FromRgb(20, 20, 20), Color.FromRgb(255, 255, 255), Color.FromRgb(124, 58, 237), null, 14));
+    var darkDiagram = mermaidRenderer.Render("sequenceDiagram\nUser->>Agent: Hello\nAgent-->>User: Done",
+        new DiagramRenderContext(true, Color.FromRgb(240, 240, 240), Color.FromRgb(20, 20, 20), Color.FromRgb(124, 58, 237), null, 14));
+    Check(lightDiagram != null && lightDiagram.Size.Width > 0 && lightDiagram.Size.Height > 0 &&
+        darkDiagram != null && darkDiagram.Size.Width > 0 && darkDiagram.Size.Height > 0,
+        "Native Mermaid engine did not produce sized SVG output in light/dark themes");
+    var footnotes = MarkdownParser.Parse("Body[^1].\n\n[^1]: First\n[^2]: Second\n")
+        .OfType<FootnotesBlock>().Single().Footnotes;
+    Check(footnotes.Length == 2, "StreamMark 0.3.6 adjacent footnotes merged unexpectedly");
 }
 var errors = new List<string>();
 host.Root.UnhandledError += error => errors.Add(error.ToString());

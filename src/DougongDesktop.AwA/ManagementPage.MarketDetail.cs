@@ -63,6 +63,6 @@ public sealed partial class ManagementPage
             return;
         }
         content.Add(Note(detail.Origin == "repository" ? "仓库 README" : "插件 README"));
-        content.Add(new Markdown { Text = detail.Markdown, IsPaced = false, OpensLinks = false });
+        content.Add(new Markdown { Text = detail.Markdown, Services = AwAApplication.MarkdownServices, IsPaced = false, OpensLinks = false });
     }
 }

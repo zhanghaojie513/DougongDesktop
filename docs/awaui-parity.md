@@ -58,7 +58,7 @@ P1-5 已通过 AwAUI.Headless，覆盖获取候选、增删与排序、能力校
 
 ## 跨平台验收矩阵
 
-2026-12-23 已在 **AwAUI 0.3.8 + AwA.Arc 0.3.4** 完成 macOS arm64 本机真机 GPU + WKWebView + PTY 验收（含高对比度令牌切换、终端启动自动聚焦与实机 PTY 命令执行、`DshSlotView` 崩溃后 `<Alert>` + `.dsh-slot-retry` 重建恢复、`WorkspaceBrowser` 不安全弹窗拦截与站内跳转及应用侧零 `AW1005` 诊断）；Windows x64 与 Ubuntu 24.04 通过 [Native WebView 工作流](../.github/workflows/native-webview.yml) 持续回归。Linux 使用 Xvfb 和 D-Bus。三端均运行完整 AwAUI.Headless，包含长工作区名称的按钮边界、点击折叠和树形导航。真实 WebView 检查通过 AwAUI 输入管理器分派右键事件，系统鼠标和默认菜单仍需实测。
+2026-12-24 已在 **AwAUI 0.3.16 + AwA.Arc 0.3.6** 完成 macOS arm64 本机真机 GPU + WKWebView + PTY 验收（含原生 CoreText 系统字体与字符回退、零依赖纯托管 NativeAOT Mermaid 图表渲染、StreamMark 相邻脚注修复、高对比度令牌切换、终端启动自动聚焦与实机 PTY 命令执行、`DshSlotView` 崩溃后 `<Alert>` + `.dsh-slot-retry` 重建恢复、`WorkspaceBrowser` 不安全弹窗拦截与站内跳转及应用侧零 `AW1005` 诊断）；Windows x64 与 Ubuntu 24.04 通过 [Native WebView 工作流](../.github/workflows/native-webview.yml) 持续回归。Linux 使用 Xvfb 和 D-Bus。三端均运行完整 AwAUI.Headless，包含长工作区名称的按钮边界、点击折叠和树形导航。真实 WebView 检查通过 AwAUI 输入管理器分派右键事件，系统鼠标和默认菜单仍需实测。
 
 | 验收对象 | macOS arm64 | Windows x64 | Linux x64 |
 | --- | --- | --- | --- |

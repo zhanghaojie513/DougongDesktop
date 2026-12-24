@@ -8,6 +8,8 @@ using AwAUI.Localization;
 using AwAUI.Platform;
 using AwAUI.UI;
 using DougongDesktop.Presentation;
+using StreamMark.AwAUI.Extensions;
+using StreamMark.Mermaid;
 
 namespace DougongDesktop.AwAFrontend;
 
@@ -40,6 +42,13 @@ public sealed class AwAApplication : Application
     public Action? Reconnect { get; init; }
 
     private static bool _localizationInitialized;
+
+    /// <summary>Shared Markdown services with native pure-managed Mermaid rendering (24 diagram types, NativeAOT safe);
+    /// AwA.Arc <see cref="Markdown"/> automatically layers Monarch syntax highlighting on top.</summary>
+    public static MarkdownServices MarkdownServices { get; } = new()
+    {
+        Plugins = [new MermaidPlugin()],
+    };
 
     internal static LocalizationManager EnsureChineseLocalization()
     {
