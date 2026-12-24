@@ -345,6 +345,14 @@ public sealed class SessionRuntime : IAsyncDisposable
         get { lock (_sync) return [.. _turns]; }
     }
 
+    internal async Task<IReadOnlyList<StoreRecord>> SnapshotCommittedRecordsAsync(CancellationToken ct)
+    {
+        if (_store == null) return [];
+        var list = new List<StoreRecord>();
+        await foreach (var record in _store.ReadCommittedAsync(ct).ConfigureAwait(false))
+            list.Add(record with { Payload = record.Payload.Clone() });
+        return list;
+    }
     public SessionSnapshot Snapshot()
     {
         lock (_sync)

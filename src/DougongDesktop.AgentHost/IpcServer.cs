@@ -387,11 +387,26 @@ public sealed class IpcServer : IAsyncDisposable
                     break;
 
                 case SubmitFeedbackCommand feedback:
-                    // 反馈只落本地诊断，不进模型历史、不改变会话状态。
+                    // 反馈只落本地诊断与伴生 .feedback 文件，不进模型历史、不改变会话状态。
                     // 它是产品改进数据，不是 agent 运行的一部分。
                     Console.Error.WriteLine(
                         $"[host] 反馈：{feedback.ItemId} → {feedback.Rating}" +
                         (feedback.Reason is { Length: > 0 } ? $"（{feedback.Reason}）" : ""));
+                    if (_composer.HarnessMonitor is { } monitor)
+                    {
+                        var feedbackSessionId = feedback.SessionId;
+                        if (string.IsNullOrWhiteSpace(feedbackSessionId)
+                            && feedback.ItemId.StartsWith("session:", StringComparison.Ordinal))
+                            feedbackSessionId = feedback.ItemId["session:".Length..];
+                        if (string.IsNullOrWhiteSpace(feedbackSessionId) && _sessions.Count == 1)
+                            feedbackSessionId = _sessions.Keys.FirstOrDefault();
+                        SessionRuntime? liveRuntime = null;
+                        if (!string.IsNullOrWhiteSpace(feedbackSessionId))
+                            _sessions.TryGetValue(feedbackSessionId, out liveRuntime);
+                        await monitor.RecordFeedbackAsync(
+                            feedbackSessionId, feedback.ItemId, feedback.Rating, feedback.Reason,
+                            liveRuntime, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
 
                 case ListModelsCommand:
