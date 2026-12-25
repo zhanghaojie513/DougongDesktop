@@ -406,25 +406,32 @@ public sealed class NativeAgentExtensionLoader : IDisposable
 
     private void UnloadAllLocked()
     {
-        var unloadedContexts = new HashSet<AgentExtensionLoadContext>();
+        var weakRefs = InitiateUnloadLocked();
+        for (var i = 0; i < 8 && weakRefs.Any(w => w.IsAlive); i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            if (weakRefs.Any(w => w.IsAlive))
+                Thread.Sleep(20);
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private WeakReference[] InitiateUnloadLocked()
+    {
+        var seen = new HashSet<AgentExtensionLoadContext>();
+        var weakRefs = new List<WeakReference>();
         foreach (var entry in _loaded)
         {
-            if (unloadedContexts.Add(entry.Context))
+            if (seen.Add(entry.Context))
             {
+                weakRefs.Add(new WeakReference(entry.Context, trackResurrection: true));
                 try { entry.Context.Unload(); } catch { }
             }
         }
-        if (unloadedContexts.Count > 0)
-        {
-            for (var i = 0; i < 8 && unloadedContexts.Any(c => c.IsCollectible); i++)
-            {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
-                Thread.Sleep(20);
-            }
-        }
         _loaded.Clear();
+        return weakRefs.ToArray();
     }
 
     private static string ComputeFingerprint(string root)

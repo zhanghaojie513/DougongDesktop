@@ -2,7 +2,7 @@
 
 桌面应用通过 EngineClient 启动独立 AgentHost。每个引擎进程启动一个 DesktopHarnessMonitor，退出时停止。已有进程不会热加载新程序集。界面关闭后若引擎仍在运行，监控也会继续。无需登录项或额外服务。
 
-主会话使用 Dougong.Evolution 0.3.0-alpha.2 的 HarnessLiveCapture。普通聊天沿用原有运行时。用户明确要求“只输出 JSON 对象”等格式时，额外检查最终文本的 JSON 语法和顶层类型。这不能证明内容正确，不会据此晋级。
+主会话使用 Dougong.Evolution 0.3.0-alpha.3 的 HarnessLiveCapture。普通聊天沿用原有运行时。用户明确要求“只输出 JSON 对象”等格式时，额外检查最终文本的 JSON 语法和顶层类型。这不能证明内容正确，不会据此晋级。
 
 ## 统计类任务
 
@@ -72,7 +72,7 @@ python3 scripts/audit-chat-evolution.py ../dougong/artifacts/desktop-chat/sdk7-f
 
 ## 日常反馈与故障恢复
 
-桌面端默认从 nuget.org 使用 `0.3.0-alpha.2`。日常评价、JSON 回放、开发任务路由，以及共识验证、独立评分、局部/双模块修复经验复用、仓库修复入口和 Auto Harness 编排器（`AutoHarnessOrchestrator` + `HarnessHostActivationGate`）均已随公开包直接编译（不再需要本机 `DOUGONG_CONSENSUS_PREVIEW` 预览宏）。普通构建不读取旧的 `artifacts/daily-feed/version.txt`。如需联调未发布的 SDK，可用 `bash scripts/stage-daily-sdk.sh` 指定一次性本地包源，下一次常规 `dotnet build DougongDesktop.slnx -c Release` 会重新还原公开版本。
+桌面端默认从 nuget.org 使用 `0.3.0-alpha.3`。日常评价、JSON 回放、开发任务路由，以及共识验证、独立评分、局部/双模块修复经验复用、仓库修复入口和 Auto Harness 编排器（`AutoHarnessOrchestrator` + `HarnessHostActivationGate`）均已随公开包直接编译（不再需要本机 `DOUGONG_CONSENSUS_PREVIEW` 预览宏）。普通构建不读取旧的 `artifacts/daily-feed/version.txt`。如需联调未发布的 SDK，可用 `bash scripts/stage-daily-sdk.sh` 指定一次性本地包源，下一次常规 `dotnet build DougongDesktop.slnx -c Release` 会重新还原公开版本。
 
 引擎随桌面连接启动。连接中断时桌面客户端在两分钟内最多尝试三次恢复，依次等待 1、2、4 秒，串行重连，重新打开当前会话并刷新列表。不会重新发送任务、工具调用或审批。关闭客户端取消重连。应用关闭期间不提供系统守护服务。设置页的诊断信息读取心跳与端点 PID，超过 90 秒的旧心跳不视为可用。状态在打开设置页和连接状态变化时更新。
 
@@ -227,9 +227,9 @@ SDK 从公开样例或受限需求语句推断单跳组合，在 boundaries/ 记
 
 `@repository/binding/<id>` 在参数预检后增加 SDK 绑定检查，证据写入独立的 repository-binding 目录。`@repository/active/<id>` 校验清单摘要后按策略版本读取经验复用、参数预检及绑定检查设置。Thrift 的隔离策略库已晋级至第 2 版，但迁移未通过，未切换日常配置。
 
-## Auto Harness 证据诊断、跨会话编排与脱敏工单（0.3.0-alpha.2）
+## Auto Harness 证据诊断、跨会话编排与脱敏工单（0.3.0-alpha.3）
 
-用户通过界面提交消息或会话反馈（`feedback/submit`）时，`DesktopHarnessMonitor` 将评价写入会话伴生文件 `<session>.jsonl.feedback`（使用 SDK `JsonlMessageFeedbackStore`，不写入主会话日志、不进入模型上下文）。收到负面反馈且未关闭 `DOUGONG_CHAT_QUALITY` 时，后台调度 SDK `0.3.0-alpha.2` 的 `AutoHarnessOrchestrator` + `EvidenceHarnessDiagnoser`（纯本地基于已提交工具/构建记录分流与聚类，零模型调用、不自动激活任何版本），并在 `auto-harness/` 下持久化：
+用户通过界面提交消息或会话反馈（`feedback/submit`）时，`DesktopHarnessMonitor` 将评价写入会话伴生文件 `<session>.jsonl.feedback`（使用 SDK `JsonlMessageFeedbackStore`，不写入主会话日志、不进入模型上下文）。收到负面反馈且未关闭 `DOUGONG_CHAT_QUALITY` 时，后台调度 SDK `0.3.0-alpha.3` 的 `AutoHarnessOrchestrator` + `EvidenceHarnessDiagnoser`（纯本地基于已提交工具/构建记录分流与聚类，零模型调用、不自动激活任何版本），并在 `auto-harness/` 下持久化：
 
 - `intake/stats.json`：累计调度轮次、工作项与跨会话聚类计数（非敏感汇总指标及 `dispatched` / `activationGate` 同步至 `status.json` 的 `intake` 字段）。
 - `intake/aggregate.json`：由 `AutoHarnessAggregator` 生成的跨会话信号汇总与重复问题聚类（`sessions >= 2`）。

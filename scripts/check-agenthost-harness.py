@@ -226,7 +226,7 @@ def test(home, server):
     with launch(home, server, False) as port:
         turn(home, port)
     assert status.read_bytes() == old
-    print('PASS AgentHost IPC, usage, content exclusion, 0.3.0-alpha.2 orchestrator/claim-dedup/redaction, shutdown, recovery, damaged backup and opt-out')
+    print('PASS AgentHost IPC, usage, content exclusion, 0.3.0-alpha.3 orchestrator/claim-dedup/redaction, shutdown, recovery, damaged backup and opt-out')
 
 
 if __name__ == '__main__':

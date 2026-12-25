@@ -10,7 +10,7 @@ using ArcInput = TKCode.Arc.Input;
 namespace DougongDesktop.App.Shell;
 
 /// <summary>
-/// Auto Harness 审阅与显式宿主激活门禁面板（SDK 0.3.0-alpha.2）：
+/// Auto Harness 审阅与显式宿主激活门禁面板（SDK 0.3.0-alpha.3）：
 /// 展示跨会话脱敏工单、已挂载可回收 <c>agent-plugin.v1</c> 插件、候选/活动能力包，
 /// 并通过显式人工审批理由触发 <c>HarnessHostActivationGate</c> 激活、回滚或演练登记。
 /// </summary>
@@ -208,25 +208,10 @@ public sealed class AutoHarnessPanel : UserControl
         {
             var parts = _pluginSpec.Text.Split('|', StringSplitOptions.TrimEntries);
             if (parts.Length >= 1 && parts[0].Length > 0) bundleName = parts[0];
-            if (parts.Length >= 2 && parts[1].Length > 0) { entryPoint = parts[1]; artifactFiles = [parts[1]]; }
+            if (parts.Length >= 2 && parts[1].Length > 0) entryPoint = parts[1];
             if (parts.Length >= 3 && parts[2].Length > 0) artifactDir = parts[2];
             if (parts.Length >= 4 && parts[3].Length > 0)
                 artifactFiles = parts[3].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            else if (!string.IsNullOrWhiteSpace(artifactDir) && Directory.Exists(artifactDir) && !string.IsNullOrWhiteSpace(entryPoint))
-            {
-                artifactFiles = Directory.EnumerateFiles(artifactDir)
-                    .Select(Path.GetFileName)
-                    .Where(name => !string.IsNullOrWhiteSpace(name)
-                        && (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                            || name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-                            || name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)))
-                    .Cast<string>()
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Take(32)
-                    .ToArray();
-                if (!artifactFiles.Contains(entryPoint, StringComparer.OrdinalIgnoreCase))
-                    artifactFiles = [entryPoint, .. artifactFiles];
-            }
         }
         ReviewRequested?.Invoke(new ReviewHarnessCommand
         {
