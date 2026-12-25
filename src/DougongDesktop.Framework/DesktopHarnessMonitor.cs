@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,6 +7,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using Dougong.Agent;
+using Dougong.Ai;
 using Dougong.Evolution;
 
 namespace DougongDesktop.Framework;
@@ -22,9 +24,13 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private readonly string _packagesRoot;
     private readonly string _reviewsRoot;
     private readonly string _campaignsRoot;
+    private readonly EngineOptions? _engineOptions;
     private readonly HarnessBundleStore _bundleStore;
     private readonly AutoHarnessOrchestrator _orchestrator;
     private readonly SemaphoreSlim _intakeGate = new(1, 1);
+    private readonly SemaphoreSlim _rollbackGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, Queue<bool>> _pluginHealth = new(StringComparer.Ordinal);
+    private readonly List<Task> _campaignTasks = new();
     private readonly ConcurrentDictionary<string, WeakReference<IAgentStore>> _liveStores = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, IReadOnlyList<HarnessActivePluginInfo>> _loadedPluginsBySession = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChatEvolution> _services = new();
@@ -82,8 +88,9 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private AutoHarnessRunStats? _intakeStats;
     private int _draftTasks;
     private int _dispatchedClusters;
+    private int _pluginAutoRollbacks;
 
-    private DesktopHarnessMonitor(string directory, string sessionDirectory)
+    private DesktopHarnessMonitor(string directory, string sessionDirectory, EngineOptions? engineOptions = null)
     {
         _root = directory;
         _sessionDirectory = Path.GetFullPath(sessionDirectory);
@@ -92,6 +99,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         _packagesRoot = Path.Combine(directory, "packages");
         _reviewsRoot = Path.Combine(_intakeRoot, "reviews");
         _campaignsRoot = Path.Combine(directory, "campaigns");
+        _engineOptions = engineOptions;
         Directory.CreateDirectory(_packagesRoot);
         Directory.CreateDirectory(_reviewsRoot);
         Directory.CreateDirectory(_campaignsRoot);
@@ -131,7 +139,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         {
             var sessionDirectory = Path.GetFullPath(Path.TrimEndingDirectorySeparator(options.SessionDirectory));
             var root = Path.Combine(Path.GetDirectoryName(sessionDirectory)!, "auto-harness");
-            var monitor = new DesktopHarnessMonitor(root, sessionDirectory);
+            var monitor = new DesktopHarnessMonitor(root, sessionDirectory, options);
             if (Environment.GetEnvironmentVariable("DOUGONG_CHAT_QUALITY") != "0" && !string.IsNullOrWhiteSpace(options.ApiKey) &&
                 File.Exists(Path.Combine(root, "service", ChatEvolution.Identity(options, BuiltInPluginsConfigStore.Current.ReasoningEffort), "contract.json")))
                 monitor.SelectService(options);
@@ -600,16 +608,20 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 var parts = new List<string>();
                 var hostText = await hostProvider(req, ct).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(hostText)) parts.Add(hostText);
-                foreach (var provider in providers)
+                foreach (var entry in _plugins)
                 {
+                    if (entry.UserContextProvider is null) continue;
                     try
                     {
-                        var extra = await provider(req, ct).ConfigureAwait(false);
+                        var extra = await entry.UserContextProvider(req, ct).ConfigureAwait(false);
                         if (!string.IsNullOrWhiteSpace(extra)) parts.Add(extra);
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested)
                     {
                         Warn("agent-plugin user-context: " + ex.GetType().Name);
+                        await _owner.RecordPluginHealthAsync(
+                            entry.Pinned.Bundle.Name, entry.Pinned.Binding.Version.ContentHash,
+                            healthy: false, $"user-context {ex.GetType().Name}", ct).ConfigureAwait(false);
                     }
                 }
                 return parts.Count == 0 ? null : string.Join("\n\n", parts);
@@ -617,9 +629,9 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         }
 
         public IAgentRuntime WrapCompletionChecks(IAgentRuntime inner) =>
-            _plugins.Count == 0 ? inner : new CompletionCheckedRuntime(inner, _plugins);
+            _plugins.Count == 0 ? inner : new CompletionCheckedRuntime(_owner, inner, _plugins);
 
-        private sealed class CompletionCheckedRuntime(IAgentRuntime inner, List<BoundPlugin> plugins) : IAgentRuntime
+        private sealed class CompletionCheckedRuntime(DesktopHarnessMonitor owner, IAgentRuntime inner, List<BoundPlugin> plugins) : IAgentRuntime
         {
             public async IAsyncEnumerable<AgentEvent> RunAsync(
                 AgentRunRequest request,
@@ -644,11 +656,23 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                                 {
                                     var failed = string.Join(", ", outcome.Checks.Where(c => !c.Passed).Select(c => c.Name));
                                     Warn($"agent-plugin '{entry.Loaded.Plugin.Name}' completion check rejected: {failed}");
+                                    await owner.RecordPluginHealthAsync(
+                                        entry.Pinned.Bundle.Name, entry.Pinned.Binding.Version.ContentHash,
+                                        healthy: false, $"completion-rejected:{failed}", cancellationToken).ConfigureAwait(false);
+                                }
+                                else
+                                {
+                                    await owner.RecordPluginHealthAsync(
+                                        entry.Pinned.Bundle.Name, entry.Pinned.Binding.Version.ContentHash,
+                                        healthy: true, "ok", cancellationToken).ConfigureAwait(false);
                                 }
                             }
                             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                             {
                                 Warn($"agent-plugin '{entry.Loaded.Plugin.Name}' completion check error: {ex.GetType().Name}");
+                                await owner.RecordPluginHealthAsync(
+                                    entry.Pinned.Bundle.Name, entry.Pinned.Binding.Version.ContentHash,
+                                    healthy: false, $"completion-error:{ex.GetType().Name}", cancellationToken).ConfigureAwait(false);
                             }
                         }
                     }
@@ -713,6 +737,47 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         }
 
         return bound.Count == 0 ? null : new ActivePluginScope(this, sessionId, bound);
+    }
+
+    /// <summary>
+    /// Sliding health window for active <c>agent-plugin.v1</c> bundles: 3+ faults within the latest 10 turns
+    /// automatically roll back the bundle atomically to its previous stable version.
+    /// </summary>
+    internal async Task RecordPluginHealthAsync(
+        string bundleName, string versionHash, bool healthy, string faultReason, CancellationToken ct = default)
+    {
+        var key = bundleName + ":" + versionHash;
+        var queue = _pluginHealth.GetOrAdd(key, _ => new Queue<bool>());
+        int faultCount;
+        lock (queue)
+        {
+            queue.Enqueue(healthy);
+            while (queue.Count > 10) queue.Dequeue();
+            faultCount = queue.Count(ok => !ok);
+        }
+
+        if (healthy || faultCount < 3) return;
+
+        await _rollbackGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var active = await _bundleStore.GetActiveAsync(bundleName, ct).ConfigureAwait(false);
+            if (active is null || active.Version.ContentHash != versionHash || active.PreviousVersion is null)
+                return;
+            var reason = $"Auto-rollback after {faultCount} plugin faults: {HarnessEvidenceRedaction.Redact(faultReason)}";
+            await _bundleStore.RollbackAsync(bundleName, active.Revision, reason, ct).ConfigureAwait(false);
+            Interlocked.Increment(ref _pluginAutoRollbacks);
+            lock (queue) queue.Clear();
+            Warn($"agent-plugin '{bundleName}' auto-rolled back from Rev #{active.Revision} ({faultReason}).");
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Warn($"agent-plugin auto-rollback '{bundleName}': {ex.GetType().Name}");
+        }
+        finally
+        {
+            _rollbackGate.Release();
+        }
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -791,6 +856,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
             Clusters = stats?.Clusters ?? 0,
             Dispatched = Math.Max(_dispatchedClusters, workOrders.Count),
             DraftTasks = draftTasks,
+            PluginAutoRollbacks = _pluginAutoRollbacks,
             ActivationGate = "host-approval-required",
             ExtensionContract = HarnessExtensionContracts.AgentPlugin,
             LastRunUtc = stats?.LastRunUtc,
@@ -903,17 +969,43 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                     if (status == "InvalidRepositoryPath")
                         return await GetOverviewAsync(sequence, command.RequestId, error: $"目标路径不是有效 Git 仓库：{repoPath}", ct: ct).ConfigureAwait(false);
 
+                    var allowedFiles = (command.AllowedFiles ?? [])
+                        .Where(f => !string.IsNullOrWhiteSpace(f))
+                        .Select(f => f.Trim())
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray();
+                    var checkCmd = command.CheckCommand?.Trim();
+                    var canExecuteLive = hasGit
+                        && allowedFiles.Length > 0
+                        && !string.IsNullOrWhiteSpace(checkCmd)
+                        && _engineOptions is { ApiKey.Length: > 0, Model.Length: > 0, BaseUrl.Length: > 0 };
+
+                    var campaignId = Guid.NewGuid().ToString("N")[..12];
                     var record = new HarnessCampaignRecordInfo(
-                        Guid.NewGuid().ToString("N")[..12],
+                        campaignId,
                         clusterId,
                         kind,
-                        status,
+                        canExecuteLive ? "Running" : status,
                         HarnessEvidenceRedaction.Redact(reason),
                         repoPath,
-                        DateTimeOffset.UtcNow);
+                        DateTimeOffset.UtcNow,
+                        Detail: canExecuteLive ? "Isolated campaign started in background clone." : null);
                     Directory.CreateDirectory(_campaignsRoot);
-                    Publish(Path.Combine(_campaignsRoot, record.Id + ".json"),
-                        JsonSerializer.SerializeToUtf8Bytes(record, IndentedJson), overwrite: true);
+                    var recordPath = Path.Combine(_campaignsRoot, record.Id + ".json");
+                    Publish(recordPath, JsonSerializer.SerializeToUtf8Bytes(record, IndentedJson), overwrite: true);
+
+                    if (canExecuteLive)
+                    {
+                        var failureDesc = string.IsNullOrWhiteSpace(command.FailureSummary)
+                            ? $"Cluster {clusterId}: {HarnessEvidenceRedaction.Redact(reason)}"
+                            : HarnessEvidenceRedaction.Redact(command.FailureSummary.Trim());
+                        var task = Task.Run(() => ExecuteIsolatedCampaignAsync(
+                            record, recordPath, repoPath!, allowedFiles, checkCmd!, failureDesc, _engineOptions!));
+                        lock (_campaignTasks) _campaignTasks.Add(task);
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            message: $"已在隔离克隆启动真实 {kind} 演练（{record.Id}），完成后刷新查看 Diff 与交付目录。", ct: ct).ConfigureAwait(false);
+                    }
+
                     return await GetOverviewAsync(sequence, command.RequestId,
                         message: $"已登记人工确认的 {kind} 演练（{record.Id}，状态 {status}），未自动修改工作区或激活任何版本。", ct: ct).ConfigureAwait(false);
                 }
@@ -1058,6 +1150,140 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         return list.OrderByDescending(c => c.CreatedAt).ToArray();
     }
 
+    /// <summary>Awaits all currently running background isolated campaigns (used by host tests and clean shutdown).</summary>
+    public async Task WaitForCampaignsAsync(CancellationToken ct = default)
+    {
+        Task[] snapshot;
+        lock (_campaignTasks) snapshot = _campaignTasks.ToArray();
+        if (snapshot.Length > 0)
+            await Task.WhenAll(snapshot).WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task ExecuteIsolatedCampaignAsync(
+        HarnessCampaignRecordInfo initial,
+        string recordPath,
+        string repoPath,
+        string[] allowedFiles,
+        string checkCommand,
+        string failureSummary,
+        EngineOptions options)
+    {
+        try
+        {
+            var head = await RunGitHeadAsync(repoPath, CancellationToken.None).ConfigureAwait(false);
+            var cmdParts = SplitCommandLine(checkCommand);
+            if (cmdParts.Count == 0) throw new InvalidOperationException("CheckCommand is empty.");
+
+            var providerConfig = new ChatProviderConfig
+            {
+                Name = "desktop-harness",
+                Protocol = options.Protocol,
+                BaseUrl = options.BaseUrl,
+                Model = options.Model,
+                MessagesPath = options.MessagesPath
+            };
+            using var http = OutboundHttp.Create(Warn, TimeSpan.FromMinutes(5));
+            var client = ChatClientFactory.Create(providerConfig, options.ApiKey!, http);
+            using var disposableClient = client as IDisposable;
+
+            var plan = new SdkPatchValidationPlan(
+                repoPath,
+                head,
+                allowedFiles,
+                [new("regression", cmdParts[0], cmdParts.Skip(1).ToArray(), BaselineExpectedExitCode: 1, CandidateExpectedExitCode: 0, TimeoutSeconds: 180)])
+            { RequireObservedImprovement = true };
+            var failures = new Dictionary<string, string> { ["regression"] = failureSummary };
+            var meter = (Microsoft.Extensions.AI.UsageDetails u) =>
+                new HarnessResourceUsage((u.InputTokenCount ?? 0) + (u.OutputTokenCount ?? 0), 0m, "USD");
+
+            var workRoot = Path.Combine(_campaignsRoot, "runs", initial.Id);
+            Directory.CreateDirectory(workRoot);
+
+            HarnessCampaignRecordInfo finalRecord;
+            if (initial.Kind == "meta-harness")
+            {
+                var deliveryDir = Path.Combine(workRoot, "deliveries");
+                var meta = new MetaHarnessCampaign(workRoot, client, meter);
+                var result = await meta.RunAsync(
+                    "desktop-" + initial.Id,
+                    plan,
+                    failures,
+                    agenticOptions: new AgenticPatchOptions { MaxToolRounds = 16, MaxTokens = 120_000 },
+                    delivery: new LocalMetaDraftDelivery(deliveryDir),
+                    ct: CancellationToken.None).ConfigureAwait(false);
+                var outLoc = result.Draft is not null
+                    ? Path.Combine(deliveryDir, result.Draft.PatchHash[..16].ToLowerInvariant())
+                    : result.Agentic.Validation?.Directory ?? workRoot;
+                finalRecord = initial with
+                {
+                    Status = result.Stage,
+                    OutputLocation = outLoc,
+                    Detail = HarnessEvidenceRedaction.Redact(result.Reason)
+                };
+            }
+            else
+            {
+                var validator = new SdkPatchValidator(Path.Combine(workRoot, "patches"));
+                var agentic = new AgenticPatchCampaign(client, validator, meter);
+                var result = await agentic.RunAsync(
+                    plan,
+                    failures,
+                    new AgenticPatchOptions { MaxToolRounds = 16, MaxTokens = 120_000 },
+                    ct: CancellationToken.None).ConfigureAwait(false);
+                var ok = result.Validation is { Outcome: SdkPatchValidationOutcome.ReviewReady, ImprovementObserved: true };
+                finalRecord = initial with
+                {
+                    Status = ok ? "ReviewReady" : "PatchRejected",
+                    OutputLocation = result.Validation?.Directory ?? result.GenerationDirectory,
+                    Detail = HarnessEvidenceRedaction.Redact(result.Reason)
+                };
+            }
+
+            Publish(recordPath, JsonSerializer.SerializeToUtf8Bytes(finalRecord, IndentedJson), overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            var failed = initial with
+            {
+                Status = "Failed",
+                Detail = HarnessEvidenceRedaction.Redact($"{ex.GetType().Name}: {ex.Message}")
+            };
+            Publish(recordPath, JsonSerializer.SerializeToUtf8Bytes(failed, IndentedJson), overwrite: true);
+        }
+    }
+
+    private static async Task<string> RunGitHeadAsync(string repo, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo("git") { WorkingDirectory = repo, RedirectStandardOutput = true, RedirectStandardError = true };
+        psi.ArgumentList.Add("rev-parse");
+        psi.ArgumentList.Add("HEAD");
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start git.");
+        var stdout = await proc.StandardOutput.ReadToEndAsync(ct).ConfigureAwait(false);
+        var stderr = await proc.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
+        await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        if (proc.ExitCode != 0) throw new InvalidOperationException($"git rev-parse HEAD failed: {stderr.Trim()}");
+        return stdout.Trim();
+    }
+
+    private static List<string> SplitCommandLine(string command)
+    {
+        var parts = new List<string>();
+        var current = new StringBuilder();
+        var inQuote = false;
+        foreach (var ch in command)
+        {
+            if (ch == '"') { inQuote = !inQuote; continue; }
+            if (char.IsWhiteSpace(ch) && !inQuote)
+            {
+                if (current.Length > 0) { parts.Add(current.ToString()); current.Clear(); }
+                continue;
+            }
+            current.Append(ch);
+        }
+        if (current.Length > 0) parts.Add(current.ToString());
+        return parts;
+    }
+
     private static string SanitizeFileSegment(string value) =>
         Regex.Replace(value, "[^A-Za-z0-9_-]", "_");
 
@@ -1087,6 +1313,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
             healthAlert = _recent.Count == 10 && failures >= 3,
             recovered = _recovered,
             damaged = _damaged,
+            pluginAutoRollbacks = _pluginAutoRollbacks,
             automaticPromotion = Environment.GetEnvironmentVariable("DOUGONG_CHAT_QUALITY") != "0",
             promotionScope = new[] { "chat-statistics", "chat-word-count", "changelog" }
                 .Concat(ChatEvolution.JsonEnabled ? ["daily-json"] : Array.Empty<string>())
@@ -1145,5 +1372,6 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         _updates.Writer.TryComplete();
         await _worker.ConfigureAwait(false);
         _intakeGate.Dispose();
+        _rollbackGate.Dispose();
     }
 }
