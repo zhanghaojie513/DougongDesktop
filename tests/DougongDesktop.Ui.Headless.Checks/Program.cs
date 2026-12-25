@@ -2509,9 +2509,11 @@ public static class Program
     /// <summary>助手反馈行必须由 Arc FeedbackActions 驱动，并完整对齐 DSH 尾行（复制 + 赞/踩 + 上下文跳转 + 分支 + 本轮用量 + 日期感知时间戳）。</summary>
     private static string? FeedbackBarUsesArcFeedbackActions()
     {
-        var now = new DateTimeOffset(2026, 12, 9, 15, 30, 0, TimeSpan.FromHours(8));
-        var earlierSameYear = new DateTimeOffset(2026, 12, 7, 15, 31, 0, TimeSpan.FromHours(8));
-        var prevYear = new DateTimeOffset(2025, 12, 7, 15, 31, 0, TimeSpan.FromHours(8));
+        // FormatMessageClock 按本地时区格式化。这里必须用本地墙钟构造，
+        // 否则 CI（UTC）会把 +08:00 的 15:30 转成 07:30，断言失败。
+        var now = new DateTimeOffset(new DateTime(2026, 12, 9, 15, 30, 0, DateTimeKind.Local));
+        var earlierSameYear = new DateTimeOffset(new DateTime(2026, 12, 7, 15, 31, 0, DateTimeKind.Local));
+        var prevYear = new DateTimeOffset(new DateTime(2025, 12, 7, 15, 31, 0, DateTimeKind.Local));
         if (FeedbackBar.FormatMessageClock(now, now) != "15:30")
             return $"当日时间戳格式不符预期：{FeedbackBar.FormatMessageClock(now, now)}";
         if (FeedbackBar.FormatMessageClock(earlierSameYear, now) != "12月7日 15:31")

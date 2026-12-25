@@ -87,7 +87,7 @@ try
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(840, 1000), new Vector(96, 96));
         bitmap.Render(window);
-        bitmap.Save("/tmp/dougong-project-memory-preview.png", Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        bitmap.Save(Path.Combine(Path.GetTempPath(), "dougong-project-memory-preview.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
         window.Close();
     }
     Click("停用决策");

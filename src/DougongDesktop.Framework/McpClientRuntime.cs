@@ -244,7 +244,10 @@ public sealed class McpStdioClient : IMcpTransportClient
             if (quote is { } q)
             {
                 if (c == q) quote = null;
-                else if (c == '\\' && q == '"' && i + 1 < commandLine.Length)
+                // 只把 \" 和 \\ 当转义。Windows 路径里的 \Users、\Temp 必须原样保留，
+                // 否则 `node "C:\Users\...\server.mjs"` 会被拆成不存在的路径，stdio 进程立刻退出。
+                else if (c == '\\' && q == '"' && i + 1 < commandLine.Length
+                         && commandLine[i + 1] is '"' or '\\')
                     current.Append(commandLine[++i]);
                 else
                     current.Append(c);

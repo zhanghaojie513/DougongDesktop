@@ -1941,9 +1941,18 @@ internal static class ToolChecks
 
             try
             {
+                var stdioCommand = $"node \"{mcpStdioScript}\"";
+                var stdioParts = McpStdioClient.SplitCommandLine(stdioCommand);
+                if (stdioParts.Count != 2 || stdioParts[0] != "node" || stdioParts[1] != mcpStdioScript)
+                    return $"MCP 命令行拆分破坏了脚本路径：{string.Join(" | ", stdioParts)}";
+                var windowsQuoted = @"node ""C:\tmp\dougong mcp\mcp-stdio-server.mjs""";
+                var windowsParts = McpStdioClient.SplitCommandLine(windowsQuoted);
+                if (windowsParts.Count != 2 || windowsParts[1] != @"C:\tmp\dougong mcp\mcp-stdio-server.mjs")
+                    return $"MCP 命令行拆分破坏了 Windows 路径：{string.Join(" | ", windowsParts)}";
+
                 await using var mcpBridge = await McpSessionBridge.ConnectAsync(
                     [
-                        new McpServerConfig("s-stdio", "LocalStdio", "stdio", $"node \"{mcpStdioScript}\"", Enabled: true),
+                        new McpServerConfig("s-stdio", "LocalStdio", "stdio", stdioCommand, Enabled: true),
                         new McpServerConfig("s-http", "LocalHttp", "sse", httpPrefix, Enabled: true),
                         new McpServerConfig("s-legacy-sse", "LegacySse", "sse", $"{sseBasePrefix}sse", Enabled: true),
                     ],

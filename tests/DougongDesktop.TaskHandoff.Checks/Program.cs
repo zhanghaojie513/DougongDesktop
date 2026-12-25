@@ -170,7 +170,7 @@ try
         window.Show(); window.Measure(new Size(840, 1100)); window.Arrange(new Rect(0, 0, 840, 1100));
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(840, 1100), new Vector(96, 96));
-        bitmap.Render(window); bitmap.Save("/tmp/dougong-task-handoff-preview.png", Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        bitmap.Render(window); bitmap.Save(Path.Combine(Path.GetTempPath(), "dougong-task-handoff-preview.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
         window.Close();
     }
     service.DisposeAsync().AsTask().GetAwaiter().GetResult();
