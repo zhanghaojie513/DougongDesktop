@@ -405,6 +405,38 @@ public sealed class IpcServer : IAsyncDisposable
                         cancellationToken).ConfigureAwait(false);
                     break;
 
+                case GetHarnessOverviewCommand getHarness:
+                    {
+                        var overview = _composer.HarnessMonitor is { } harnessMonitor
+                            ? await harnessMonitor.GetOverviewAsync(NextStatusSequence(), getHarness.RequestId, ct: cancellationToken).ConfigureAwait(false)
+                            : new HarnessOverviewEvent
+                            {
+                                Sequence = NextStatusSequence(),
+                                RequestId = getHarness.RequestId,
+                                Enabled = false,
+                                State = "disabled",
+                                Error = "Auto Harness 监控未启用（可能设置了 DOUGONG_HARNESS_CAPTURE=0）。",
+                            };
+                        await connection.SendAsync(overview, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case ReviewHarnessCommand reviewHarness:
+                    {
+                        var overview = _composer.HarnessMonitor is { } harnessMonitor
+                            ? await harnessMonitor.ReviewAsync(NextStatusSequence(), reviewHarness, cancellationToken).ConfigureAwait(false)
+                            : new HarnessOverviewEvent
+                            {
+                                Sequence = NextStatusSequence(),
+                                RequestId = reviewHarness.RequestId,
+                                Enabled = false,
+                                State = "disabled",
+                                Error = "Auto Harness 监控未启用，无法执行审阅操作。",
+                            };
+                        await connection.SendAsync(overview, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
                 case SubmitFeedbackCommand feedback:
                     // 反馈只落本地诊断与伴生 .feedback 文件，不进模型历史、不改变会话状态。
                     // 它是产品改进数据，不是 agent 运行的一部分。

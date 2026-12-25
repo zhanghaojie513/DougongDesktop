@@ -53,6 +53,7 @@ public sealed class SettingsView : UserControl
     private readonly TextBlock _checkCount = Body("—");
     public ProjectDecisionsPanel ProjectDecisions { get; } = new();
     public TaskHandoffsPanel TaskHandoffs { get; } = new();
+    public AutoHarnessPanel AutoHarness { get; } = new();
 
     private readonly StackPanel _memoryList = new() { Spacing = 4 };
     private readonly StackPanel _mcpList = new() { Spacing = 4 };
@@ -948,6 +949,12 @@ public sealed class SettingsView : UserControl
                     {
                         Header = "项目决策记忆",
                         Items = { ProjectDecisions },
+                    },
+                    new SettingsGroup
+                    {
+                        Header = "Auto Harness 审阅与激活门禁",
+                        Description = "查看脱敏跨会话工单、已挂载 agent-plugin.v1 可回收插件并通过显式审批理由触发宿主激活门禁。",
+                        Items = { AutoHarness },
                     },
                     new SettingsGroup
                     {

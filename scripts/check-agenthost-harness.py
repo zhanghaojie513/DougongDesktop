@@ -111,6 +111,18 @@ def send_feedback(port, session_id, item_id, rating, reason):
         time.sleep(.2)
 
 
+def ipc_call(port, command, expected):
+    with socket.create_connection(('127.0.0.1', port), timeout=20) as conn, conn.makefile('rb') as reader:
+        conn.sendall((json.dumps(command)+'\n').encode())
+        for line in reader:
+            event = json.loads(line)
+            if event['method'] == expected:
+                return event
+            if event['method'] == 'error':
+                raise AssertionError(event)
+        raise AssertionError('Disconnected')
+
+
 def test(home, server):
     root = home/'auto-harness'
     status = root/'status.json'
@@ -163,6 +175,42 @@ def test(home, server):
         assert json.loads((root/'intake'/'orchestration.json').read_text())['dispatched'][0]['clusterId'] == cluster_id
         drafts_raw = (root/'intake'/'draft-tasks.json').read_text()
         assert '[redacted]' in drafts_raw and 'sk-secret12345678' not in drafts_raw and 'alice@example.com' not in drafts_raw, drafts_raw
+        # 3) Desktop review & activation gate IPC (harness/overview & harness/review).
+        ov = ipc_call(port, dict(method='harness/overview', requestId='hv-1'), 'harness/overview-result')
+        assert ov['activationGate'] == 'host-approval-required' and ov['extensionContract'] == 'agent-plugin.v1', ov
+        assert any(w['clusterId'] == cluster_id and w['status'] == 'StagedForReview' for w in ov['workOrders']), ov['workOrders']
+        # Fail-closed activation when reason is blank or candidate evaluation is missing.
+        denied_blank = ipc_call(port, dict(method='harness/review', requestId='hv-2', action='approve-activate',
+                                           targetId='demo-bundle', versionHash='deadbeef', reason='   '),
+                                'harness/overview-result')
+        assert denied_blank.get('error') and '理由' in denied_blank['error'], denied_blank
+        denied_missing = ipc_call(port, dict(method='harness/review', requestId='hv-3', action='approve-activate',
+                                             targetId='demo-bundle', versionHash='deadbeef', reason='operator approved'),
+                                  'harness/overview-result')
+        assert denied_missing.get('error') and '候选记录' in denied_missing['error'], denied_missing
+        # Explicit campaign launch recording: rejects non-git directory, records valid git repo without running paid models silently.
+        camp_bad = ipc_call(port, dict(method='harness/review', requestId='hv-4a', action='launch-campaign',
+                                       targetId=cluster_id, campaignKind='agentic-patch',
+                                       reason='explicitly stage isolated repair', repositoryPath=str(home)),
+                            'harness/overview-result')
+        assert camp_bad.get('error') and 'Git' in camp_bad['error'], camp_bad
+        repo_dir = home/'sample-repo'
+        (repo_dir/'.git').mkdir(parents=True)
+        camp = ipc_call(port, dict(method='harness/review', requestId='hv-4', action='launch-campaign',
+                                   targetId=cluster_id, campaignKind='agentic-patch',
+                                   reason='explicitly stage isolated repair', repositoryPath=str(repo_dir)),
+                        'harness/overview-result')
+        assert not camp.get('error') and len(camp['campaigns']) >= 1 and camp['campaigns'][0]['kind'] == 'agentic-patch', camp
+        # Reject staged work order requires non-empty reason and persists redacted reason.
+        rej_blank = ipc_call(port, dict(method='harness/review', requestId='hv-5', action='reject-work-order',
+                                        targetId=cluster_id, reason=''), 'harness/overview-result')
+        assert rej_blank.get('error'), rej_blank
+        rej_ok = ipc_call(port, dict(method='harness/review', requestId='hv-6', action='reject-work-order',
+                                     targetId=cluster_id, reason='duplicate issue sk-secret12345678'),
+                          'harness/overview-result')
+        assert not rej_ok.get('error'), rej_ok
+        wo = next(w for w in rej_ok['workOrders'] if w['clusterId'] == cluster_id)
+        assert wo['status'] == 'Rejected' and 'sk-secret12345678' not in (wo.get('reviewNote') or ''), wo
         backup = next((root/'backups').glob(row.stem+'.*.json'))
         assert backup.read_bytes() == data
     assert json.loads(status.read_text())['state'] == 'stopped'

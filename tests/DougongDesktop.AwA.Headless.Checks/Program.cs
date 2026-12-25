@@ -3831,6 +3831,53 @@ void CheckAuditRegressions()
     Frame();
     Tab("plan");
     Check(dock.Browser == null, "WorkspaceDock.Browser leaked stale instance after tab switch");
+
+    // 18. Auto Harness management section: overview, staged work orders, active agent-plugin.v1, and explicit activation gate.
+    Shortcut(PhysicalKey.Comma, primary);
+    Press("admin-Harness");
+    var harnessReq = restoredCommands.OfType<GetHarnessOverviewCommand>().Last();
+    reopenedWorkspace.Apply(new HarnessOverviewEvent
+    {
+        Sequence = 322,
+        RequestId = harnessReq.RequestId,
+        Enabled = true,
+        State = "monitoring",
+        IntakeRuns = 2,
+        IntakeSessions = 4,
+        WorkItems = 3,
+        Clusters = 1,
+        Dispatched = 1,
+        DraftTasks = 2,
+        ActivationGate = "host-approval-required",
+        ExtensionContract = "agent-plugin.v1",
+        WorkOrders =
+        [
+            new("cluster-demo-1", "application", "Application", "tool-failure", 2, 2, "StagedForReview",
+                "/tmp/staged/cluster-demo-1.json", ["read_file missing file [redacted]"], ["检查文件 [redacted]"])
+        ],
+        Bundles =
+        [
+            new("desktop-ext", "candidate-hash-01", 2048, false, 1, null, null, "agent-plugin.v1",
+                "pkg-hash-01", true, true, "camp-01")
+        ],
+        ActivePlugins =
+        [
+            new("layout-b", "desktop-ext", "active-hash-00", "demo-harness-plugin", "pkg-hash-01",
+                ["plugin_extra_tool"], 1, true)
+        ],
+        Campaigns = [],
+        Message = "已加载 Auto Harness 状态。",
+    });
+    Frame();
+    Check(HasText("cluster-demo") && HasText("tool-failure") && HasText("demo-harness-plugin") && HasText("desktop-ext"),
+        "Auto Harness console did not render work order, active agent-plugin.v1, and candidate bundle");
+    Fill("harness-reason", "审阅通过，允许激活候选能力包");
+    Press("harness-approve");
+    var approveCmd = restoredCommands.OfType<ReviewHarnessCommand>().Last();
+    Check(approveCmd is { Action: "approve-activate", TargetId: "desktop-ext", VersionHash: "candidate-hash-01" }
+        && approveCmd.Reason == "审阅通过，允许激活候选能力包",
+        $"Auto Harness approve command mismatch: {approveCmd}");
+    Press("admin-back");
 }
 CheckAuditRegressions();
 Tab("terminal");

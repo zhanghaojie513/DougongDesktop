@@ -236,5 +236,7 @@ SDK 从公开样例或受限需求语句推断单跳组合，在 boundaries/ 记
 - `clusters/<clusterId>/{claim,work-order,result}.json`：由 `AutoHarnessOrchestrator` 维护的跨会话聚类持久化认领与防重复派发记录。
 - `intake/orchestration.json` 与 `intake/staged/{application,sdk}/<clusterId>.json`：按路由落盘的脱敏待审工单（经过 `HarnessEvidenceRedaction.Redact` 过滤密钥与邮箱，`activated: false`），所有可执行扩展（`agent-plugin.v1`）激活均需通过 `DesktopHarnessMonitor.CreateActivationGate`（`HarnessHostActivationGate`，默认 fail-closed 拒绝）。
 - `intake/draft-tasks.json`：由 `HarnessTaskFactory` 从失败回合提取并脱敏的待审评测任务草稿；原始证据快照保留在私密工作项目录中。
+- `bundles/` 与 `packages/`：由 SDK `HarnessBundleStore` 与 `HarnessExtensionPackages` 维护的不可变能力包、已验证候选评测记录（`bundles/candidates/<name>/<hash>.json`）和 SHA-256 校验后的 `agent-plugin.v1` 扩展包。仅当宿主操作者在桌面端管理页显式填写审批理由并经 `HarnessHostActivationGate`（CAS 激活）批准后，新会话才会通过 `SessionComposer` → `DesktopHarnessMonitor.AttachActivePluginsAsync` 在可回收 `AssemblyLoadContext` 中加载该插件，支持扩展工具（自动阻止遮蔽宿主内置工具与重复注册、遵守 `AllowedToolIds`）、`IToolInterceptor`、动态 `UserContext` 与 `EvaluateCompletionWithPluginAsync` 完成检查，并在会话关闭时卸载释放。
+- 桌面端审阅与审批入口：IPC 新增 `harness/overview`（`GetHarnessOverviewCommand` → `HarnessOverviewEvent`）与 `harness/review`（`ReviewHarnessCommand`，支持 `run-intake`、`reject-work-order`、`approve-activate`、`rollback-bundle`、`launch-campaign` 显式登记 `agentic-patch` / `meta-harness` 演练目标）；AwAUI 在管理页「任务中心 → Auto Harness」提供独立面板，Avalonia 在「设置 → 通用 → Auto Harness 审阅与激活门禁」提供同等管理面板。
 
-离线回归验证包含在 `python3 scripts/check-agenthost-harness.py`。
+离线回归验证包含在 `python3 scripts/check-agenthost-harness.py`、`DougongDesktop.Architecture.Checks` 与 `DougongDesktop.AwA.Headless.Checks`。

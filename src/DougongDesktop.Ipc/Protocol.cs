@@ -1655,3 +1655,95 @@ public sealed record CuaStatusEvent : ServerEvent
     public IReadOnlyList<CuaAppAuthorizationInfo> AuthorizedApps { get; init; } = [];
     public string? Error { get; init; }
 }
+
+// ─────────────────────────────────────────────────────────────
+// Auto Harness 审阅、显式激活门禁与 agent-plugin.v1 运行时状态（SDK 0.3.0-alpha.1）
+// ─────────────────────────────────────────────────────────────
+
+/// <summary>只读查询 Auto Harness 调度统计、待审脱敏工单、能力包与已加载 agent-plugin.v1 状态（判别器 <c>harness/overview</c>）。</summary>
+public sealed record GetHarnessOverviewCommand : ClientCommand;
+
+/// <summary>显式人工审阅操作：运行调度、拒绝工单、批准并经宿主门禁激活、回滚能力包或登记演练（判别器 <c>harness/review</c>）。</summary>
+public sealed record ReviewHarnessCommand : ClientCommand
+{
+    /// <summary><c>run-intake</c> | <c>approve-activate</c> | <c>reject-work-order</c> | <c>rollback-bundle</c> | <c>launch-campaign</c>。</summary>
+    public required string Action { get; init; }
+    public string? TargetId { get; init; }
+    public string? VersionHash { get; init; }
+    public string? Reason { get; init; }
+    /// <summary><c>agentic-patch</c> 或 <c>meta-harness</c>（仅 <c>launch-campaign</c> 使用）。</summary>
+    public string? CampaignKind { get; init; }
+    public string? RepositoryPath { get; init; }
+}
+
+/// <summary>一条已脱敏的跨会话聚类待审工单。</summary>
+public sealed record HarnessWorkOrderInfo(
+    string ClusterId,
+    string Lane,
+    string Route,
+    string Signal,
+    int Sessions,
+    int WorkItemCount,
+    string Status,
+    string DeliveryLocation,
+    IReadOnlyList<string> FailureSummaries,
+    IReadOnlyList<string> DraftTaskPrompts,
+    string? ReviewNote = null);
+
+/// <summary>一条能力包版本或已激活能力包摘要。</summary>
+public sealed record HarnessBundleInfo(
+    string Name,
+    string ContentHash,
+    int ByteLength,
+    bool IsActive,
+    long ActiveRevision,
+    string? ActivationReason,
+    DateTimeOffset? ActivatedAt,
+    string? ExtensionContract,
+    string? ExtensionPackageHash,
+    bool HasPreviousVersion,
+    bool CanActivate,
+    string? CandidateCampaignId);
+
+/// <summary>一个已在会话运行时挂载的可回收 <c>agent-plugin.v1</c> 插件实例摘要。</summary>
+public sealed record HarnessActivePluginInfo(
+    string SessionId,
+    string BundleName,
+    string BundleHash,
+    string PluginName,
+    string PackageHash,
+    IReadOnlyList<string> ToolIds,
+    int InterceptorCount,
+    bool HasUserContextProvider);
+
+/// <summary>一条显式人工登记的 AgenticPatchCampaign / MetaHarnessCampaign 记录。</summary>
+public sealed record HarnessCampaignRecordInfo(
+    string Id,
+    string ClusterId,
+    string Kind,
+    string Status,
+    string Reason,
+    string? RepositoryPath,
+    DateTimeOffset CreatedAt);
+
+/// <summary>Auto Harness 审阅面板总览与操作结果（判别器 <c>harness/overview-result</c>）。</summary>
+public sealed record HarnessOverviewEvent : ServerEvent
+{
+    public bool Enabled { get; init; }
+    public required string State { get; init; }
+    public int IntakeRuns { get; init; }
+    public int IntakeSessions { get; init; }
+    public int WorkItems { get; init; }
+    public int Clusters { get; init; }
+    public int Dispatched { get; init; }
+    public int DraftTasks { get; init; }
+    public string ActivationGate { get; init; } = "host-approval-required";
+    public string ExtensionContract { get; init; } = "agent-plugin.v1";
+    public DateTimeOffset? LastRunUtc { get; init; }
+    public IReadOnlyList<HarnessWorkOrderInfo> WorkOrders { get; init; } = [];
+    public IReadOnlyList<HarnessBundleInfo> Bundles { get; init; } = [];
+    public IReadOnlyList<HarnessActivePluginInfo> ActivePlugins { get; init; } = [];
+    public IReadOnlyList<HarnessCampaignRecordInfo> Campaigns { get; init; } = [];
+    public string? Message { get; init; }
+    public string? Error { get; init; }
+}

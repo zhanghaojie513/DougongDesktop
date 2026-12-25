@@ -2043,6 +2043,8 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
             _settingsView.MemoryDeleteRequested += id => _ = SendDeleteMemoryAsync(id);
             _settingsView.ProjectDecisions.Requested += command => _ = SendProjectMemoryAsync(command);
             _settingsView.TaskHandoffs.Requested += command => _ = SendTaskHandoffAsync(command);
+            _settingsView.AutoHarness.RefreshRequested += () => _ = SendVoiceCommandAsync(new GetHarnessOverviewCommand { RequestId = Guid.NewGuid().ToString("N") });
+            _settingsView.AutoHarness.ReviewRequested += command => _ = SendVoiceCommandAsync(command);
             _settingsView.TaskHandoffs.ContextLinkRequested += reference =>
             {
                 _rightDock.TaskContext.LinkHandoff(reference);
@@ -2139,6 +2141,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         _ = RequestMemoriesAndMcpAsync();
         _ = RequestAgentPresetsAsync();
         _ = RequestDshPluginStateAsync();
+        _ = SendVoiceCommandAsync(new GetHarnessOverviewCommand { RequestId = Guid.NewGuid().ToString("N") });
     }
 
     private void OpenProviderConfigFile()
@@ -4230,6 +4233,10 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
             case CuaStatusEvent cuaStatusEvt:
                 _pluginsView?.ApplyCuaStatus(cuaStatusEvt);
+                break;
+
+            case HarnessOverviewEvent harnessEvt:
+                _settingsView?.AutoHarness.Apply(harnessEvt);
                 break;
 
             case VoiceTranscribedEvent voiceTrEvt:

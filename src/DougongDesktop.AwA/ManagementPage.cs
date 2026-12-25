@@ -24,8 +24,8 @@ public sealed partial class ManagementPage : Component
     public bool Plugins { get; set; }
     public Action? Close { get; set; }
 
-    private enum Section { Providers, Appearance, Permissions, Presets, Memories, Notifications, Subagent, Installed, Market, BuiltIns, Mcp, Packages, Voice, ComputerUse, Handoffs, Decisions, Jobs, Agents, Sessions, Automation, Trajectory, Fleet }
-    private static readonly string[] Titles = ["模型提供商", "外观", "权限", "智能体预设", "记忆", "系统通知", "子智能体参数", "已安装", "发现与安装", "内置与实验性插件", "MCP 连接器", "NuGet 原生包", "语音输入", "电脑操作", "任务交接", "项目决策", "后台任务", "子智能体", "会话管理", "自动化任务", "会话轨迹", "智能体编队"];
+    private enum Section { Providers, Appearance, Permissions, Presets, Memories, Notifications, Subagent, Installed, Market, BuiltIns, Mcp, Packages, Voice, ComputerUse, Harness, Handoffs, Decisions, Jobs, Agents, Sessions, Automation, Trajectory, Fleet }
+    private static readonly string[] Titles = ["模型提供商", "外观", "权限", "智能体预设", "记忆", "系统通知", "子智能体参数", "已安装", "发现与安装", "内置与实验性插件", "MCP 连接器", "NuGet 原生包", "语音输入", "电脑操作", "Auto Harness", "任务交接", "项目决策", "后台任务", "子智能体", "会话管理", "自动化任务", "会话轨迹", "智能体编队"];
     private readonly State<int> _version = new(0);
     private Section _section;
     private readonly Dictionary<string, string> _fields = new();
@@ -117,6 +117,7 @@ public sealed partial class ManagementPage : Component
         "notifications" => Section.Notifications,
         "subagents" => Section.Subagent,
         "memories" => Section.Memories,
+        "harness" => Section.Harness,
         _ => Section.Providers
     };
 
@@ -254,6 +255,7 @@ public sealed partial class ManagementPage : Component
             Section.Market => new ListDshMarketIndexesCommand { RequestId = id },
             Section.BuiltIns or Section.Subagent => new GetBuiltInPluginsConfigCommand { RequestId = id },
             Section.ComputerUse => new GetCuaStatusCommand { RequestId = id },
+            Section.Harness => new GetHarnessOverviewCommand { RequestId = id },
             Section.Mcp => new ListMcpServersCommand { RequestId = id },
             _ => null
         };
@@ -339,6 +341,10 @@ public sealed partial class ManagementPage : Component
                 if (change.Error is null) Open(Section.Installed);
                 else Status(change.Error);
                 return;
+            case HarnessOverviewEvent harness:
+                _harnessOverview = harness;
+                error = harness.Error;
+                break;
             default: return;
         }
         _installing = _pending = null;
@@ -396,9 +402,10 @@ public sealed partial class ManagementPage : Component
         Group("模型与智能体", Section.Providers, Section.Presets, Section.Subagent);
         Group("权限与设备", Section.Permissions, Section.Voice, Section.ComputerUse);
         Group("插件管理", Section.Installed, Section.Market, Section.BuiltIns, Section.Mcp, Section.Packages);
-        Group("任务中心", Section.Fleet, Section.Trajectory, Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Sessions, Section.Automation);
+        Group("任务中心", Section.Harness, Section.Fleet, Section.Trajectory, Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Sessions, Section.Automation);
         var content = new List<Node>();
         if (_section >= Section.Handoffs) TaskContent(content);
+        else if (_section == Section.Harness) HarnessSettings(content);
         else if (_section == Section.ComputerUse && _data is CuaStatusEvent) ComputerUseSettings(content);
         else if (_section == Section.Voice) VoiceSettings(content);
         else if (_section == Section.Notifications) NotificationSettings(content);
