@@ -1358,7 +1358,7 @@ public static class NativeNuGetPluginStore
 
         try
         {
-            Directory.Delete(pkgRoot, recursive: true);
+            DeleteOwnedDirectory(pkgRoot);
             return (true, null);
         }
         catch (Exception ex)
@@ -1458,7 +1458,37 @@ public static class NativeNuGetPluginStore
 
     private static void TryDeleteDir(string path)
     {
-        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
+        try { if (Directory.Exists(path)) DeleteOwnedDirectory(path); } catch { }
+    }
+
+    private static void DeleteOwnedDirectory(string path)
+    {
+        var clock = Stopwatch.StartNew();
+        Exception? last = null;
+        while (Directory.Exists(path))
+        {
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    var attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                }
+                Directory.Delete(path, recursive: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                && clock.Elapsed < TimeSpan.FromSeconds(3))
+            {
+                last = ex;
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                Thread.Sleep(30);
+            }
+        }
+        if (Directory.Exists(path) && last is not null) throw last;
     }
 }
 

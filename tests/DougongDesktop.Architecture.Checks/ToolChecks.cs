@@ -2937,7 +2937,7 @@ internal static class ToolChecks
                     return $"PtcExecutorTool 未拦截 VM/Permission 逃逸读取 /etc/passwd：{ptcEscape.Content.GetRawText()}";
             }
 
-            // 13. SDK 0.3.0-alpha.1 agent-plugin.v1 运行时加载、HarnessHostActivationGate 审批激活、防遮蔽宿主工具、拦截器/动态上下文/完成检查及回滚验证
+            // 13. SDK 0.3.0-alpha.2 agent-plugin.v1 运行时加载、HarnessHostActivationGate 审批激活、防遮蔽宿主工具、拦截器/动态上下文/完成检查及回滚验证
             var harnessCheckError = await VerifyHarnessAgentPluginRuntimeAndGateAsync(Path.Combine(tmpRoot, "harness-plugin-e2e"));
             if (harnessCheckError is not null)
                 return harnessCheckError;
@@ -2946,7 +2946,7 @@ internal static class ToolChecks
         }
         finally
         {
-            try { Directory.Delete(tmpRoot, recursive: true); } catch { }
+            try { DeleteOwnedDirectory(tmpRoot); } catch { }
         }
     }
 
@@ -3126,7 +3126,7 @@ internal static class ToolChecks
             return "回滚后新会话仍然加载了已回滚的 agent-plugin.v1";
         }
 
-        // 健康窗口自动回滚：重新激活候选插件后连续 3 次完成检查失败，应自动回滚到基线版本
+        // 健康窗口：完成检查拒绝是任务裁决，连续 3 次不得把插件当故障回滚；真正的完成检查异常才触发回滚
         var reapproved = await monitor.ReviewAsync(6, new ReviewHarnessCommand
         {
             RequestId = "r4",
@@ -3138,13 +3138,13 @@ internal static class ToolChecks
         if (!string.IsNullOrWhiteSpace(reapproved.Error))
             return $"重新激活候选失败：{reapproved.Error}";
 
-        var unhealthyScope = await monitor.AttachActivePluginsAsync("sess-unhealthy", CancellationToken.None);
-        if (unhealthyScope is null || !unhealthyScope.HasPlugins)
+        var rejectScope = await monitor.AttachActivePluginsAsync("sess-reject", CancellationToken.None);
+        if (rejectScope is null || !rejectScope.HasPlugins)
             return "重新激活后未能挂载 agent-plugin.v1";
         try
         {
-            var failingWrapped = unhealthyScope.WrapCompletionChecks(new SingleTurnFailingCompletionRuntime());
-            var badReq = new AgentRunRequest("sess-unhealthy", "t-bad", [], "hi");
+            var failingWrapped = rejectScope.WrapCompletionChecks(new SingleTurnFailingCompletionRuntime());
+            var badReq = new AgentRunRequest("sess-reject", "t-bad", [], "hi");
             for (var i = 0; i < 3; i++)
             {
                 await foreach (var _ in failingWrapped.RunAsync(badReq, CancellationToken.None)) { }
@@ -3152,12 +3152,37 @@ internal static class ToolChecks
         }
         finally
         {
+            await rejectScope.DisposeAsync();
+        }
+
+        var afterRejects = await monitor.GetOverviewAsync(7, "ov-reject");
+        if (afterRejects.PluginAutoRollbacks != 0)
+            return $"完成检查拒绝被误判为插件故障并触发自动回滚（PluginAutoRollbacks={afterRejects.PluginAutoRollbacks}）";
+        var stillActive = await monitor.AttachActivePluginsAsync("sess-still-active", CancellationToken.None);
+        if (stillActive is null || !stillActive.HasPlugins)
+            return "完成检查拒绝后活动 agent-plugin.v1 被错误卸载";
+        await stillActive.DisposeAsync();
+
+        var unhealthyScope = await monitor.AttachActivePluginsAsync("sess-unhealthy", CancellationToken.None);
+        if (unhealthyScope is null || !unhealthyScope.HasPlugins)
+            return "故障注入前未能挂载 agent-plugin.v1";
+        try
+        {
+            var faultingWrapped = unhealthyScope.WrapCompletionChecks(new SingleTurnFaultingCompletionRuntime());
+            var faultReq = new AgentRunRequest("sess-unhealthy", "t-fault", [], "hi");
+            for (var i = 0; i < 3; i++)
+            {
+                await foreach (var _ in faultingWrapped.RunAsync(faultReq, CancellationToken.None)) { }
+            }
+        }
+        finally
+        {
             await unhealthyScope.DisposeAsync();
         }
 
-        var afterAutoRb = await monitor.GetOverviewAsync(7, "ov-auto-rb");
+        var afterAutoRb = await monitor.GetOverviewAsync(8, "ov-auto-rb");
         if (afterAutoRb.PluginAutoRollbacks < 1)
-            return $"连续 3 次插件完成检查失败未触发健康窗口自动回滚（PluginAutoRollbacks={afterAutoRb.PluginAutoRollbacks}）";
+            return $"连续 3 次插件完成检查异常未触发健康窗口自动回滚（PluginAutoRollbacks={afterAutoRb.PluginAutoRollbacks}）";
         if (afterAutoRb.ReflectionScopes < 1)
             return $"插件自动回滚未写入 E1 HarnessReflectionLedger（ReflectionScopes={afterAutoRb.ReflectionScopes}）";
         if (afterAutoRb.Reflections.Count == 0 || afterAutoRb.Reflections[0].Stage != "PluginAutoRollback")
@@ -3167,7 +3192,7 @@ internal static class ToolChecks
             return $"ReflectionLedger 未记录 PluginAutoRollback 教训（count={reflections.Count}）";
 
         // 语义诊断 UI 开关持久化往返校验
-        var enabledSem = await monitor.ReviewAsync(8, new ReviewHarnessCommand
+        var enabledSem = await monitor.ReviewAsync(9, new ReviewHarnessCommand
         {
             RequestId = "r-sem-on",
             Action = "toggle-semantic-diagnosis",
@@ -3175,7 +3200,7 @@ internal static class ToolChecks
         });
         if (!enabledSem.SemanticDiagnosisEnabled)
             return "toggle-semantic-diagnosis 开启未生效";
-        var disabledSem = await monitor.ReviewAsync(9, new ReviewHarnessCommand
+        var disabledSem = await monitor.ReviewAsync(10, new ReviewHarnessCommand
         {
             RequestId = "r-sem-off",
             Action = "toggle-semantic-diagnosis",
@@ -3185,7 +3210,7 @@ internal static class ToolChecks
             return "toggle-semantic-diagnosis 关闭未生效";
 
         // executable-plugin 演练登记与 deliver-pr fail-closed 校验
-        var execStaged = await monitor.ReviewAsync(10, new ReviewHarnessCommand
+        var execStaged = await monitor.ReviewAsync(11, new ReviewHarnessCommand
         {
             RequestId = "r-exec",
             Action = "launch-campaign",
@@ -3195,7 +3220,7 @@ internal static class ToolChecks
         });
         if (!string.IsNullOrWhiteSpace(execStaged.Error) || !execStaged.Campaigns.Any(c => c.Kind == "executable-plugin"))
             return $"launch-campaign(executable-plugin) 失败：{execStaged.Error}";
-        var badPr = await monitor.ReviewAsync(11, new ReviewHarnessCommand
+        var badPr = await monitor.ReviewAsync(12, new ReviewHarnessCommand
         {
             RequestId = "r-pr-bad",
             Action = "deliver-pr",
@@ -3205,7 +3230,7 @@ internal static class ToolChecks
         });
         if (string.IsNullOrWhiteSpace(badPr.Error))
             return "deliver-pr 空理由未被 fail-closed 拒绝";
-        var traversalActivate = await monitor.ReviewAsync(12, new ReviewHarnessCommand
+        var traversalActivate = await monitor.ReviewAsync(13, new ReviewHarnessCommand
         {
             RequestId = "r-trav",
             Action = "approve-activate",
@@ -3265,6 +3290,18 @@ internal static class ToolChecks
         }
     }
 
+    private sealed class SingleTurnFaultingCompletionRuntime : IAgentRuntime
+    {
+        public async IAsyncEnumerable<AgentEvent> RunAsync(
+            AgentRunRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new AgentEvent.TextDelta("probe-fault");
+            yield return new AgentEvent.RunFinished(AgentRunOutcome.Completed, null);
+            await Task.CompletedTask;
+        }
+    }
+
     private static int Case(string slug, Func<string, string?> body)
     {
         string? error;
@@ -3286,6 +3323,33 @@ internal static class ToolChecks
         Console.WriteLine($"FAIL  {slug}");
         Console.WriteLine($"      {error}");
         return 1;
+    }
+
+    private static void DeleteOwnedDirectory(string path)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (Directory.Exists(path))
+        {
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    var attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                }
+                Directory.Delete(path, recursive: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                && clock.Elapsed < TimeSpan.FromSeconds(3))
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                Thread.Sleep(30);
+            }
+        }
     }
 }
 
@@ -3352,9 +3416,13 @@ public sealed class ProbeHarnessAgentPlugin : IHarnessAgentPlugin
         AgentRunRequest request,
         AgentRunOutcome nativeOutcome,
         string nativeText,
-        CancellationToken cancellationToken = default) =>
-        Task.FromResult<IReadOnlyList<HarnessCheckResult>>(
+        CancellationToken cancellationToken = default)
+    {
+        if (nativeText.Contains("probe-fault", StringComparison.Ordinal))
+            throw new InvalidOperationException("probe completion fault");
+        return Task.FromResult<IReadOnlyList<HarnessCheckResult>>(
             [new HarnessCheckResult("plugin_check", nativeText.Contains("probe-ok", StringComparison.Ordinal), "ok")]);
+    }
 
     private sealed class SafePluginTool(string sessionId) : IAgentTool
     {
