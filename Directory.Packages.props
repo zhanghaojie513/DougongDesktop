@@ -6,31 +6,31 @@
   <ItemGroup>
     <PackageVersion Include="SDL3-CS" Version="3.4.2" />
     <PackageVersion Include="SDL3-CS.Native" Version="3.4.2" />
-    <PackageVersion Include="AwAUI.Arc.Chat" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.Arc.Dock" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.Arc.Terminal" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.Arc.Editor.Controls" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.WebView" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.WebView.Desktop" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.WebView.MacOS" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.WebView.Win32" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.WebView.Linux" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.UI" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.Desktop.Windows" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.Desktop.macOS" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.Desktop.Linux" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.Mvvm" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.Headless" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.Render" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.DevTools" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.Markup" Version="0.3.16" />
-    <PackageVersion Include="AwAUI.Arc.Primitives" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.Arc.Tables" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.Arc.Highlighting" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.Arc.Markdown" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.Arc.StreamMark.Mermaid" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.Arc.Special.Ai.Agents" Version="0.3.6" />
-    <PackageVersion Include="AwAUI.Arc.Special.Ai.Ops" Version="0.3.6" />
+    <PackageVersion Include="AwAUI.Arc.Chat" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.Dock" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.Terminal" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.Editor.Controls" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.WebView" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.WebView.Desktop" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.WebView.MacOS" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.WebView.Win32" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.WebView.Linux" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.UI" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Desktop.Windows" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Desktop.macOS" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Desktop.Linux" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Mvvm" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Headless" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Render" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.DevTools" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Markup" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Arc.Primitives" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.Tables" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.Highlighting" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.Markdown" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.StreamMark.Mermaid" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.Special.Ai.Agents" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.Special.Ai.Ops" Version="0.3.9" />
 
     <PackageVersion Include="Avalonia" Version="12.2.1" />
     <PackageVersion Include="Avalonia.Desktop" Version="12.2.1" />
