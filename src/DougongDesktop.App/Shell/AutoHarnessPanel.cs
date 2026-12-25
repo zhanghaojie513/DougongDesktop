@@ -68,8 +68,8 @@ public sealed class AutoHarnessPanel : UserControl
     public void Apply(HarnessOverviewEvent overview)
     {
         LatestOverview = overview;
-        _summary.Text = $"状态：{(overview.Enabled ? "监控中" : "已停用")} · 门禁：{overview.ActivationGate} · 扩展契约：{overview.ExtensionContract}\n" +
-            $"调度 {overview.IntakeRuns} 轮 · 会话 {overview.IntakeSessions} · 工作项 {overview.WorkItems} · 聚类 {overview.Clusters} · 工单 {overview.Dispatched} · 草稿 {overview.DraftTasks} · 插件自动回滚 {overview.PluginAutoRollbacks}";
+        _summary.Text = $"状态：{(overview.Enabled ? "监控中" : "已停用")} · 隔离：{overview.IsolationMode} · 门禁：{overview.ActivationGate} · 扩展契约：{overview.ExtensionContract}\n" +
+            $"调度 {overview.IntakeRuns} 轮 · 会话 {overview.IntakeSessions} · 工作项 {overview.WorkItems} · 聚类 {overview.Clusters} · 工单 {overview.Dispatched} · 草稿 {overview.DraftTasks} · 插件自动回滚 {overview.PluginAutoRollbacks} · 反思账本 {overview.ReflectionScopes}";
         _status.Text = !string.IsNullOrWhiteSpace(overview.Error)
             ? "错误：" + overview.Error
             : overview.Message ?? "";
@@ -84,8 +84,9 @@ public sealed class AutoHarnessPanel : UserControl
         {
             foreach (var p in overview.ActivePlugins)
             {
+                var iso = p.WorkerProcessId is { } pid ? $"{p.IsolationMode} PID={pid}" : p.IsolationMode;
                 _plugins.Children.Add(Label(
-                    $"{p.PluginName}（包 {p.BundleName} · 会话 {p.SessionId}）\n" +
+                    $"{p.PluginName}（包 {p.BundleName} · 会话 {p.SessionId} · {iso}）\n" +
                     $"工具：{(p.ToolIds.Count > 0 ? string.Join(", ", p.ToolIds) : "无")} · 拦截器 {p.InterceptorCount} · 动态上下文 {(p.HasUserContextProvider ? "已启用" : "无")}"));
             }
         }

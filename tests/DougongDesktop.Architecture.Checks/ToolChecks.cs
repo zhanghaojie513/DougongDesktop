@@ -3038,10 +3038,14 @@ internal static class ToolChecks
             if (ctxText is null || !ctxText.Contains("host-context", StringComparison.Ordinal) || !ctxText.Contains("plugin-user-ctx:sess-active-1", StringComparison.Ordinal))
                 return $"agent-plugin.v1 动态 UserContext 未正确合并：{ctxText}";
 
-            // 校验总览返回已加载的运行时插件
+            // 校验总览返回已加载的运行时插件（且默认走 E2 进程外独立子进程 Worker）
             var ov = await monitor.GetOverviewAsync(3, "ov-1");
+            if (ov.IsolationMode != "OutOfProcessWorker")
+                return $"默认隔离模式应为 OutOfProcessWorker，实际 {ov.IsolationMode}";
             if (ov.ActivePlugins.Count != 1 || ov.ActivePlugins[0].PluginName != "probe-harness-agent-plugin")
                 return $"HarnessOverviewEvent 未报告已加载的 agent-plugin.v1：{ov.ActivePlugins.Count}";
+            if (ov.ActivePlugins[0].IsolationMode != "OutOfProcessWorker" || ov.ActivePlugins[0].WorkerProcessId is null || ov.ActivePlugins[0].WorkerProcessId == Environment.ProcessId)
+                return $"agent-plugin.v1 未在独立子进程 Worker 运行：mode={ov.ActivePlugins[0].IsolationMode}, pid={ov.ActivePlugins[0].WorkerProcessId}, hostPid={Environment.ProcessId}";
 
             // 校验完成检查包装器可正常运行且保留全部原始事件
             var wrapped = scope.WrapCompletionChecks(new SingleTurnCompletionRuntime());
@@ -3113,6 +3117,11 @@ internal static class ToolChecks
         var afterAutoRb = await monitor.GetOverviewAsync(7, "ov-auto-rb");
         if (afterAutoRb.PluginAutoRollbacks < 1)
             return $"连续 3 次插件完成检查失败未触发健康窗口自动回滚（PluginAutoRollbacks={afterAutoRb.PluginAutoRollbacks}）";
+        if (afterAutoRb.ReflectionScopes < 1)
+            return $"插件自动回滚未写入 E1 HarnessReflectionLedger（ReflectionScopes={afterAutoRb.ReflectionScopes}）";
+        var reflections = await monitor.ReflectionLedger.ListAsync($"bundle:{candidateVersion.Name}");
+        if (reflections.Count == 0 || reflections[0].Stage != "PluginAutoRollback")
+            return $"ReflectionLedger 未记录 PluginAutoRollback 教训（count={reflections.Count}）";
         var afterAutoRbScope = await monitor.AttachActivePluginsAsync("sess-after-auto-rb", CancellationToken.None);
         if (afterAutoRbScope is not null)
         {
