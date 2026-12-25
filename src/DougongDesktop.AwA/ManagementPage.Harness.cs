@@ -15,12 +15,23 @@ public sealed partial class ManagementPage
         string? campaignKind = null,
         string? repositoryPath = null,
         string? allowedFilesCsv = null,
-        string? checkCommand = null)
+        string? checkCommand = null,
+        string? pluginSpec = null,
+        string? githubRepo = null)
     {
         if (Busy || !Model.Connected) return;
         var allowed = string.IsNullOrWhiteSpace(allowedFilesCsv)
             ? null
             : allowedFilesCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string? bundleName = null, entryPoint = null, artifactDir = null;
+        IReadOnlyList<string>? artifactFiles = null;
+        if (!string.IsNullOrWhiteSpace(pluginSpec))
+        {
+            var parts = pluginSpec.Split('|', StringSplitOptions.TrimEntries);
+            if (parts.Length >= 1 && parts[0].Length > 0) bundleName = parts[0];
+            if (parts.Length >= 2 && parts[1].Length > 0) { entryPoint = parts[1]; artifactFiles = [parts[1]]; }
+            if (parts.Length >= 3 && parts[2].Length > 0) artifactDir = parts[2];
+        }
         Send(new ReviewHarnessCommand
         {
             RequestId = Id(),
@@ -32,6 +43,11 @@ public sealed partial class ManagementPage
             RepositoryPath = repositoryPath,
             AllowedFiles = allowed,
             CheckCommand = string.IsNullOrWhiteSpace(checkCommand) ? null : checkCommand.Trim(),
+            BundleName = bundleName,
+            EntryPoint = entryPoint,
+            ArtifactDirectory = artifactDir,
+            ArtifactFiles = artifactFiles,
+            GitHubRepository = string.IsNullOrWhiteSpace(githubRepo) ? null : githubRepo.Trim(),
         });
     }
 
@@ -59,22 +75,30 @@ public sealed partial class ManagementPage
                 new Badge { Variant = overview.Enabled ? BadgeVariant.Success : BadgeVariant.Secondary,
                     Children = [new Text(overview.Enabled ? "运行中" : "已停用")] },
                 new Badge { Variant = BadgeVariant.Secondary, Children = [new Text($"隔离 · {overview.IsolationMode}")] },
+                new Badge { Variant = overview.SemanticDiagnosisEnabled ? BadgeVariant.Success : BadgeVariant.Secondary,
+                    Children = [new Text(overview.SemanticDiagnosisEnabled ? "语义诊断 · 已开启" : "语义诊断 · 纯规则")] },
                 new Badge { Variant = BadgeVariant.Secondary, Children = [new Text($"门禁 · {overview.ActivationGate}")] },
                 new Badge { Variant = BadgeVariant.Secondary, Children = [new Text($"扩展契约 · {overview.ExtensionContract}")] }),
             Note($"调度 {overview.IntakeRuns} 轮 · 会话 {overview.IntakeSessions} · 工作项 {overview.WorkItems} · 跨会话聚类 {overview.Clusters} · 已暂存工单 {overview.Dispatched} · 脱敏草稿 {overview.DraftTasks} · 插件自动回滚 {overview.PluginAutoRollbacks} · 反思账本 {overview.ReflectionScopes}" +
                 (overview.LastRunUtc is { } last ? $" · 最近调度 {last.LocalDateTime:g}" : "")),
             Note("所有候选能力包与插件必须经显式人工审批理由并通过宿主 HarnessHostActivationGate（CAS 修订校验）方可激活；纯本地诊断不消耗模型额度。"),
-            Row(Btn("立即运行诊断调度", () => RequestHarnessReview("run-intake"), "harness-run-intake",
-                primary: true, disabled: Busy || !Model.Connected || !overview.Enabled))
+            Row(
+                Btn("立即运行诊断调度", () => RequestHarnessReview("run-intake"), "harness-run-intake",
+                    primary: true, disabled: Busy || !Model.Connected || !overview.Enabled),
+                Btn(overview.SemanticDiagnosisEnabled ? "关闭语义归因诊断" : "开启语义归因诊断",
+                    () => RequestHarnessReview("toggle-semantic-diagnosis"), "harness-toggle-semantic",
+                    disabled: Busy || !Model.Connected))
         };
         content.Add(Block("Auto Harness 编排总览", [..summary]));
 
         var reviewInputs = new List<Node>
         {
-            Field("harness-reason", "审阅 / 审批 / 回滚理由（激活、拒绝、回滚与发起演练必填）"),
+            Field("harness-reason", "审阅 / 审批 / 回滚理由（激活、拒绝、回滚、发起演练与 Draft PR 必填）"),
             Field("harness-repo", "隔离演练目标 Git 仓库路径（可选，留空仅登记人工请求）"),
             Field("harness-allowed", "允许修改文件（逗号分隔，与校验命令一起填可触发真实隔离战役）"),
-            Field("harness-check", "基线失败校验命令（可选，如 python3 test_calc.py）")
+            Field("harness-check", "基线失败校验命令（可选，如 python3 test_calc.py）"),
+            Field("harness-plugin-spec", "插件战役参数（可选，格式 bundleName|entry.dll|artifactDir）"),
+            Field("harness-github-repo", "GitHub Draft PR 目标仓库（可选，格式 owner/repo）")
         };
         content.Add(Block("审阅与门禁凭证", [..reviewInputs]));
 
@@ -129,6 +153,11 @@ public sealed partial class ManagementPage
                 if (!string.IsNullOrWhiteSpace(order.ReviewNote))
                     detail.Add(Note("审阅备注：" + order.ReviewNote));
                 detail.Add(Row(
+                    Btn("发起 ExecutablePlugin 演练", () => RequestHarnessReview("launch-campaign", id,
+                        reason: Get("harness-reason"), campaignKind: "executable-plugin", repositoryPath: Optional("harness-repo"),
+                        allowedFilesCsv: Optional("harness-allowed"), checkCommand: Optional("harness-check"),
+                        pluginSpec: Optional("harness-plugin-spec")),
+                        "harness-launch-plugin", primary: true, disabled: Busy || !Model.Connected),
                     Btn("发起 AgenticPatch 演练", () => RequestHarnessReview("launch-campaign", id,
                         reason: Get("harness-reason"), campaignKind: "agentic-patch", repositoryPath: Optional("harness-repo"),
                         allowedFilesCsv: Optional("harness-allowed"), checkCommand: Optional("harness-check")),
@@ -189,6 +218,7 @@ public sealed partial class ManagementPage
         {
             var campaignNodes = overview.Campaigns.Select(c =>
             {
+                var campId = c.Id;
                 var lines = new List<Node>
                 {
                     Row(new Badge { Variant = BadgeVariant.Secondary, Children = [new Text(c.Kind)] },
@@ -197,11 +227,40 @@ public sealed partial class ManagementPage
                 };
                 if (!string.IsNullOrWhiteSpace(c.Detail)) lines.Add(Note("详情：" + c.Detail));
                 if (!string.IsNullOrWhiteSpace(c.OutputLocation)) lines.Add(Note("输出：" + c.OutputLocation));
+                if (!string.IsNullOrWhiteSpace(c.PullRequestUrl)) lines.Add(Note("Draft PR：" + c.PullRequestUrl));
+                if (c.Kind == "meta-harness" && c.Status is "Delivered" or "ReviewReady" && string.IsNullOrWhiteSpace(c.PullRequestUrl))
+                {
+                    lines.Add(Row(Btn("发起 GitHub Draft PR", () => RequestHarnessReview("deliver-pr", campId,
+                        reason: Get("harness-reason"), githubRepo: Optional("harness-github-repo")),
+                        "harness-deliver-pr", disabled: Busy || !Model.Connected)));
+                }
                 var node = Box("dg-admin-stack", [..lines]);
                 node.Key = c.Id;
                 return (Node)node;
             }).ToArray();
-            content.Add(Block($"显式演练登记（{overview.Campaigns.Count}）", campaignNodes));
+            content.Add(Block($"显式演练与 Draft PR 交付（{overview.Campaigns.Count}）", campaignNodes));
         }
+
+        var reflectionNodes = new List<Node>();
+        if (overview.Reflections.Count == 0)
+        {
+            reflectionNodes.Add(Note("反思账本暂无记录（失败假设与插件自动回滚教训会自动写入并注入下一轮提示词）。"));
+        }
+        else
+        {
+            foreach (var r in overview.Reflections)
+            {
+                var card = Box("dg-admin-stack",
+                    Row(new Badge { Variant = r.Succeeded ? BadgeVariant.Success : BadgeVariant.Danger,
+                            Children = [new Text(r.Succeeded ? "PASS" : "FAIL")] },
+                        new Badge { Variant = BadgeVariant.Secondary, Children = [new Text(r.Stage)] },
+                        Note($"{r.ScopeKey} · {r.RecordedAt.LocalDateTime:g}")),
+                    Note("假设：" + r.Hypothesis),
+                    Note("摘要：" + r.FailureSummary));
+                card.Key = r.ScopeKey + ":" + r.CampaignId + ":" + r.RecordedAt.Ticks;
+                reflectionNodes.Add(card);
+            }
+        }
+        content.Add(Block($"反思账本（{overview.Reflections.Count}）", [..reflectionNodes]));
     }
 }
