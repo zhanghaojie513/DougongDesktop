@@ -763,9 +763,6 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                                 {
                                     var failed = string.Join(", ", outcome.Checks.Where(c => !c.Passed).Select(c => c.Name));
                                     Warn($"agent-plugin '{entry.PluginName}' completion check rejected: {failed}");
-                                    await owner.RecordPluginHealthAsync(
-                                        entry.Pinned.Bundle.Name, entry.Pinned.Binding.Version.ContentHash,
-                                        healthy: false, $"completion-rejected:{failed}", cancellationToken).ConfigureAwait(false);
                                 }
                                 else
                                 {
@@ -869,8 +866,9 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     }
 
     /// <summary>
-    /// Sliding health window for active <c>agent-plugin.v1</c> bundles: 3+ faults within the latest 10 turns
+    /// Sliding health window for active <c>agent-plugin.v1</c> bundles: 3+ plugin faults within the latest 10 turns
     /// automatically roll back the bundle atomically to its previous stable version.
+    /// Completion-check rejection is a task verdict, not a plugin fault.
     /// </summary>
     internal async Task RecordPluginHealthAsync(
         string bundleName, string versionHash, bool healthy, string faultReason, CancellationToken ct = default)
@@ -1476,6 +1474,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 {
                     var candidateRoot = Path.GetFullPath(Path.Combine(val.Directory, "candidate"));
                     var builtDir = ResolveConfinedDirectory(candidateRoot, artifactDir);
+                    artifactFiles = ExpandArtifactInventory(builtDir, entryPoint, artifactFiles);
                     var extRef = await HarnessExtensionPackages.CreateAsync(
                         builtDir, entryPoint, artifactFiles, _packagesRoot,
                         HarnessExtensionContracts.AgentPlugin, ct).ConfigureAwait(false);
@@ -1498,7 +1497,6 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                             new(HarnessAssetKind.CompletionCheck, "checks", JsonSerializer.Serialize(new HarnessCompletionPolicy(["plugin_check"]), Json))
                         ]);
                         baseVersion = await _bundleStore.ImportAsync(baseBundle, ct).ConfigureAwait(false);
-                        await _bundleStore.ActivateAsync(baseVersion, 0, "seed baseline for executable-plugin campaign", ct).ConfigureAwait(false);
                     }
 
                     var probeCtx = new HarnessPluginContext($"probe-{initial.Id}", bundleName, baseVersion.ContentHash, extRef.PackageHash);
@@ -1527,17 +1525,18 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                     var candBundle = HarnessBundleCompiler.Apply(baseBundle, new HarnessChangeProposal(
                         result.Winner.Hypothesis ?? $"Executable plugin campaign {initial.Id}", [], candAssets));
                     var candVersion = await _bundleStore.ImportAsync(candBundle, ct).ConfigureAwait(false);
+                    // Two-clone patch verification + smoke-load is not an independent behavior/holdout evaluation.
                     var eval = new HarnessEvolutionResult(
-                        initial.Id, HarnessEvolutionOutcome.ValidatedCandidate, baseVersion, candVersion,
-                        val.Checks.Count, result.Attempts.Count, result.TotalUsage.Tokens ?? 1, result.TotalUsage.Cost ?? 0m,
-                        $"Verified & smoke-loaded {pluginName} ({ConfiguredIsolationMode}); awaiting host activation approval.");
+                        initial.Id, HarnessEvolutionOutcome.IncompleteEvaluation, baseVersion, candVersion,
+                        0, result.Attempts.Count, result.TotalUsage.Tokens ?? 0, result.TotalUsage.Cost ?? 0m,
+                        $"Two-clone patch checks and {ConfiguredIsolationMode} smoke-load passed for {pluginName}, but independent behavior/holdout evaluation has not been executed; non-activatable review artifact only.");
                     await RegisterValidatedCandidateAsync(initial.Id, candVersion, eval, ct: ct).ConfigureAwait(false);
 
                     finalRecord = initial with
                     {
-                        Status = "CandidateReadyForApproval",
+                        Status = "ReviewArtifactReady",
                         OutputLocation = val.Directory,
-                        Detail = $"已打包并隔离冒烟验证 {pluginName}（候选 {candVersion.ContentHash[..12]}），请在能力包区点击「批准并激活」。"
+                        Detail = $"已打包并隔离冒烟验证 {pluginName}（候选 {candVersion.ContentHash[..12]}），但尚未完成独立行为/留出集评测，不能直接批准激活。"
                     };
                 }
             }
@@ -1657,6 +1656,34 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         }
         return fullTarget;
     }
+
+    private static string[] ExpandArtifactInventory(string builtDir, string entryPoint, string[] artifactFiles)
+    {
+        var names = new HashSet<string>(artifactFiles, StringComparer.OrdinalIgnoreCase) { entryPoint };
+        if (Directory.Exists(builtDir))
+        {
+            foreach (var path in Directory.EnumerateFiles(builtDir))
+            {
+                var name = Path.GetFileName(path);
+                if (!IsPackableArtifactName(name) || new FileInfo(path).LinkTarget is not null) continue;
+                names.Add(name);
+                if (names.Count >= 32) break;
+            }
+        }
+        if (!names.Contains(entryPoint))
+            throw new InvalidDataException("executable-plugin 产物清单必须包含入口程序集。");
+        if (names.Count > 32)
+            throw new InvalidDataException("executable-plugin 产物文件超过 32 个上限。");
+        return names.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static bool IsPackableArtifactName(string name) =>
+        !string.IsNullOrWhiteSpace(name)
+        && name.Length <= 128
+        && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_')
+        && (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase));
 
     private void Heartbeat(string state)
     {

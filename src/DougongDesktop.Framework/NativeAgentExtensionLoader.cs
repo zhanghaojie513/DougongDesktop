@@ -414,6 +414,16 @@ public sealed class NativeAgentExtensionLoader : IDisposable
                 try { entry.Context.Unload(); } catch { }
             }
         }
+        if (unloadedContexts.Count > 0)
+        {
+            for (var i = 0; i < 8 && unloadedContexts.Any(c => c.IsCollectible); i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                Thread.Sleep(20);
+            }
+        }
         _loaded.Clear();
     }
 

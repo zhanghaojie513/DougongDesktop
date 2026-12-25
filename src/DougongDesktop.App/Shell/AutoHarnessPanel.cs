@@ -10,7 +10,7 @@ using ArcInput = TKCode.Arc.Input;
 namespace DougongDesktop.App.Shell;
 
 /// <summary>
-/// Auto Harness 审阅与显式宿主激活门禁面板（SDK 0.3.0-alpha.1）：
+/// Auto Harness 审阅与显式宿主激活门禁面板（SDK 0.3.0-alpha.2）：
 /// 展示跨会话脱敏工单、已挂载可回收 <c>agent-plugin.v1</c> 插件、候选/活动能力包，
 /// 并通过显式人工审批理由触发 <c>HarnessHostActivationGate</c> 激活、回滚或演练登记。
 /// </summary>
@@ -22,7 +22,7 @@ public sealed class AutoHarnessPanel : UserControl
     private readonly ArcInput _repoPath = new() { Placeholder = "隔离演练目标 Git 仓库路径（可选）", MinWidth = 240 };
     private readonly ArcInput _allowedFiles = new() { Placeholder = "允许修改文件（逗号分隔，填后可真跑隔离演练）", MinWidth = 240 };
     private readonly ArcInput _checkCommand = new() { Placeholder = "基线失败校验命令（如 python3 test_calc.py）", MinWidth = 240 };
-    private readonly ArcInput _pluginSpec = new() { Placeholder = "插件战役参数：bundleName|entry.dll|artifactDir（仅 executable-plugin）", MinWidth = 240 };
+    private readonly ArcInput _pluginSpec = new() { Placeholder = "插件战役参数：bundleName|entry.dll|artifactDir|可选文件列表（仅 executable-plugin）", MinWidth = 240 };
     private readonly ArcInput _githubRepo = new() { Placeholder = "GitHub Draft PR 目标仓库（owner/repo，可选）", MinWidth = 240 };
     private readonly StackPanel _plugins = new();
     private readonly StackPanel _workOrders = new();
@@ -210,6 +210,23 @@ public sealed class AutoHarnessPanel : UserControl
             if (parts.Length >= 1 && parts[0].Length > 0) bundleName = parts[0];
             if (parts.Length >= 2 && parts[1].Length > 0) { entryPoint = parts[1]; artifactFiles = [parts[1]]; }
             if (parts.Length >= 3 && parts[2].Length > 0) artifactDir = parts[2];
+            if (parts.Length >= 4 && parts[3].Length > 0)
+                artifactFiles = parts[3].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            else if (!string.IsNullOrWhiteSpace(artifactDir) && Directory.Exists(artifactDir) && !string.IsNullOrWhiteSpace(entryPoint))
+            {
+                artifactFiles = Directory.EnumerateFiles(artifactDir)
+                    .Select(Path.GetFileName)
+                    .Where(name => !string.IsNullOrWhiteSpace(name)
+                        && (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                            || name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                            || name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)))
+                    .Cast<string>()
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(32)
+                    .ToArray();
+                if (!artifactFiles.Contains(entryPoint, StringComparer.OrdinalIgnoreCase))
+                    artifactFiles = [entryPoint, .. artifactFiles];
+            }
         }
         ReviewRequested?.Invoke(new ReviewHarnessCommand
         {

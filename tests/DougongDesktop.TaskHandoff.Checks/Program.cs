@@ -47,6 +47,8 @@ try
     void Git(params string[] arguments)
     {
         var info = new ProcessStartInfo("git") { WorkingDirectory = workspace, RedirectStandardOutput = true, RedirectStandardError = true };
+        info.ArgumentList.Add("-c"); info.ArgumentList.Add("core.longpaths=true");
+        info.ArgumentList.Add("-c"); info.ArgumentList.Add("core.autocrlf=false");
         foreach (var a in arguments) info.ArgumentList.Add(a);
         using var process = Process.Start(info)!;
         var output = process.StandardOutput.ReadToEnd(); var error = process.StandardError.ReadToEnd();
@@ -270,10 +272,34 @@ try
 finally
 {
     service.DisposeAsync().AsTask().GetAwaiter().GetResult(); decisions.DisposeAsync().AsTask().GetAwaiter().GetResult();
-    Directory.Delete(root, true);
+    DeleteOwnedDirectory(root);
 }
 Console.WriteLine(failed == 0 ? "TASK-HANDOFF-DESKTOP: ALL PASS" : $"TASK-HANDOFF-DESKTOP: {failed} FAILURE(S)");
 return failed == 0 ? 0 : 1;
+
+static void DeleteOwnedDirectory(string path)
+{
+    var clock = Stopwatch.StartNew();
+    while (Directory.Exists(path))
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+            {
+                var attributes = File.GetAttributes(file);
+                if ((attributes & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+            }
+            Directory.Delete(path, true);
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            && clock.Elapsed < TimeSpan.FromSeconds(3))
+        {
+            Thread.Sleep(30);
+        }
+    }
+}
 
 sealed class LogScope(JsonlAgentStore log) : IDisposable
 {

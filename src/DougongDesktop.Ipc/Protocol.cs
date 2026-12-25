@@ -1643,7 +1643,7 @@ public sealed record CuaStatusEvent : ServerEvent
 }
 
 // ─────────────────────────────────────────────────────────────
-// Auto Harness 审阅、显式激活门禁与 agent-plugin.v1 运行时状态（SDK 0.3.0-alpha.1）
+// Auto Harness 审阅、显式激活门禁与 agent-plugin.v1 运行时状态（SDK 0.3.0-alpha.2）
 // ─────────────────────────────────────────────────────────────
 
 /// <summary>只读查询 Auto Harness 调度统计、待审脱敏工单、能力包与已加载 agent-plugin.v1 状态（判别器 <c>harness/overview</c>）。</summary>
