@@ -3119,9 +3119,51 @@ internal static class ToolChecks
             return $"连续 3 次插件完成检查失败未触发健康窗口自动回滚（PluginAutoRollbacks={afterAutoRb.PluginAutoRollbacks}）";
         if (afterAutoRb.ReflectionScopes < 1)
             return $"插件自动回滚未写入 E1 HarnessReflectionLedger（ReflectionScopes={afterAutoRb.ReflectionScopes}）";
+        if (afterAutoRb.Reflections.Count == 0 || afterAutoRb.Reflections[0].Stage != "PluginAutoRollback")
+            return $"HarnessOverviewEvent.Reflections 未暴露 PluginAutoRollback 明细（count={afterAutoRb.Reflections.Count}）";
         var reflections = await monitor.ReflectionLedger.ListAsync($"bundle:{candidateVersion.Name}");
         if (reflections.Count == 0 || reflections[0].Stage != "PluginAutoRollback")
             return $"ReflectionLedger 未记录 PluginAutoRollback 教训（count={reflections.Count}）";
+
+        // 语义诊断 UI 开关持久化往返校验
+        var enabledSem = await monitor.ReviewAsync(8, new ReviewHarnessCommand
+        {
+            RequestId = "r-sem-on",
+            Action = "toggle-semantic-diagnosis",
+            EnableSemanticDiagnosis = true,
+        });
+        if (!enabledSem.SemanticDiagnosisEnabled)
+            return "toggle-semantic-diagnosis 开启未生效";
+        var disabledSem = await monitor.ReviewAsync(9, new ReviewHarnessCommand
+        {
+            RequestId = "r-sem-off",
+            Action = "toggle-semantic-diagnosis",
+            EnableSemanticDiagnosis = false,
+        });
+        if (disabledSem.SemanticDiagnosisEnabled)
+            return "toggle-semantic-diagnosis 关闭未生效";
+
+        // executable-plugin 演练登记与 deliver-pr fail-closed 校验
+        var execStaged = await monitor.ReviewAsync(10, new ReviewHarnessCommand
+        {
+            RequestId = "r-exec",
+            Action = "launch-campaign",
+            TargetId = "cluster-probe",
+            CampaignKind = "executable-plugin",
+            Reason = "stage executable plugin campaign",
+        });
+        if (!string.IsNullOrWhiteSpace(execStaged.Error) || !execStaged.Campaigns.Any(c => c.Kind == "executable-plugin"))
+            return $"launch-campaign(executable-plugin) 失败：{execStaged.Error}";
+        var badPr = await monitor.ReviewAsync(11, new ReviewHarnessCommand
+        {
+            RequestId = "r-pr-bad",
+            Action = "deliver-pr",
+            TargetId = "nonexistent",
+            GitHubRepository = "owner/repo",
+            Reason = "",
+        });
+        if (string.IsNullOrWhiteSpace(badPr.Error))
+            return "deliver-pr 空理由未被 fail-closed 拒绝";
         var afterAutoRbScope = await monitor.AttachActivePluginsAsync("sess-after-auto-rb", CancellationToken.None);
         if (afterAutoRbScope is not null)
         {

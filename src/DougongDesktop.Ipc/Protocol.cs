@@ -1649,25 +1649,41 @@ public sealed record CuaStatusEvent : ServerEvent
 /// <summary>只读查询 Auto Harness 调度统计、待审脱敏工单、能力包与已加载 agent-plugin.v1 状态（判别器 <c>harness/overview</c>）。</summary>
 public sealed record GetHarnessOverviewCommand : ClientCommand;
 
-/// <summary>显式人工审阅操作：运行调度、拒绝工单、批准并经宿主门禁激活、回滚能力包或登记演练（判别器 <c>harness/review</c>）。</summary>
+/// <summary>显式人工审阅操作：运行调度、切换语义诊断、拒绝工单、批准并经宿主门禁激活、回滚能力包、发起演练或提交 Draft PR（判别器 <c>harness/review</c>）。</summary>
 public sealed record ReviewHarnessCommand : ClientCommand
 {
-    /// <summary><c>run-intake</c> | <c>approve-activate</c> | <c>reject-work-order</c> | <c>rollback-bundle</c> | <c>launch-campaign</c>。</summary>
+    /// <summary><c>run-intake</c> | <c>toggle-semantic-diagnosis</c> | <c>approve-activate</c> | <c>reject-work-order</c> | <c>rollback-bundle</c> | <c>launch-campaign</c> | <c>deliver-pr</c>。</summary>
     public required string Action { get; init; }
     public string? TargetId { get; init; }
     public string? VersionHash { get; init; }
     public string? Reason { get; init; }
-    /// <summary><c>agentic-patch</c> 或 <c>meta-harness</c>（仅 <c>launch-campaign</c> 使用）。</summary>
+    /// <summary><c>agentic-patch</c>、<c>meta-harness</c> 或 <c>executable-plugin</c>（仅 <c>launch-campaign</c> 使用）。</summary>
     public string? CampaignKind { get; init; }
     public string? RepositoryPath { get; init; }
     /// <summary>可选：显式指定隔离仓库允许修改的相对文件路径清单（提供后触发真实隔离战役）。</summary>
     public IReadOnlyList<string>? AllowedFiles { get; init; }
     /// <summary>可选：显式指定基线失败/候选通过的校验命令（如 <c>python3 test_calc.py</c>）。</summary>
     public string? CheckCommand { get; init; }
+    /// <summary>可选：先于回归校验执行的构建命令（如 <c>dotnet build -c Release</c>）。</summary>
+    public string? BuildCommand { get; init; }
     /// <summary>可选：基线失败摘要说明。</summary>
     public string? FailureSummary { get; init; }
     /// <summary>可选：多候选帕累托锦标赛候选数（默认 1，最大 5）。</summary>
     public int? CandidateCount { get; init; }
+    /// <summary>可选：仅 <c>executable-plugin</c> 战役使用，目标能力包名（kebab-case）。</summary>
+    public string? BundleName { get; init; }
+    /// <summary>可选：仅 <c>executable-plugin</c> 战役使用，相对产物目录（如 <c>bin/Release/net11.0</c>）。</summary>
+    public string? ArtifactDirectory { get; init; }
+    /// <summary>可选：仅 <c>executable-plugin</c> 战役使用，入口程序集文件名（如 <c>MyPlugin.dll</c>）。</summary>
+    public string? EntryPoint { get; init; }
+    /// <summary>可选：仅 <c>executable-plugin</c> 战役使用，打包文件列表。</summary>
+    public IReadOnlyList<string>? ArtifactFiles { get; init; }
+    /// <summary>可选：仅 <c>deliver-pr</c> 使用，GitHub 目标仓库（<c>owner/repo</c>）。</summary>
+    public string? GitHubRepository { get; init; }
+    /// <summary>可选：仅 <c>deliver-pr</c> 使用，基础分支名（默认 <c>main</c>）。</summary>
+    public string? BaseBranch { get; init; }
+    /// <summary>可选：仅 <c>toggle-semantic-diagnosis</c> 使用，显式开关值（省略则取反）。</summary>
+    public bool? EnableSemanticDiagnosis { get; init; }
 }
 
 /// <summary>一条已脱敏的跨会话聚类待审工单。</summary>
@@ -1712,7 +1728,17 @@ public sealed record HarnessActivePluginInfo(
     string IsolationMode = "OutOfProcessWorker",
     int? WorkerProcessId = null);
 
-/// <summary>一条显式人工登记或真实执行的 AgenticPatchCampaign / MetaHarnessCampaign 记录。</summary>
+/// <summary>一条来自 E1 <c>HarnessReflectionLedger</c> 的脱敏反思教训摘要。</summary>
+public sealed record HarnessReflectionSummaryInfo(
+    string ScopeKey,
+    string CampaignId,
+    string Stage,
+    bool Succeeded,
+    string Hypothesis,
+    string FailureSummary,
+    DateTimeOffset RecordedAt);
+
+/// <summary>一条显式人工登记或真实执行的 AgenticPatchCampaign / MetaHarnessCampaign / ExecutablePlugin 记录。</summary>
 public sealed record HarnessCampaignRecordInfo(
     string Id,
     string ClusterId,
@@ -1722,7 +1748,8 @@ public sealed record HarnessCampaignRecordInfo(
     string? RepositoryPath,
     DateTimeOffset CreatedAt,
     string? OutputLocation = null,
-    string? Detail = null);
+    string? Detail = null,
+    string? PullRequestUrl = null);
 
 /// <summary>Auto Harness 审阅面板总览与操作结果（判别器 <c>harness/overview-result</c>）。</summary>
 public sealed record HarnessOverviewEvent : ServerEvent
@@ -1737,6 +1764,7 @@ public sealed record HarnessOverviewEvent : ServerEvent
     public int DraftTasks { get; init; }
     public int PluginAutoRollbacks { get; init; }
     public int ReflectionScopes { get; init; }
+    public bool SemanticDiagnosisEnabled { get; init; }
     public string IsolationMode { get; init; } = "OutOfProcessWorker";
     public string ActivationGate { get; init; } = "host-approval-required";
     public string ExtensionContract { get; init; } = "agent-plugin.v1";
@@ -1745,6 +1773,7 @@ public sealed record HarnessOverviewEvent : ServerEvent
     public IReadOnlyList<HarnessBundleInfo> Bundles { get; init; } = [];
     public IReadOnlyList<HarnessActivePluginInfo> ActivePlugins { get; init; } = [];
     public IReadOnlyList<HarnessCampaignRecordInfo> Campaigns { get; init; } = [];
+    public IReadOnlyList<HarnessReflectionSummaryInfo> Reflections { get; init; } = [];
     public string? Message { get; init; }
     public string? Error { get; init; }
 }
