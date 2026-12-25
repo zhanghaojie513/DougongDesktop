@@ -37,8 +37,9 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private volatile bool _semanticDiagnosisSetting;
     private readonly SemaphoreSlim _intakeGate = new(1, 1);
     private readonly SemaphoreSlim _rollbackGate = new(1, 1);
+    private readonly CancellationTokenSource _shutdownCts = new();
     private readonly ConcurrentDictionary<string, Queue<bool>> _pluginHealth = new(StringComparer.Ordinal);
-    private readonly List<Task> _campaignTasks = new();
+    private readonly ConcurrentDictionary<string, Task> _activeCampaigns = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, WeakReference<IAgentStore>> _liveStores = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, IReadOnlyList<HarnessActivePluginInfo>> _loadedPluginsBySession = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChatEvolution> _services = new();
@@ -383,8 +384,9 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 }
 
                 if (sources.Count == 0) return null;
+                var policyId = IsSemanticDiagnosisEffective ? IntakePolicyId + "-llm" : IntakePolicyId;
                 var orchestration = await _orchestrator.RunOnceAsync(
-                    sources, new AutoHarnessPolicy(IntakePolicyId), new AutoHarnessOrchestratorOptions(), ct)
+                    sources, new AutoHarnessPolicy(policyId), new AutoHarnessOrchestratorOptions(), ct)
                     .ConfigureAwait(false);
                 var result = orchestration.Schedule;
                 _intakeStats = result.Stats;
@@ -394,7 +396,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 Publish(Path.Combine(_intakeRoot, "orchestration.json"),
                     JsonSerializer.SerializeToUtf8Bytes(new
                     {
-                        policyId = IntakePolicyId,
+                        policyId,
                         activationGate = "host-approval-required",
                         extensionContract = HarnessExtensionContracts.AgentPlugin,
                         dispatched = orchestration.Dispatched
@@ -640,9 +642,9 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                         Warn($"agent-plugin '{entry.PluginName}' registered duplicate tool '{id}'; blocked.");
                         continue;
                     }
-                    if (allowed.Count > 0 && !allowed.Contains(id))
+                    if (!allowed.Contains(id))
                         continue;
-                    outerDispatcher.Register(tool);
+                    outerDispatcher.Register(new HealthTrackedPluginTool(_owner, entry.Pinned.Bundle.Name, entry.Pinned.Binding.Version.ContentHash, tool));
                     registeredIds.Add(id);
                 }
 
@@ -703,6 +705,34 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
 
         public IAgentRuntime WrapCompletionChecks(IAgentRuntime inner) =>
             _plugins.Count == 0 ? inner : new CompletionCheckedRuntime(_owner, inner, _plugins);
+
+        private sealed class HealthTrackedPluginTool(
+            DesktopHarnessMonitor owner, string bundleName, string versionHash, IAgentTool inner) : IAgentTool
+        {
+            public ToolDescriptor Descriptor => inner.Descriptor;
+            public ToolPermission DescribePermission(JsonElement arguments) => inner.DescribePermission(arguments);
+            public ToolExecutionPlan DescribeExecution(JsonElement arguments) => inner.DescribeExecution(arguments);
+
+            public async ValueTask<AgentToolResult> ExecuteAsync(ToolInvocation invocation, CancellationToken cancellationToken)
+            {
+                try
+                {
+                    var result = await inner.ExecuteAsync(invocation, cancellationToken).ConfigureAwait(false);
+                    await owner.RecordPluginHealthAsync(bundleName, versionHash, healthy: true, "tool-ok", cancellationToken).ConfigureAwait(false);
+                    return result;
+                }
+                catch (HarnessPluginFaultException ex)
+                {
+                    await owner.RecordPluginHealthAsync(bundleName, versionHash, healthy: false, $"tool-fault:{ex.FaultKind}", CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    await owner.RecordPluginHealthAsync(bundleName, versionHash, healthy: false, $"tool-error:{ex.GetType().Name}", CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
+            }
+        }
 
         private sealed class CompletionCheckedRuntime(DesktopHarnessMonitor owner, IAgentRuntime inner, List<BoundPlugin> plugins) : IAgentRuntime
         {
@@ -1074,8 +1104,13 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                         return await GetOverviewAsync(sequence, command.RequestId, error: "缺少能力包名称或候选版本哈希。", ct: ct).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(reason))
                         return await GetOverviewAsync(sequence, command.RequestId, error: "宿主激活门禁拒绝：必须填写非空审批理由。", ct: ct).ConfigureAwait(false);
+                    if (!IsSafeBundleSegment(bundleName) || !IsSafeBundleSegment(versionHash))
+                        return await GetOverviewAsync(sequence, command.RequestId, error: "能力包名称或版本哈希格式无效（禁止路径穿越）。", ct: ct).ConfigureAwait(false);
 
-                    var candidatePath = Path.Combine(_bundlesRoot, "candidates", bundleName, versionHash + ".json");
+                    var candidatesRoot = Path.GetFullPath(Path.Combine(_bundlesRoot, "candidates"));
+                    var candidatePath = Path.GetFullPath(Path.Combine(candidatesRoot, bundleName, versionHash + ".json"));
+                    if (!candidatePath.StartsWith(candidatesRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                        return await GetOverviewAsync(sequence, command.RequestId, error: "候选路径越界，已拒绝激活。", ct: ct).ConfigureAwait(false);
                     if (!File.Exists(candidatePath))
                         return await GetOverviewAsync(sequence, command.RequestId, error: "未找到通过评测的候选记录，禁止绕过评测直接激活。", ct: ct).ConfigureAwait(false);
 
@@ -1166,10 +1201,21 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                             ? $"Cluster {clusterId}: {HarnessEvidenceRedaction.Redact(reason)}"
                             : HarnessEvidenceRedaction.Redact(command.FailureSummary.Trim());
                         var candidateCount = Math.Clamp(command.CandidateCount ?? 1, 1, 5);
-                        var task = Task.Run(() => ExecuteIsolatedCampaignAsync(
-                            record, recordPath, repoPath!, allowedFiles, checkCmd!, command.BuildCommand?.Trim(),
-                            failureDesc, candidateCount, command, _engineOptions!));
-                        lock (_campaignTasks) _campaignTasks.Add(task);
+                        var id = record.Id;
+                        var task = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await ExecuteIsolatedCampaignAsync(
+                                    record, recordPath, repoPath!, allowedFiles, checkCmd!, command.BuildCommand?.Trim(),
+                                    failureDesc, candidateCount, command, _engineOptions!, _shutdownCts.Token).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                _activeCampaigns.TryRemove(id, out _);
+                            }
+                        });
+                        _activeCampaigns[id] = task;
                         return await GetOverviewAsync(sequence, command.RequestId,
                             message: $"已在隔离克隆启动真实 {kind} 演练（{record.Id}，候选数 {candidateCount}），完成后刷新查看 Diff / 待批候选。", ct: ct).ConfigureAwait(false);
                     }
@@ -1321,8 +1367,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     /// <summary>Awaits all currently running background isolated campaigns (used by host tests and clean shutdown).</summary>
     public async Task WaitForCampaignsAsync(CancellationToken ct = default)
     {
-        Task[] snapshot;
-        lock (_campaignTasks) snapshot = _campaignTasks.ToArray();
+        var snapshot = _activeCampaigns.Values.ToArray();
         if (snapshot.Length > 0)
             await Task.WhenAll(snapshot).WaitAsync(ct).ConfigureAwait(false);
     }
@@ -1360,11 +1405,12 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         string failureSummary,
         int candidateCount,
         ReviewHarnessCommand command,
-        EngineOptions options)
+        EngineOptions options,
+        CancellationToken ct)
     {
         try
         {
-            var head = await RunGitHeadAsync(repoPath, CancellationToken.None).ConfigureAwait(false);
+            var head = await RunGitHeadAsync(repoPath, ct).ConfigureAwait(false);
             var cmdParts = SplitCommandLine(checkCommand);
             if (cmdParts.Count == 0) throw new InvalidOperationException("CheckCommand is empty.");
             var checks = new List<SdkRepositoryCheck>();
@@ -1372,9 +1418,9 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
             {
                 var bParts = SplitCommandLine(buildCommand);
                 if (bParts.Count > 0)
-                    checks.Add(new("build", bParts[0], bParts.Skip(1).ToArray(), BaselineExpectedExitCode: 0, CandidateExpectedExitCode: 0, TimeoutSeconds: 180));
+                    checks.Add(new("build", bParts[0], bParts.Skip(1).ToArray(), BaselineExpectedExitCode: 0, CandidateExpectedExitCode: 0, TimeoutSeconds: 120));
             }
-            checks.Add(new("regression", cmdParts[0], cmdParts.Skip(1).ToArray(), BaselineExpectedExitCode: 1, CandidateExpectedExitCode: 0, TimeoutSeconds: 180));
+            checks.Add(new("regression", cmdParts[0], cmdParts.Skip(1).ToArray(), BaselineExpectedExitCode: 1, CandidateExpectedExitCode: 0, TimeoutSeconds: 120));
 
             var providerConfig = new ChatProviderConfig
             {
@@ -1406,6 +1452,8 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 var bundleName = string.IsNullOrWhiteSpace(command.BundleName)
                     ? "plugin-" + SanitizeFileSegment(initial.Id).ToLowerInvariant()
                     : command.BundleName.Trim().ToLowerInvariant();
+                if (!IsSafeBundleSegment(bundleName))
+                    throw new InvalidOperationException("BundleName 格式无效（禁止路径穿越）。");
                 var artifactDir = string.IsNullOrWhiteSpace(command.ArtifactDirectory) ? "bin/Release/net11.0" : command.ArtifactDirectory.Trim();
                 var entryPoint = command.EntryPoint?.Trim();
                 var artifactFiles = (command.ArtifactFiles ?? []).Where(f => !string.IsNullOrWhiteSpace(f)).Select(f => f.Trim()).ToArray();
@@ -1414,7 +1462,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
 
                 var validator = new SdkPatchValidator(Path.Combine(workRoot, "patches"));
                 var agentic = new AgenticPatchCampaign(client, validator, meter);
-                var result = await agentic.RunTournamentAsync(plan, failures, tournament, _reflectionLedger, agenticOpts, ct: CancellationToken.None).ConfigureAwait(false);
+                var result = await agentic.RunTournamentAsync(plan, failures, tournament, _reflectionLedger, agenticOpts, ct: ct).ConfigureAwait(false);
                 if (result.Winner?.Validation is not { Outcome: SdkPatchValidationOutcome.ReviewReady, ImprovementObserved: true } val)
                 {
                     finalRecord = initial with
@@ -1426,19 +1474,20 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 }
                 else
                 {
-                    var builtDir = Path.Combine(val.Directory, "candidate", artifactDir);
+                    var candidateRoot = Path.GetFullPath(Path.Combine(val.Directory, "candidate"));
+                    var builtDir = ResolveConfinedDirectory(candidateRoot, artifactDir);
                     var extRef = await HarnessExtensionPackages.CreateAsync(
                         builtDir, entryPoint, artifactFiles, _packagesRoot,
-                        HarnessExtensionContracts.AgentPlugin, CancellationToken.None).ConfigureAwait(false);
+                        HarnessExtensionContracts.AgentPlugin, ct).ConfigureAwait(false);
 
                     // Smoke-verify inside default E2 OutOfProcessWorker (or in-process opt-out) before registering as candidate!
-                    var active = await _bundleStore.GetActiveAsync(bundleName, CancellationToken.None).ConfigureAwait(false);
+                    var active = await _bundleStore.GetActiveAsync(bundleName, ct).ConfigureAwait(false);
                     HarnessBundle baseBundle;
                     HarnessBundleVersion baseVersion;
                     if (active is not null)
                     {
                         baseVersion = active.Version;
-                        baseBundle = await _bundleStore.ReadAsync(baseVersion, CancellationToken.None).ConfigureAwait(false);
+                        baseBundle = await _bundleStore.ReadAsync(baseVersion, ct).ConfigureAwait(false);
                     }
                     else
                     {
@@ -1448,33 +1497,41 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                             new(HarnessAssetKind.ToolPolicy, "tools", JsonSerializer.Serialize(new HarnessToolPolicy([]), Json)),
                             new(HarnessAssetKind.CompletionCheck, "checks", JsonSerializer.Serialize(new HarnessCompletionPolicy(["plugin_check"]), Json))
                         ]);
-                        baseVersion = await _bundleStore.ImportAsync(baseBundle, CancellationToken.None).ConfigureAwait(false);
-                        await _bundleStore.ActivateAsync(baseVersion, 0, "seed baseline for executable-plugin campaign", CancellationToken.None).ConfigureAwait(false);
+                        baseVersion = await _bundleStore.ImportAsync(baseBundle, ct).ConfigureAwait(false);
+                        await _bundleStore.ActivateAsync(baseVersion, 0, "seed baseline for executable-plugin campaign", ct).ConfigureAwait(false);
                     }
 
                     var probeCtx = new HarnessPluginContext($"probe-{initial.Id}", bundleName, baseVersion.ContentHash, extRef.PackageHash);
                     string pluginName;
+                    string[] discoveredToolIds;
                     if (ConfiguredIsolationMode == HarnessPluginIsolationMode.OutOfProcessWorker)
                     {
                         await using var iso = await IsolatedHarnessPlugin.StartAsync(
-                            _packagesRoot, extRef, probeCtx, new IsolatedPluginOptions { CallTimeout = TimeSpan.FromSeconds(15) }, CancellationToken.None).ConfigureAwait(false);
+                            _packagesRoot, extRef, probeCtx, new IsolatedPluginOptions { CallTimeout = TimeSpan.FromSeconds(15) }, ct).ConfigureAwait(false);
                         pluginName = iso.PluginName;
+                        discoveredToolIds = iso.CreateProxyTools().Select(t => t.Descriptor.Id).Distinct(StringComparer.Ordinal).ToArray();
                     }
                     else
                     {
-                        await using var loaded = await LoadedHarnessPlugin.LoadAsync(_packagesRoot, extRef, CancellationToken.None).ConfigureAwait(false);
+                        await using var loaded = await LoadedHarnessPlugin.LoadAsync(_packagesRoot, extRef, ct).ConfigureAwait(false);
                         pluginName = loaded.Plugin.Name;
+                        discoveredToolIds = (loaded.Plugin.CreateTools(probeCtx) ?? []).Where(t => t is not null).Select(t => t.Descriptor.Id).Distinct(StringComparer.Ordinal).ToArray();
                     }
 
+                    var candAssets = new List<HarnessAssetChange>
+                    {
+                        new(HarnessAssetKind.ExecutionExtension, "execution", JsonSerializer.Serialize(extRef, Json))
+                    };
+                    if (active is null && discoveredToolIds.Length > 0)
+                        candAssets.Add(new(HarnessAssetKind.ToolPolicy, "tools", JsonSerializer.Serialize(new HarnessToolPolicy(discoveredToolIds), Json)));
                     var candBundle = HarnessBundleCompiler.Apply(baseBundle, new HarnessChangeProposal(
-                        result.Winner.Hypothesis ?? $"Executable plugin campaign {initial.Id}", [],
-                        [new(HarnessAssetKind.ExecutionExtension, "execution", JsonSerializer.Serialize(extRef, Json))]));
-                    var candVersion = await _bundleStore.ImportAsync(candBundle, CancellationToken.None).ConfigureAwait(false);
+                        result.Winner.Hypothesis ?? $"Executable plugin campaign {initial.Id}", [], candAssets));
+                    var candVersion = await _bundleStore.ImportAsync(candBundle, ct).ConfigureAwait(false);
                     var eval = new HarnessEvolutionResult(
                         initial.Id, HarnessEvolutionOutcome.ValidatedCandidate, baseVersion, candVersion,
                         val.Checks.Count, result.Attempts.Count, result.TotalUsage.Tokens ?? 1, result.TotalUsage.Cost ?? 0m,
                         $"Verified & smoke-loaded {pluginName} ({ConfiguredIsolationMode}); awaiting host activation approval.");
-                    await RegisterValidatedCandidateAsync(initial.Id, candVersion, eval, ct: CancellationToken.None).ConfigureAwait(false);
+                    await RegisterValidatedCandidateAsync(initial.Id, candVersion, eval, ct: ct).ConfigureAwait(false);
 
                     finalRecord = initial with
                     {
@@ -1496,7 +1553,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                     _reflectionLedger,
                     agenticOptions: agenticOpts,
                     delivery: new LocalMetaDraftDelivery(deliveryDir),
-                    ct: CancellationToken.None).ConfigureAwait(false);
+                    ct: ct).ConfigureAwait(false);
                 var outLoc = result.Winner?.Draft is not null
                     ? Path.Combine(deliveryDir, result.Winner.Draft.PatchHash[..16].ToLowerInvariant())
                     : result.Winner?.Agentic.Validation?.Directory ?? workRoot;
@@ -1517,7 +1574,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                     tournament,
                     _reflectionLedger,
                     agenticOpts,
-                    ct: CancellationToken.None).ConfigureAwait(false);
+                    ct: ct).ConfigureAwait(false);
                 var ok = result.Winner?.Validation is { Outcome: SdkPatchValidationOutcome.ReviewReady, ImprovementObserved: true };
                 finalRecord = initial with
                 {
@@ -1577,6 +1634,29 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
 
     private static string SanitizeFileSegment(string value) =>
         Regex.Replace(value, "[^A-Za-z0-9_-]", "_");
+
+    private static bool IsSafeBundleSegment(string value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && value.Length <= 128
+        && !value.Contains("..", StringComparison.Ordinal)
+        && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
+
+    private static string ResolveConfinedDirectory(string rootDir, string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath))
+            throw new InvalidDataException("ArtifactDirectory 必须是候选克隆内的相对路径。");
+        var fullRoot = Path.GetFullPath(rootDir);
+        var fullTarget = Path.GetFullPath(Path.Combine(fullRoot, relativePath));
+        if (!string.Equals(fullTarget, fullRoot, StringComparison.Ordinal)
+            && !fullTarget.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException("ArtifactDirectory 越出了已验证的候选克隆目录。");
+        for (var probe = fullTarget; probe.Length > fullRoot.Length; probe = Path.GetDirectoryName(probe)!)
+        {
+            if (Directory.Exists(probe) && new DirectoryInfo(probe).LinkTarget is not null)
+                throw new InvalidDataException("ArtifactDirectory 禁止穿越符号链接。");
+        }
+        return fullTarget;
+    }
 
     private void Heartbeat(string state)
     {
@@ -1656,6 +1736,13 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
 
     public async ValueTask DisposeAsync()
     {
+        _shutdownCts.Cancel();
+        var running = _activeCampaigns.Values.ToArray();
+        if (running.Length > 0)
+        {
+            try { await Task.WhenAll(running).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+            catch { }
+        }
         ChatEvolution[] services;
         lock (_services) services = _services.Values.ToArray();
         foreach (var service in services) await service.DisposeAsync();
@@ -1668,5 +1755,6 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         _diagnoserHttp?.Dispose();
         _intakeGate.Dispose();
         _rollbackGate.Dispose();
+        _shutdownCts.Dispose();
     }
 }
