@@ -3205,6 +3205,16 @@ internal static class ToolChecks
         });
         if (string.IsNullOrWhiteSpace(badPr.Error))
             return "deliver-pr 空理由未被 fail-closed 拒绝";
+        var traversalActivate = await monitor.ReviewAsync(12, new ReviewHarnessCommand
+        {
+            RequestId = "r-trav",
+            Action = "approve-activate",
+            TargetId = "../../evil",
+            VersionHash = new string('a', 64),
+            Reason = "escape attempt",
+        });
+        if (string.IsNullOrWhiteSpace(traversalActivate.Error))
+            return "approve-activate 路径穿越未被拒绝";
         var afterAutoRbScope = await monitor.AttachActivePluginsAsync("sess-after-auto-rb", CancellationToken.None);
         if (afterAutoRbScope is not null)
         {
