@@ -3122,6 +3122,45 @@ internal static class ToolChecks
             return "回滚后新会话仍然加载了已回滚的 agent-plugin.v1";
         }
 
+        // 健康窗口自动回滚：重新激活候选插件后连续 3 次完成检查失败，应自动回滚到基线版本
+        var reapproved = await monitor.ReviewAsync(6, new ReviewHarnessCommand
+        {
+            RequestId = "r4",
+            Action = "approve-activate",
+            TargetId = candidateVersion.Name,
+            VersionHash = candidateVersion.ContentHash,
+            Reason = "re-activate for health window rollback verification",
+        });
+        if (!string.IsNullOrWhiteSpace(reapproved.Error))
+            return $"重新激活候选失败：{reapproved.Error}";
+
+        var unhealthyScope = await monitor.AttachActivePluginsAsync("sess-unhealthy", CancellationToken.None);
+        if (unhealthyScope is null || !unhealthyScope.HasPlugins)
+            return "重新激活后未能挂载 agent-plugin.v1";
+        try
+        {
+            var failingWrapped = unhealthyScope.WrapCompletionChecks(new SingleTurnFailingCompletionRuntime());
+            var badReq = new AgentRunRequest("sess-unhealthy", "t-bad", [], "hi");
+            for (var i = 0; i < 3; i++)
+            {
+                await foreach (var _ in failingWrapped.RunAsync(badReq, CancellationToken.None)) { }
+            }
+        }
+        finally
+        {
+            await unhealthyScope.DisposeAsync();
+        }
+
+        var afterAutoRb = await monitor.GetOverviewAsync(7, "ov-auto-rb");
+        if (afterAutoRb.PluginAutoRollbacks < 1)
+            return $"连续 3 次插件完成检查失败未触发健康窗口自动回滚（PluginAutoRollbacks={afterAutoRb.PluginAutoRollbacks}）";
+        var afterAutoRbScope = await monitor.AttachActivePluginsAsync("sess-after-auto-rb", CancellationToken.None);
+        if (afterAutoRbScope is not null)
+        {
+            await afterAutoRbScope.DisposeAsync();
+            return "健康窗口自动回滚后新会话仍加载了故障插件";
+        }
+
         return null;
     }
 
@@ -3148,6 +3187,18 @@ internal static class ToolChecks
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             yield return new AgentEvent.TextDelta("probe-ok");
+            yield return new AgentEvent.RunFinished(AgentRunOutcome.Completed, null);
+            await Task.CompletedTask;
+        }
+    }
+
+    private sealed class SingleTurnFailingCompletionRuntime : IAgentRuntime
+    {
+        public async IAsyncEnumerable<AgentEvent> RunAsync(
+            AgentRunRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new AgentEvent.TextDelta("probe-bad");
             yield return new AgentEvent.RunFinished(AgentRunOutcome.Completed, null);
             await Task.CompletedTask;
         }

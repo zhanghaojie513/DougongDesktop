@@ -20,6 +20,8 @@ public sealed class AutoHarnessPanel : UserControl
     private readonly TextBlock _status = Label("");
     private readonly ArcInput _reason = new() { Placeholder = "审阅 / 审批 / 回滚理由（必填）", MinWidth = 240 };
     private readonly ArcInput _repoPath = new() { Placeholder = "隔离演练目标 Git 仓库路径（可选）", MinWidth = 240 };
+    private readonly ArcInput _allowedFiles = new() { Placeholder = "允许修改文件（逗号分隔，填后可真跑隔离演练）", MinWidth = 240 };
+    private readonly ArcInput _checkCommand = new() { Placeholder = "基线失败校验命令（如 python3 test_calc.py）", MinWidth = 240 };
     private readonly StackPanel _plugins = new();
     private readonly StackPanel _workOrders = new();
     private readonly StackPanel _bundles = new();
@@ -46,6 +48,8 @@ public sealed class AutoHarnessPanel : UserControl
                 _status,
                 _reason,
                 _repoPath,
+                _allowedFiles,
+                _checkCommand,
                 Heading("运行时已挂载 agent-plugin.v1 扩展"),
                 _plugins,
                 Heading("待审跨会话工单"),
@@ -65,7 +69,7 @@ public sealed class AutoHarnessPanel : UserControl
     {
         LatestOverview = overview;
         _summary.Text = $"状态：{(overview.Enabled ? "监控中" : "已停用")} · 门禁：{overview.ActivationGate} · 扩展契约：{overview.ExtensionContract}\n" +
-            $"调度 {overview.IntakeRuns} 轮 · 会话 {overview.IntakeSessions} · 工作项 {overview.WorkItems} · 聚类 {overview.Clusters} · 工单 {overview.Dispatched} · 草稿 {overview.DraftTasks}";
+            $"调度 {overview.IntakeRuns} 轮 · 会话 {overview.IntakeSessions} · 工作项 {overview.WorkItems} · 聚类 {overview.Clusters} · 工单 {overview.Dispatched} · 草稿 {overview.DraftTasks} · 插件自动回滚 {overview.PluginAutoRollbacks}";
         _status.Text = !string.IsNullOrWhiteSpace(overview.Error)
             ? "错误：" + overview.Error
             : overview.Message ?? "";
@@ -152,13 +156,19 @@ public sealed class AutoHarnessPanel : UserControl
         {
             foreach (var c in overview.Campaigns)
             {
-                _campaigns.Children.Add(Label($"{c.Id} · {c.Kind} · {c.Status} · 理由：{c.Reason}"));
+                var line = $"{c.Id} · {c.Kind} · {c.Status} · 理由：{c.Reason}";
+                if (!string.IsNullOrWhiteSpace(c.Detail)) line += $"\n详情：{c.Detail}";
+                if (!string.IsNullOrWhiteSpace(c.OutputLocation)) line += $"\n输出：{c.OutputLocation}";
+                _campaigns.Children.Add(Label(line));
             }
         }
     }
 
     private void SendReview(string action, string? targetId = null, string? versionHash = null, string? campaignKind = null)
     {
+        var allowed = string.IsNullOrWhiteSpace(_allowedFiles.Text)
+            ? null
+            : _allowedFiles.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         ReviewRequested?.Invoke(new ReviewHarnessCommand
         {
             RequestId = Guid.NewGuid().ToString("N"),
@@ -168,6 +178,8 @@ public sealed class AutoHarnessPanel : UserControl
             Reason = _reason.Text?.Trim(),
             CampaignKind = campaignKind,
             RepositoryPath = string.IsNullOrWhiteSpace(_repoPath.Text) ? null : _repoPath.Text.Trim(),
+            AllowedFiles = allowed,
+            CheckCommand = string.IsNullOrWhiteSpace(_checkCommand.Text) ? null : _checkCommand.Text.Trim(),
         });
     }
 

@@ -13,9 +13,14 @@ public sealed partial class ManagementPage
         string? versionHash = null,
         string? reason = null,
         string? campaignKind = null,
-        string? repositoryPath = null)
+        string? repositoryPath = null,
+        string? allowedFilesCsv = null,
+        string? checkCommand = null)
     {
         if (Busy || !Model.Connected) return;
+        var allowed = string.IsNullOrWhiteSpace(allowedFilesCsv)
+            ? null
+            : allowedFilesCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         Send(new ReviewHarnessCommand
         {
             RequestId = Id(),
@@ -25,6 +30,8 @@ public sealed partial class ManagementPage
             Reason = reason,
             CampaignKind = campaignKind,
             RepositoryPath = repositoryPath,
+            AllowedFiles = allowed,
+            CheckCommand = string.IsNullOrWhiteSpace(checkCommand) ? null : checkCommand.Trim(),
         });
     }
 
@@ -53,7 +60,7 @@ public sealed partial class ManagementPage
                     Children = [new Text(overview.Enabled ? "运行中" : "已停用")] },
                 new Badge { Variant = BadgeVariant.Secondary, Children = [new Text($"门禁 · {overview.ActivationGate}")] },
                 new Badge { Variant = BadgeVariant.Secondary, Children = [new Text($"扩展契约 · {overview.ExtensionContract}")] }),
-            Note($"调度 {overview.IntakeRuns} 轮 · 会话 {overview.IntakeSessions} · 工作项 {overview.WorkItems} · 跨会话聚类 {overview.Clusters} · 已暂存工单 {overview.Dispatched} · 脱敏草稿 {overview.DraftTasks}" +
+            Note($"调度 {overview.IntakeRuns} 轮 · 会话 {overview.IntakeSessions} · 工作项 {overview.WorkItems} · 跨会话聚类 {overview.Clusters} · 已暂存工单 {overview.Dispatched} · 脱敏草稿 {overview.DraftTasks} · 插件自动回滚 {overview.PluginAutoRollbacks}" +
                 (overview.LastRunUtc is { } last ? $" · 最近调度 {last.LocalDateTime:g}" : "")),
             Note("所有候选能力包与插件必须经显式人工审批理由并通过宿主 HarnessHostActivationGate（CAS 修订校验）方可激活；纯本地诊断不消耗模型额度。"),
             Row(Btn("立即运行诊断调度", () => RequestHarnessReview("run-intake"), "harness-run-intake",
@@ -64,7 +71,9 @@ public sealed partial class ManagementPage
         var reviewInputs = new List<Node>
         {
             Field("harness-reason", "审阅 / 审批 / 回滚理由（激活、拒绝、回滚与发起演练必填）"),
-            Field("harness-repo", "隔离演练目标 Git 仓库路径（可选，留空仅登记人工请求）")
+            Field("harness-repo", "隔离演练目标 Git 仓库路径（可选，留空仅登记人工请求）"),
+            Field("harness-allowed", "允许修改文件（逗号分隔，与校验命令一起填可触发真实隔离战役）"),
+            Field("harness-check", "基线失败校验命令（可选，如 python3 test_calc.py）")
         };
         content.Add(Block("审阅与门禁凭证", [..reviewInputs]));
 
@@ -118,10 +127,12 @@ public sealed partial class ManagementPage
                     detail.Add(Note("审阅备注：" + order.ReviewNote));
                 detail.Add(Row(
                     Btn("发起 AgenticPatch 演练", () => RequestHarnessReview("launch-campaign", id,
-                        reason: Get("harness-reason"), campaignKind: "agentic-patch", repositoryPath: Optional("harness-repo")),
+                        reason: Get("harness-reason"), campaignKind: "agentic-patch", repositoryPath: Optional("harness-repo"),
+                        allowedFilesCsv: Optional("harness-allowed"), checkCommand: Optional("harness-check")),
                         "harness-launch-agentic", disabled: Busy || !Model.Connected),
                     Btn("发起 MetaHarness 演练", () => RequestHarnessReview("launch-campaign", id,
-                        reason: Get("harness-reason"), campaignKind: "meta-harness", repositoryPath: Optional("harness-repo")),
+                        reason: Get("harness-reason"), campaignKind: "meta-harness", repositoryPath: Optional("harness-repo"),
+                        allowedFilesCsv: Optional("harness-allowed"), checkCommand: Optional("harness-check")),
                         "harness-launch-meta", disabled: Busy || !Model.Connected),
                     Btn("标记拒绝", () => RequestHarnessReview("reject-work-order", id, reason: Get("harness-reason")),
                         "harness-reject", disabled: Busy || !Model.Connected || order.Status == "Rejected", danger: true)));
@@ -175,10 +186,15 @@ public sealed partial class ManagementPage
         {
             var campaignNodes = overview.Campaigns.Select(c =>
             {
-                var node = Box("dg-admin-stack",
+                var lines = new List<Node>
+                {
                     Row(new Badge { Variant = BadgeVariant.Secondary, Children = [new Text(c.Kind)] },
                         Note($"{c.Id} · 聚类 {c.ClusterId[..Math.Min(12, c.ClusterId.Length)]} · {c.Status} · {c.CreatedAt.LocalDateTime:g}")),
-                    Note("理由：" + c.Reason + (c.RepositoryPath is { Length: > 0 } rp ? $" · 仓库 {rp}" : "")));
+                    Note("理由：" + c.Reason + (c.RepositoryPath is { Length: > 0 } rp ? $" · 仓库 {rp}" : ""))
+                };
+                if (!string.IsNullOrWhiteSpace(c.Detail)) lines.Add(Note("详情：" + c.Detail));
+                if (!string.IsNullOrWhiteSpace(c.OutputLocation)) lines.Add(Note("输出：" + c.OutputLocation));
+                var node = Box("dg-admin-stack", [..lines]);
                 node.Key = c.Id;
                 return (Node)node;
             }).ToArray();

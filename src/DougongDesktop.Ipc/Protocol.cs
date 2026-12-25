@@ -1674,6 +1674,12 @@ public sealed record ReviewHarnessCommand : ClientCommand
     /// <summary><c>agentic-patch</c> 或 <c>meta-harness</c>（仅 <c>launch-campaign</c> 使用）。</summary>
     public string? CampaignKind { get; init; }
     public string? RepositoryPath { get; init; }
+    /// <summary>可选：显式指定隔离仓库允许修改的相对文件路径清单（提供后触发真实隔离战役）。</summary>
+    public IReadOnlyList<string>? AllowedFiles { get; init; }
+    /// <summary>可选：显式指定基线失败/候选通过的校验命令（如 <c>python3 test_calc.py</c>）。</summary>
+    public string? CheckCommand { get; init; }
+    /// <summary>可选：基线失败摘要说明。</summary>
+    public string? FailureSummary { get; init; }
 }
 
 /// <summary>一条已脱敏的跨会话聚类待审工单。</summary>
@@ -1716,7 +1722,7 @@ public sealed record HarnessActivePluginInfo(
     int InterceptorCount,
     bool HasUserContextProvider);
 
-/// <summary>一条显式人工登记的 AgenticPatchCampaign / MetaHarnessCampaign 记录。</summary>
+/// <summary>一条显式人工登记或真实执行的 AgenticPatchCampaign / MetaHarnessCampaign 记录。</summary>
 public sealed record HarnessCampaignRecordInfo(
     string Id,
     string ClusterId,
@@ -1724,7 +1730,9 @@ public sealed record HarnessCampaignRecordInfo(
     string Status,
     string Reason,
     string? RepositoryPath,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? OutputLocation = null,
+    string? Detail = null);
 
 /// <summary>Auto Harness 审阅面板总览与操作结果（判别器 <c>harness/overview-result</c>）。</summary>
 public sealed record HarnessOverviewEvent : ServerEvent
@@ -1737,6 +1745,7 @@ public sealed record HarnessOverviewEvent : ServerEvent
     public int Clusters { get; init; }
     public int Dispatched { get; init; }
     public int DraftTasks { get; init; }
+    public int PluginAutoRollbacks { get; init; }
     public string ActivationGate { get; init; } = "host-approval-required";
     public string ExtensionContract { get; init; } = "agent-plugin.v1";
     public DateTimeOffset? LastRunUtc { get; init; }
