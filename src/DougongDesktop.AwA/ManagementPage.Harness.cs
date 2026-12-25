@@ -29,8 +29,10 @@ public sealed partial class ManagementPage
         {
             var parts = pluginSpec.Split('|', StringSplitOptions.TrimEntries);
             if (parts.Length >= 1 && parts[0].Length > 0) bundleName = parts[0];
-            if (parts.Length >= 2 && parts[1].Length > 0) { entryPoint = parts[1]; artifactFiles = [parts[1]]; }
+            if (parts.Length >= 2 && parts[1].Length > 0) entryPoint = parts[1];
             if (parts.Length >= 3 && parts[2].Length > 0) artifactDir = parts[2];
+            if (parts.Length >= 4 && parts[3].Length > 0)
+                artifactFiles = parts[3].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
         Send(new ReviewHarnessCommand
         {
@@ -97,7 +99,7 @@ public sealed partial class ManagementPage
             Field("harness-repo", "隔离演练目标 Git 仓库路径（可选，留空仅登记人工请求）"),
             Field("harness-allowed", "允许修改文件（逗号分隔，与校验命令一起填可触发真实隔离战役）"),
             Field("harness-check", "基线失败校验命令（可选，如 python3 test_calc.py）"),
-            Field("harness-plugin-spec", "插件战役参数（可选，格式 bundleName|entry.dll|artifactDir）"),
+            Field("harness-plugin-spec", "插件战役参数（可选，格式 bundleName|entry.dll|artifactDir|可选文件列表）"),
             Field("harness-github-repo", "GitHub Draft PR 目标仓库（可选，格式 owner/repo）")
         };
         content.Add(Block("审阅与门禁凭证", [..reviewInputs]));

@@ -71,16 +71,16 @@
 
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0" />
 
-    <!-- Dougong SDK：直接从 nuget.org 公开源引用 0.3.0-alpha.2。
+    <!-- Dougong SDK：直接从 nuget.org 公开源引用 0.3.0-alpha.3。
          版本写死，与 SDK 仓库的发布节奏解耦——
          升级时只改这里一行，而不是跟着 SDK 的 main 分支漂。 -->
     <!-- Dougong.HostProtocol 曾经在这里。契约搬进 DougongDesktop.Ipc 之后
          已无工程引用它——本仓库的线上格式由 Contract.cs 自持。
          若将来又需要它（比如换回 SDK 的 ProtocolMapping），记得连版本一起加回。 -->
-    <PackageVersion Include="Dougong.Agent" Version="0.3.0-alpha.2" />
-    <PackageVersion Include="Dougong.Ai" Version="0.3.0-alpha.2" />
-    <PackageVersion Include="Dougong.Evolution" Version="0.3.0-alpha.2" />
-    <PackageVersion Include="Dougong.Hosting" Version="0.3.0-alpha.2" />
+    <PackageVersion Include="Dougong.Agent" Version="0.3.0-alpha.3" />
+    <PackageVersion Include="Dougong.Ai" Version="0.3.0-alpha.3" />
+    <PackageVersion Include="Dougong.Evolution" Version="0.3.0-alpha.3" />
+    <PackageVersion Include="Dougong.Hosting" Version="0.3.0-alpha.3" />
   </ItemGroup>
 
   <!-- Explicit local integration override; declared dependency versions above remain unchanged. -->

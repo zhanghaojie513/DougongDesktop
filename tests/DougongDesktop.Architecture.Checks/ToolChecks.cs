@@ -2937,7 +2937,7 @@ internal static class ToolChecks
                     return $"PtcExecutorTool 未拦截 VM/Permission 逃逸读取 /etc/passwd：{ptcEscape.Content.GetRawText()}";
             }
 
-            // 13. SDK 0.3.0-alpha.2 agent-plugin.v1 运行时加载、HarnessHostActivationGate 审批激活、防遮蔽宿主工具、拦截器/动态上下文/完成检查及回滚验证
+            // 13. SDK 0.3.0-alpha.3 agent-plugin.v1 运行时加载、HarnessHostActivationGate 审批激活、防遮蔽宿主工具、拦截器/动态上下文/完成检查及回滚验证
             var harnessCheckError = await VerifyHarnessAgentPluginRuntimeAndGateAsync(Path.Combine(tmpRoot, "harness-plugin-e2e"));
             if (harnessCheckError is not null)
                 return harnessCheckError;
@@ -3240,6 +3240,19 @@ internal static class ToolChecks
         });
         if (string.IsNullOrWhiteSpace(traversalActivate.Error))
             return "approve-activate 路径穿越未被拒绝";
+
+        // ExpandArtifactInventory：显式清单不被扫盘污染，自动发现排除 manifest.json / pdb / appsettings / 宿主共享程序集
+        var invDir = Path.Combine(rootDir, "inv-probe");
+        Directory.CreateDirectory(invDir);
+        foreach (var f in new[] { "MyPlugin.dll", "Helper.dll", "MyPlugin.deps.json", "manifest.json", "MyPlugin.pdb", "appsettings.json", "Dougong.Evolution.dll" })
+            await File.WriteAllBytesAsync(Path.Combine(invDir, f), [1]);
+        var explicitInv = DesktopHarnessMonitor.ExpandArtifactInventory(invDir, "MyPlugin.dll", ["MyPlugin.dll"]);
+        if (explicitInv.Length != 1 || explicitInv[0] != "MyPlugin.dll")
+            return $"ExpandArtifactInventory 未尊重显式清单：{string.Join(",", explicitInv)}";
+        var autoInv = DesktopHarnessMonitor.ExpandArtifactInventory(invDir, "MyPlugin.dll", []);
+        if (!autoInv.SequenceEqual(["Helper.dll", "MyPlugin.deps.json", "MyPlugin.dll"]))
+            return $"ExpandArtifactInventory 自动发现过滤异常：{string.Join(",", autoInv)}";
+
         var afterAutoRbScope = await monitor.AttachActivePluginsAsync("sess-after-auto-rb", CancellationToken.None);
         if (afterAutoRbScope is not null)
         {
@@ -3430,6 +3443,7 @@ public sealed class ProbeHarnessAgentPlugin : IHarnessAgentPlugin
         public ToolDescriptor Descriptor { get; } = new("harness_probe_safe_tool", "harness_probe_safe_tool", "1.0", "safe plugin tool", Schema);
         public ToolPermission DescribePermission(System.Text.Json.JsonElement arguments) => new(ToolAccess.Read, true, [], [], []);
         public ToolExecutionPlan DescribeExecution(System.Text.Json.JsonElement arguments) => new(ToolConcurrency.Serial);
+        public IReadOnlyList<string> DescribeFileDependencies(System.Text.Json.JsonElement arguments) => ["probe-dep.txt"];
         public ValueTask<AgentToolResult> ExecuteAsync(ToolInvocation invocation, CancellationToken ct) =>
             ValueTask.FromResult(new AgentToolResult(System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, sessionId })));
     }

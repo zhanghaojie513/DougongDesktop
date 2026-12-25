@@ -712,6 +712,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
             public ToolDescriptor Descriptor => inner.Descriptor;
             public ToolPermission DescribePermission(JsonElement arguments) => inner.DescribePermission(arguments);
             public ToolExecutionPlan DescribeExecution(JsonElement arguments) => inner.DescribeExecution(arguments);
+            public IReadOnlyList<string> DescribeFileDependencies(JsonElement arguments) => inner.DescribeFileDependencies(arguments);
 
             public async ValueTask<AgentToolResult> ExecuteAsync(ToolInvocation invocation, CancellationToken cancellationToken)
             {
@@ -1455,8 +1456,8 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 var artifactDir = string.IsNullOrWhiteSpace(command.ArtifactDirectory) ? "bin/Release/net11.0" : command.ArtifactDirectory.Trim();
                 var entryPoint = command.EntryPoint?.Trim();
                 var artifactFiles = (command.ArtifactFiles ?? []).Where(f => !string.IsNullOrWhiteSpace(f)).Select(f => f.Trim()).ToArray();
-                if (string.IsNullOrWhiteSpace(entryPoint) || artifactFiles.Length == 0)
-                    throw new InvalidOperationException("executable-plugin 战役需要提供 EntryPoint 与 ArtifactFiles。");
+                if (string.IsNullOrWhiteSpace(entryPoint))
+                    throw new InvalidOperationException("executable-plugin 战役需要提供 EntryPoint。");
 
                 var validator = new SdkPatchValidator(Path.Combine(workRoot, "patches"));
                 var agentic = new AgenticPatchCampaign(client, validator, meter);
@@ -1657,33 +1658,74 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         return fullTarget;
     }
 
-    private static string[] ExpandArtifactInventory(string builtDir, string entryPoint, string[] artifactFiles)
+    private static readonly HashSet<string> SharedHostAssemblies = new(StringComparer.OrdinalIgnoreCase)
     {
-        var names = new HashSet<string>(artifactFiles, StringComparer.OrdinalIgnoreCase) { entryPoint };
+        "Dougong.Agent.dll",
+        "Dougong.Evolution.dll",
+        "Microsoft.Extensions.AI.Abstractions.dll",
+    };
+
+    public static string[] ExpandArtifactInventory(string builtDir, string entryPoint, string[] artifactFiles)
+    {
+        if (string.IsNullOrWhiteSpace(entryPoint))
+            throw new InvalidDataException("executable-plugin 产物清单必须包含入口程序集。");
+
+        if (artifactFiles.Length > 0)
+        {
+            var explicitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in artifactFiles)
+            {
+                var name = raw.Trim();
+                if (!IsPlainArtifactFileName(name))
+                    throw new InvalidDataException($"executable-plugin 产物文件名无效：{name}");
+                explicitNames.Add(name);
+            }
+            if (!explicitNames.Contains(entryPoint))
+                explicitNames.Add(entryPoint);
+            if (explicitNames.Count > 32)
+                throw new InvalidDataException("executable-plugin 产物文件超过 32 个上限。");
+            return explicitNames.Order(StringComparer.Ordinal).ToArray();
+        }
+
+        var discovered = new List<string>();
         if (Directory.Exists(builtDir))
         {
-            foreach (var path in Directory.EnumerateFiles(builtDir))
+            foreach (var path in Directory.EnumerateFiles(builtDir).Order(StringComparer.Ordinal))
             {
                 var name = Path.GetFileName(path);
-                if (!IsPackableArtifactName(name) || new FileInfo(path).LinkTarget is not null) continue;
-                names.Add(name);
-                if (names.Count >= 32) break;
+                if (!IsAutoDiscoverableArtifactName(name) || new FileInfo(path).LinkTarget is not null)
+                    continue;
+                discovered.Add(name);
             }
         }
+
+        var names = new HashSet<string>(discovered, StringComparer.OrdinalIgnoreCase);
         if (!names.Contains(entryPoint))
-            throw new InvalidDataException("executable-plugin 产物清单必须包含入口程序集。");
+        {
+            var entryPath = Path.Combine(builtDir, entryPoint);
+            if (!File.Exists(entryPath) || new FileInfo(entryPath).LinkTarget is not null)
+                throw new InvalidDataException($"executable-plugin 入口程序集不存在或为符号链接：{entryPoint}");
+            names.Add(entryPoint);
+        }
         if (names.Count > 32)
-            throw new InvalidDataException("executable-plugin 产物文件超过 32 个上限。");
+            throw new InvalidDataException($"executable-plugin 自动发现的产物文件数 ({names.Count}) 超过 32 个上限，请显式指定 ArtifactFiles。");
         return names.Order(StringComparer.Ordinal).ToArray();
     }
 
-    private static bool IsPackableArtifactName(string name) =>
+    private static bool IsPlainArtifactFileName(string name) =>
         !string.IsNullOrWhiteSpace(name)
         && name.Length <= 128
-        && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_')
+        && name is not ("." or "..")
+        && !name.Equals("manifest.json", StringComparison.OrdinalIgnoreCase)
+        && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_');
+
+    private static bool IsAutoDiscoverableArtifactName(string name) =>
+        IsPlainArtifactFileName(name)
+        && !SharedHostAssemblies.Contains(name)
+        && !name.StartsWith("appsettings", StringComparison.OrdinalIgnoreCase)
         && (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase));
+            || name.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".runtimeconfig.json", StringComparison.OrdinalIgnoreCase));
 
     private void Heartbeat(string state)
     {
