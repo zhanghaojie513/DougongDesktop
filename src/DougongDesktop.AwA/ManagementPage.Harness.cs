@@ -58,9 +58,10 @@ public sealed partial class ManagementPage
             Row(
                 new Badge { Variant = overview.Enabled ? BadgeVariant.Success : BadgeVariant.Secondary,
                     Children = [new Text(overview.Enabled ? "运行中" : "已停用")] },
+                new Badge { Variant = BadgeVariant.Secondary, Children = [new Text($"隔离 · {overview.IsolationMode}")] },
                 new Badge { Variant = BadgeVariant.Secondary, Children = [new Text($"门禁 · {overview.ActivationGate}")] },
                 new Badge { Variant = BadgeVariant.Secondary, Children = [new Text($"扩展契约 · {overview.ExtensionContract}")] }),
-            Note($"调度 {overview.IntakeRuns} 轮 · 会话 {overview.IntakeSessions} · 工作项 {overview.WorkItems} · 跨会话聚类 {overview.Clusters} · 已暂存工单 {overview.Dispatched} · 脱敏草稿 {overview.DraftTasks} · 插件自动回滚 {overview.PluginAutoRollbacks}" +
+            Note($"调度 {overview.IntakeRuns} 轮 · 会话 {overview.IntakeSessions} · 工作项 {overview.WorkItems} · 跨会话聚类 {overview.Clusters} · 已暂存工单 {overview.Dispatched} · 脱敏草稿 {overview.DraftTasks} · 插件自动回滚 {overview.PluginAutoRollbacks} · 反思账本 {overview.ReflectionScopes}" +
                 (overview.LastRunUtc is { } last ? $" · 最近调度 {last.LocalDateTime:g}" : "")),
             Note("所有候选能力包与插件必须经显式人工审批理由并通过宿主 HarnessHostActivationGate（CAS 修订校验）方可激活；纯本地诊断不消耗模型额度。"),
             Row(Btn("立即运行诊断调度", () => RequestHarnessReview("run-intake"), "harness-run-intake",
@@ -86,8 +87,10 @@ public sealed partial class ManagementPage
         {
             foreach (var plugin in overview.ActivePlugins)
             {
+                var iso = plugin.WorkerProcessId is { } pid ? $"{plugin.IsolationMode} PID={pid}" : plugin.IsolationMode;
                 var card = Box("dg-admin-stack",
                     Row(new Badge { Variant = BadgeVariant.Success, Children = [new Text(plugin.PluginName)] },
+                        new Badge { Variant = BadgeVariant.Secondary, Children = [new Text(iso)] },
                         Note($"包 {plugin.BundleName} · 会话 {plugin.SessionId}")),
                     Note($"工具：{(plugin.ToolIds.Count > 0 ? string.Join(", ", plugin.ToolIds) : "无")} · 拦截器 {plugin.InterceptorCount} · 动态上下文 {(plugin.HasUserContextProvider ? "已启用" : "无")}"),
                     Note($"Bundle {plugin.BundleHash[..Math.Min(12, plugin.BundleHash.Length)]} · Package {plugin.PackageHash[..Math.Min(12, plugin.PackageHash.Length)]}"));

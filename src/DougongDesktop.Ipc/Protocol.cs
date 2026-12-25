@@ -1680,6 +1680,8 @@ public sealed record ReviewHarnessCommand : ClientCommand
     public string? CheckCommand { get; init; }
     /// <summary>可选：基线失败摘要说明。</summary>
     public string? FailureSummary { get; init; }
+    /// <summary>可选：多候选帕累托锦标赛候选数（默认 1，最大 5）。</summary>
+    public int? CandidateCount { get; init; }
 }
 
 /// <summary>一条已脱敏的跨会话聚类待审工单。</summary>
@@ -1711,7 +1713,7 @@ public sealed record HarnessBundleInfo(
     bool CanActivate,
     string? CandidateCampaignId);
 
-/// <summary>一个已在会话运行时挂载的可回收 <c>agent-plugin.v1</c> 插件实例摘要。</summary>
+/// <summary>一个已在会话运行时挂载的 <c>agent-plugin.v1</c> 插件实例摘要（默认进程外 Worker 隔离）。</summary>
 public sealed record HarnessActivePluginInfo(
     string SessionId,
     string BundleName,
@@ -1720,7 +1722,9 @@ public sealed record HarnessActivePluginInfo(
     string PackageHash,
     IReadOnlyList<string> ToolIds,
     int InterceptorCount,
-    bool HasUserContextProvider);
+    bool HasUserContextProvider,
+    string IsolationMode = "OutOfProcessWorker",
+    int? WorkerProcessId = null);
 
 /// <summary>一条显式人工登记或真实执行的 AgenticPatchCampaign / MetaHarnessCampaign 记录。</summary>
 public sealed record HarnessCampaignRecordInfo(
@@ -1746,6 +1750,8 @@ public sealed record HarnessOverviewEvent : ServerEvent
     public int Dispatched { get; init; }
     public int DraftTasks { get; init; }
     public int PluginAutoRollbacks { get; init; }
+    public int ReflectionScopes { get; init; }
+    public string IsolationMode { get; init; } = "OutOfProcessWorker";
     public string ActivationGate { get; init; } = "host-approval-required";
     public string ExtensionContract { get; init; } = "agent-plugin.v1";
     public DateTimeOffset? LastRunUtc { get; init; }
