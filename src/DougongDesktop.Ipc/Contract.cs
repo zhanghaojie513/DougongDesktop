@@ -362,6 +362,8 @@ public enum NoticeLevel
 [JsonDerivedType(typeof(GetCuaStatusCommand), "cua/status")]
 [JsonDerivedType(typeof(OpenCuaPrivacySettingsCommand), "cua/open-privacy")]
 [JsonDerivedType(typeof(SetCuaAppAuthorizationCommand), "cua/set-app-auth")]
+[JsonDerivedType(typeof(GetHarnessOverviewCommand), "harness/overview")]
+[JsonDerivedType(typeof(ReviewHarnessCommand), "harness/review")]
 public abstract record ClientCommand
 {
     /// <summary>请求 Id。响应里原样带回，客户端据此配对。</summary>
@@ -537,6 +539,7 @@ public sealed record CancelSubagentCommand : ClientCommand
 [JsonDerivedType(typeof(VoiceStatusEvent), "voice/status-changed")]
 [JsonDerivedType(typeof(VoiceTranscribedEvent), "voice/transcribed")]
 [JsonDerivedType(typeof(CuaStatusEvent), "cua/status-changed")]
+[JsonDerivedType(typeof(HarnessOverviewEvent), "harness/overview-result")]
 public abstract record ServerEvent
 {
     /// <summary>连接内全局单调序号。客户端据此检测缺口。</summary>

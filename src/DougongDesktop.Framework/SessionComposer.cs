@@ -1202,6 +1202,9 @@ public sealed class SessionComposer : IDisposable
 
         KernelAgentHost kernelHost;
         PtcExecutorSession? ptcSession = null;
+        var harnessPluginScope = HarnessMonitor is not null
+            ? await HarnessMonitor.AttachActivePluginsAsync(sessionId, cancellationToken).ConfigureAwait(false)
+            : null;
         try
         {
             kernelHost = await KernelAgentHost.CreateAsync(
@@ -1276,12 +1279,16 @@ public sealed class SessionComposer : IDisposable
                             });
                         }
                     }
+                    harnessPluginScope?.AttachToDispatcher(innerDispatcher, dispatcher);
                     return dispatcher;
                 },
                 createRuntime: (dispatcherAccessor, resolvedStore) =>
                 {
                     // 给子 agent 工厂用（见上面 dispatcherAccessorRef 的注释）
                     dispatcherAccessorRef = dispatcherAccessor;
+                    var resolvedUserContext = harnessPluginScope is not null
+                        ? harnessPluginScope.ComposeUserContext(taskContext.BuildForRunAsync)
+                        : taskContext.BuildForRunAsync;
 
                     // 三个压缩参数必须一起传。SDK 的 host-layering-decision.md §4.4
                     // 把这件事列为"装配容易漏"的实例：缺一个就**静默不压缩**。
@@ -1295,7 +1302,7 @@ public sealed class SessionComposer : IDisposable
                             Spill = new SpillStore(workspace),
                             Memory = memoryInjector,
                             MemoryWorkspace = workspace,
-                            UserContext = taskContext.BuildForRunAsync,
+                            UserContext = resolvedUserContext,
                         }
                         : new LoopAgentRuntime(
                             client,
@@ -1316,7 +1323,7 @@ public sealed class SessionComposer : IDisposable
                             Spill = new SpillStore(workspace),
                             Memory = memoryInjector,
                             MemoryWorkspace = workspace,
-                            UserContext = taskContext.BuildForRunAsync,
+                            UserContext = resolvedUserContext,
                         };
                 },
                 approver: effectiveApprover,
@@ -1326,6 +1333,7 @@ public sealed class SessionComposer : IDisposable
         }
         catch
         {
+            if (harnessPluginScope is not null) await harnessPluginScope.DisposeAsync().ConfigureAwait(false);
             persistentShell?.Dispose();
             if (ptcSession is not null) await ptcSession.DisposeAsync().ConfigureAwait(false);
             if (mcpBridge is not null) await mcpBridge.DisposeAsync().ConfigureAwait(false);
@@ -1334,6 +1342,8 @@ public sealed class SessionComposer : IDisposable
         }
 
         var runtime = kernelHost.ResolveRuntime();
+        if (harnessPluginScope is not null)
+            runtime = harnessPluginScope.WrapCompletionChecks(runtime);
         if (capture != null)
         {
             runtime = HarnessMonitor!.WithQuality(runtime,client,store,currentOptions,capture);
@@ -1361,7 +1371,7 @@ public sealed class SessionComposer : IDisposable
             });
         }
 
-        var compositeOwner = new CompositeAsyncDisposable(kernelHost as IAsyncDisposable, persistentShell, mcpBridge, ptcSession);
+        var compositeOwner = new CompositeAsyncDisposable(kernelHost as IAsyncDisposable, persistentShell, mcpBridge, ptcSession, harnessPluginScope);
         var sessionRuntime = new SessionRuntime(
             sessionId,
             title,
@@ -3089,13 +3099,18 @@ internal sealed class CompositeAsyncDisposable(
     IAsyncDisposable? first,
     IDisposable? second,
     IAsyncDisposable? third = null,
-    IAsyncDisposable? fourth = null) : IAsyncDisposable
+    IAsyncDisposable? fourth = null,
+    IAsyncDisposable? fifth = null) : IAsyncDisposable
 {
     public async ValueTask DisposeAsync()
     {
         try { second?.Dispose(); }
         finally
         {
+            if (fifth is not null)
+            {
+                try { await fifth.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
             if (fourth is not null)
             {
                 try { await fourth.DisposeAsync().ConfigureAwait(false); } catch { }
