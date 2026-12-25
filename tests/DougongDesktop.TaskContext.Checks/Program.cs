@@ -306,7 +306,8 @@ try
     panel.SetRunning(true, used.TurnId!); panel.Apply(used); panel.SetRunning(false, used.TurnId!);
     window.Measure(new Size(500, 1000)); window.Arrange(new Rect(0, 0, 500, 1000)); Avalonia.Threading.Dispatcher.UIThread.RunJobs();
     using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(500, 1000), new Vector(96, 96));
-    bitmap.Render(window); bitmap.Save("/tmp/dougong-task-context-preview.png", Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+    var previewDir = Path.GetTempPath();
+    bitmap.Render(window); bitmap.Save(Path.Combine(previewDir, "dougong-task-context-preview.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
     ArcTokens.Bind(window, Window.BackgroundProperty, TKCode.Arc.DesignTokens.ArcDesignTokenKind.Background);
     var accents = Enum.GetValues<ArcAccentPreset>().Take(2).ToArray();
     for (var i = 0; i < accents.Length; i++)
@@ -314,7 +315,7 @@ try
         ArcTheme.Apply(t => t.Appearance(i == 0 ? ArcAppearance.Light : ArcAppearance.Dark).Accent(accents[i]));
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         bitmap.Render(window);
-        bitmap.Save($"/tmp/dougong-task-context-theme-{i}.png", Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        bitmap.Save(Path.Combine(previewDir, $"dougong-task-context-theme-{i}.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
     }
     window.Close();
 }
