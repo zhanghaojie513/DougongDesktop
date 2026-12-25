@@ -18,7 +18,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private readonly string _root;
     private readonly string _sessionDirectory;
     private readonly string _intakeRoot;
-    private readonly AutoHarnessScheduler _scheduler;
+    private readonly AutoHarnessOrchestrator _orchestrator;
     private readonly SemaphoreSlim _intakeGate = new(1, 1);
     private readonly ConcurrentDictionary<string, WeakReference<IAgentStore>> _liveStores = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChatEvolution> _services = new();
@@ -75,16 +75,31 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private int _recovered;
     private AutoHarnessRunStats? _intakeStats;
     private int _draftTasks;
+    private int _dispatchedClusters;
 
     private DesktopHarnessMonitor(string directory, string sessionDirectory)
     {
         _root = directory;
         _sessionDirectory = Path.GetFullPath(sessionDirectory);
         _intakeRoot = Path.Combine(directory, "intake");
-        _scheduler = new AutoHarnessScheduler(_intakeRoot, new EvidenceHarnessDiagnoser());
+        _orchestrator = new AutoHarnessOrchestrator(
+            directory,
+            new EvidenceHarnessDiagnoser(),
+            applicationHandler: StageApplicationClusterAsync,
+            sdkHandler: StageSdkClusterAsync);
         _sink = new(directory);
         _worker = Task.Run(RunAsync);
     }
+
+    /// <summary>
+    /// Host policy gate for activating any validated bundle (including <c>agent-plugin.v1</c> extensions).
+    /// Fails closed unless an explicit host approval callback approves the proposal with a non-empty reason.
+    /// </summary>
+    public static HarnessHostActivationGate CreateActivationGate(
+        HarnessBundleStore store,
+        Func<HarnessActivationProposal, CancellationToken, Task<HarnessActivationDecision>>? confirm = null) =>
+        new(store, confirm ?? ((_, _) => Task.FromResult(
+            new HarnessActivationDecision(false, "Host activation approval callback not configured."))));
 
     public static DesktopHarnessMonitor? Start(EngineOptions options)
     {
@@ -273,11 +288,22 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 }
 
                 if (sources.Count == 0) return null;
-                var result = await _scheduler.ProcessAsync(sources, new AutoHarnessPolicy(IntakePolicyId), ct)
+                var orchestration = await _orchestrator.RunOnceAsync(
+                    sources, new AutoHarnessPolicy(IntakePolicyId), new AutoHarnessOrchestratorOptions(), ct)
                     .ConfigureAwait(false);
+                var result = orchestration.Schedule;
                 _intakeStats = result.Stats;
+                _dispatchedClusters = orchestration.Dispatched.Count;
                 Publish(Path.Combine(_intakeRoot, "aggregate.json"),
                     JsonSerializer.SerializeToUtf8Bytes(result.Aggregates, IndentedJson), overwrite: true);
+                Publish(Path.Combine(_intakeRoot, "orchestration.json"),
+                    JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        policyId = IntakePolicyId,
+                        activationGate = "host-approval-required",
+                        extensionContract = HarnessExtensionContracts.AgentPlugin,
+                        dispatched = orchestration.Dispatched
+                    }, IndentedJson), overwrite: true);
 
                 var evidences = new List<HarnessEvidence>();
                 foreach (var item in result.Aggregates.Items)
@@ -414,6 +440,50 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
         }
     }
 
+    private Task<HarnessClusterOutcome> StageApplicationClusterAsync(HarnessClusterWorkOrder order, CancellationToken ct) =>
+        StageClusterWorkOrderAsync("application", order,
+            "Sanitized application work order staged; host approval required before running campaigns or activating plugins.", ct);
+
+    private Task<HarnessClusterOutcome> StageSdkClusterAsync(HarnessClusterWorkOrder order, CancellationToken ct) =>
+        StageClusterWorkOrderAsync("sdk", order,
+            "Sanitized SDK Meta work order staged; explicit MetaHarnessCampaign launch required.", ct);
+
+    private Task<HarnessClusterOutcome> StageClusterWorkOrderAsync(
+        string lane, HarnessClusterWorkOrder order, string reason, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var dir = Path.Combine(_intakeRoot, "staged", lane);
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, order.ClusterId + ".json");
+        var payload = new
+        {
+            clusterId = order.ClusterId,
+            lane,
+            route = order.Cluster.Route.ToString(),
+            signal = HarnessEvidenceRedaction.Redact(order.Cluster.Signal),
+            sessions = order.Cluster.Sessions,
+            workItems = order.Cluster.WorkItemIds.Count,
+            workItemIds = order.Cluster.WorkItemIds,
+            extractedTasks = order.ExtractedTasks
+                .Select(t => t with { Prompt = HarnessEvidenceRedaction.Redact(t.Prompt) })
+                .ToArray(),
+            failureSummaries = order.FailureSummaries
+                .Select(HarnessEvidenceRedaction.Redact)
+                .ToArray(),
+            activationGate = "host-approval-required",
+            extensionContract = HarnessExtensionContracts.AgentPlugin
+        };
+        Publish(path, JsonSerializer.SerializeToUtf8Bytes(payload, IndentedJson), overwrite: true);
+        return Task.FromResult(new HarnessClusterOutcome(
+            order.ClusterId,
+            order.Cluster.Route,
+            order.Cluster.Signal,
+            "StagedForReview",
+            reason,
+            DeliveryLocation: path,
+            Activated: false));
+    }
+
     private void Heartbeat(string state)
     {
         var failures = _recent.Count(p => p.Failed);
@@ -430,8 +500,10 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                 editReplay = ChatEvolution.EditIdentity("") != null },
             intake = _intakeStats is { } intakeStats
                 ? new { runs = intakeStats.Runs, sessions = intakeStats.Sessions, workItems = intakeStats.WorkItems,
-                    clusters = intakeStats.Clusters, draftTasks = _draftTasks, lastRunUtc = intakeStats.LastRunUtc }
-                : new { runs = 0, sessions = 0, workItems = 0, clusters = 0, draftTasks = _draftTasks, lastRunUtc = (DateTimeOffset?)null },
+                    clusters = intakeStats.Clusters, dispatched = _dispatchedClusters, draftTasks = _draftTasks,
+                    activationGate = "host-approval-required", lastRunUtc = intakeStats.LastRunUtc }
+                : new { runs = 0, sessions = 0, workItems = 0, clusters = 0, dispatched = _dispatchedClusters,
+                    draftTasks = _draftTasks, activationGate = "host-approval-required", lastRunUtc = (DateTimeOffset?)null },
             recentTurns = _recent.Count,
             recentFailures = failures,
             recentTruncations = _recent.Count(p => p.Truncated),

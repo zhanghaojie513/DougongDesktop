@@ -19,15 +19,30 @@ class Model(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        self.rfile.read(int(self.headers['Content-Length']))
+        raw = self.rfile.read(int(self.headers['Content-Length']))
+        body = json.loads(raw.decode('utf-8')) if raw else {}
+        msgs = body.get('messages', [])
+        has_tool_result = any(m.get('role') == 'tool' for m in msgs)
+        want_tool_fail = any('TRIGGER_TOOL_FAILURE' in json.dumps(m) for m in msgs)
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
-        for row in [
-            dict(choices=[dict(index=0, delta=dict(content='PRIVATE_RESPONSE'), finish_reason=None)]),
-            dict(choices=[dict(index=0, delta={}, finish_reason='stop')],
-                 usage=dict(prompt_tokens=30, completion_tokens=4, total_tokens=34))
-        ]:
+        if want_tool_fail and not has_tool_result:
+            rows = [
+                dict(choices=[dict(index=0, delta=dict(tool_calls=[dict(
+                    index=0, id='call_harness_probe', type='function',
+                    function=dict(name='read_file', arguments='{"path":"does-not-exist-harness-probe.txt"}'))]),
+                    finish_reason=None)]),
+                dict(choices=[dict(index=0, delta={}, finish_reason='tool_calls')],
+                     usage=dict(prompt_tokens=30, completion_tokens=8, total_tokens=38))
+            ]
+        else:
+            rows = [
+                dict(choices=[dict(index=0, delta=dict(content='PRIVATE_RESPONSE'), finish_reason=None)]),
+                dict(choices=[dict(index=0, delta={}, finish_reason='stop')],
+                     usage=dict(prompt_tokens=30, completion_tokens=4, total_tokens=34))
+            ]
+        for row in rows:
             self.wfile.write(('data: '+json.dumps(row)+'\n\n').encode())
         self.wfile.write(b'data: [DONE]\n\n')
 
@@ -69,6 +84,12 @@ def turn(home, port, prompt="PRIVATE_PROMPT"):
             conn.sendall((json.dumps(command)+'\n').encode())
             for line in reader:
                 event = json.loads(line)
+                if event['method'] == 'approval/requested':
+                    req_id = event['request']['requestId']
+                    reply = dict(method='approval/respond', requestId='apr-' + req_id,
+                                 response=dict(requestId=req_id, decision='AllowOnce', reason='harness probe'))
+                    conn.sendall((json.dumps(reply)+'\n').encode())
+                    continue
                 if event['method'] == expected:
                     return event
                 if event['method'] == 'error':
@@ -105,16 +126,41 @@ def test(home, server):
         report = wait(lambda: next(root.glob("quality/*/format/*.json"),None))
         assert not json.loads(report.read_text())["valid"]
         assert b"PRIVATE_" not in report.read_bytes()
-        # Exercise SDK 0.2.0-alpha.10 feedback persistence -> EvidenceHarnessDiagnoser ->
-        # AutoHarnessScheduler -> cross-session AutoHarnessAggregator -> redacted HarnessTaskFactory drafts.
+        # 1) Environment-routed negative feedback clusters must NOT be spuriously dispatched to Application/Sdk handlers.
         send_feedback(port, session, 'session:' + session, 'down', '[service-stability] 响应慢')
         send_feedback(port, session2, 'session:' + session2, 'down', '[service-stability] 连接抖动')
         wait(lambda: status.exists() and json.loads(status.read_text()).get('intake', {}).get('clusters', 0) >= 1)
         st = json.loads(status.read_text())
-        assert st['intake']['workItems'] >= 2 and st['intake']['clusters'] >= 1, st['intake']
+        assert st['intake']['workItems'] >= 2 and st['intake']['clusters'] >= 1 and st['intake']['dispatched'] == 0, st['intake']
+        assert st['intake']['activationGate'] == 'host-approval-required', st['intake']
         assert b'PRIVATE_' not in status.read_bytes() and b'sk-secret12345678' not in status.read_bytes()
         aggregate = json.loads((root/'intake'/'aggregate.json').read_text())
         assert aggregate['sessions'] >= 2 and aggregate['clusters'][0]['sessions'] >= 2, aggregate
+        # 2) Committed tool failures across two sessions route to Application/Sdk -> AutoHarnessOrchestrator
+        # claims the cluster durably, stages a redacted work order (activated=false), and deduplicates on rerun.
+        session3 = turn(home, port, "TRIGGER_TOOL_FAILURE 检查文件，联系 alice@example.com，密钥 sk-secret12345678")
+        session4 = turn(home, port, "TRIGGER_TOOL_FAILURE 再次读取文件，联系 bob@example.com，密钥 sk-secret87654321")
+        send_feedback(port, session3, 'session:' + session3, 'down', '[task-result] 读取失败')
+        send_feedback(port, session4, 'session:' + session4, 'down', '[task-result] 同样读取失败')
+        wait(lambda: status.exists() and json.loads(status.read_text()).get('intake', {}).get('dispatched', 0) >= 1)
+        st = json.loads(status.read_text())
+        assert st['intake']['dispatched'] >= 1, st['intake']
+        assert b'PRIVATE_' not in status.read_bytes() and b'sk-secret12345678' not in status.read_bytes()
+        orch = json.loads((root/'intake'/'orchestration.json').read_text())
+        assert orch['activationGate'] == 'host-approval-required' and orch['extensionContract'] == 'agent-plugin.v1', orch
+        assert len(orch['dispatched']) >= 1 and orch['dispatched'][0]['activated'] is False, orch
+        assert orch['dispatched'][0]['stage'] == 'StagedForReview', orch['dispatched'][0]
+        staged_path = Path(orch['dispatched'][0]['deliveryLocation'])
+        assert staged_path.exists(), staged_path
+        staged_raw = staged_path.read_text()
+        assert '[redacted]' in staged_raw and 'sk-secret12345678' not in staged_raw and 'sk-secret87654321' not in staged_raw and 'alice@example.com' not in staged_raw and 'bob@example.com' not in staged_raw, staged_raw
+        cluster_id = orch['dispatched'][0]['clusterId']
+        assert (root/'clusters'/cluster_id/'claim.json').exists() and (root/'clusters'/cluster_id/'result.json').exists()
+        # Trigger a second intake pass via an unrelated Environment-routed session and verify
+        # durable per-cluster claim deduplication for the existing tool-failure cluster (no re-dispatch).
+        send_feedback(port, session, 'session:' + session, 'down', '[service-stability] 再次慢')
+        wait(lambda: json.loads((root/'intake'/'orchestration.json').read_text())['dispatched'][0]['stage'] == 'AlreadyProcessed')
+        assert json.loads((root/'intake'/'orchestration.json').read_text())['dispatched'][0]['clusterId'] == cluster_id
         drafts_raw = (root/'intake'/'draft-tasks.json').read_text()
         assert '[redacted]' in drafts_raw and 'sk-secret12345678' not in drafts_raw and 'alice@example.com' not in drafts_raw, drafts_raw
         backup = next((root/'backups').glob(row.stem+'.*.json'))
@@ -132,7 +178,7 @@ def test(home, server):
     with launch(home, server, False) as port:
         turn(home, port)
     assert status.read_bytes() == old
-    print('PASS AgentHost IPC, usage, content exclusion, alpha.10 intake/redaction, shutdown, recovery, damaged backup and opt-out')
+    print('PASS AgentHost IPC, usage, content exclusion, 0.3.0-alpha.1 orchestrator/claim-dedup/redaction, shutdown, recovery, damaged backup and opt-out')
 
 
 if __name__ == '__main__':
