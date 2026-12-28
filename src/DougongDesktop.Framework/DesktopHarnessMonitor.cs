@@ -1391,9 +1391,29 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                     if (_engineOptions is not { ApiKey.Length: > 0, Model.Length: > 0, BaseUrl.Length: > 0 })
                         return await GetOverviewAsync(sequence, command.RequestId, error: "留出集配对评测需要有效的模型连接配置。", ct: ct).ConfigureAwait(false);
 
-                    var (devTasks, valTasks) = await LoadLocalEvaluationTasksAsync(ct).ConfigureAwait(false);
-                    if (devTasks.Count < 2 || valTasks.Count < 2)
-                        return await GetOverviewAsync(sequence, command.RequestId, error: $"留出集配对评测至少需要 4 条不重叠草稿/反馈任务（2 开发 + 2 留出），当前仅 {devTasks.Count + valTasks.Count} 条。", ct: ct).ConfigureAwait(false);
+                    var (devItems, valItems) = await LoadLocalEvaluationTasksAsync(ct).ConfigureAwait(false);
+                    if (devItems.Count < 2 || valItems.Count < 2)
+                        return await GetOverviewAsync(sequence, command.RequestId, error: $"留出集配对评测至少需要 4 条不重叠草稿/反馈任务（2 开发 + 2 留出），当前仅 {devItems.Count + valItems.Count} 条。", ct: ct).ConfigureAwait(false);
+
+                    var unverifiedIds = devItems.Concat(valItems)
+                        .Where(t => !HasIndependentHostVerifier(t))
+                        .Select(t => t.Id)
+                        .ToArray();
+                    if (unverifiedIds.Length > 0)
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            error: $"留出集配对评测拒绝执行：每条任务必须具备宿主侧独立业务验收条件（在 intake/evaluation-tasks.json 提供 expectedSubstring / expectedExact / expectedRegex / expectedJson / checkCommand，或为标准 JSON 任务），缺失任务：{string.Join(", ", unverifiedIds)}。",
+                            ct: ct).ConfigureAwait(false);
+
+                    var devTasks = devItems.Select(t => new HarnessEvaluationTask(t.Id, t.Prompt)).ToArray();
+                    var valTasks = valItems.Select(t => new HarnessEvaluationTask(t.Id, t.Prompt)).ToArray();
+                    // Proposal/campaign-independent holdout identity: content-addressed by bundle + prompt so different campaigns
+                    // or renamed task IDs cannot reuse the same one-time holdout tasks.
+                    var holdoutEvidenceIds = valTasks
+                        .Select(t => "holdout-task:" + Key(bundleName + "\n" + t.Prompt.Trim()))
+                        .ToArray();
+                    if (holdoutEvidenceIds.Distinct(StringComparer.Ordinal).Count() != holdoutEvidenceIds.Length)
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            error: "留出集包含重复提示词，请提供互不重叠的独立留出任务。", ct: ct).ConfigureAwait(false);
 
                     var candRecord = JsonSerializer.Deserialize<ValidatedCandidateRecord>(await File.ReadAllBytesAsync(candidatePath, ct).ConfigureAwait(false), Json)
                         ?? throw new InvalidDataException("候选记录损坏。");
@@ -1420,18 +1440,19 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                     var client = ChatClientFactory.Create(providerConfig, _engineOptions.ApiKey, http);
                     using var disp = client as IDisposable;
 
-                    var setId = $"desktop-eval-{candRecord.CampaignId}-" + Key(string.Join("\n", valTasks.Select(t => t.Id + ":" + t.Prompt)))[..16];
+                    var taskSpecs = devItems.Concat(valItems).ToDictionary(t => t.Id, t => t, StringComparer.Ordinal);
+                    var setId = "holdout-set-" + Key(string.Join("\n", holdoutEvidenceIds.Order(StringComparer.Ordinal)))[..16];
                     var engine = new HarnessEvolutionEngine(
                         _bundleStore,
                         new DesktopPrebuiltOptimizer(candBundle, $"Evaluate candidate {versionHash[..12]}"),
-                        new DesktopPluginBundleEvaluator(client, _packagesRoot, ConfiguredIsolationMode));
+                        new DesktopPluginBundleEvaluator(client, _packagesRoot, ConfiguredIsolationMode, taskSpecs));
                     var evalPlan = new HarnessEvolutionPlan(bundleName, setId, "desktop-paired-evaluator-v1", devTasks, valTasks)
                     {
-                        ValidationEvidenceIds = valTasks.Select(t => $"{setId}:{t.Id}").ToArray(),
+                        ValidationEvidenceIds = holdoutEvidenceIds,
                         AllowedToolIds = allowedTools,
                         MaximumRounds = 1,
                         Repeats = 1,
-                        MaximumTaskExecutions = (devTasks.Count * 2) + (valTasks.Count * 2) + 4,
+                        MaximumTaskExecutions = (devTasks.Length * 2) + (valTasks.Length * 2) + 4,
                         MaximumCampaignTokens = 400_000,
                         MaximumCampaignCost = null,
                         Currency = "USD",
@@ -1518,6 +1539,19 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                     var candidateRecord = JsonSerializer.Deserialize<ValidatedCandidateRecord>(
                         await File.ReadAllBytesAsync(candidatePath, ct).ConfigureAwait(false), Json)
                         ?? throw new InvalidDataException("候选评测记录无效。");
+
+                    var currentActive = await _bundleStore.GetActiveAsync(bundleName, ct).ConfigureAwait(false);
+                    if (candidateRecord.Evaluation.Original is { } evaluatedBaseline
+                        && currentActive?.Version != evaluatedBaseline)
+                    {
+                        var evalHash = evaluatedBaseline.ContentHash[..Math.Min(12, evaluatedBaseline.ContentHash.Length)];
+                        var activeHash = currentActive is null
+                            ? "none"
+                            : currentActive.Version.ContentHash[..Math.Min(12, currentActive.Version.ContentHash.Length)];
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            error: $"审批门禁拒绝：当前活动基线已变更（该候选基于 {evalHash} 评测，当前活动版本为 {activeHash}），请基于最新活动基线重新评测。",
+                            ct: ct).ConfigureAwait(false);
+                    }
 
                     var gate = CreateActivationGate(_bundleStore, (_, _) =>
                         Task.FromResult(new HarnessActivationDecision(true, reason)));
@@ -2009,15 +2043,58 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private int CountReflectionScopes() =>
         Directory.Exists(_reflectionsRoot) ? Directory.EnumerateFiles(_reflectionsRoot, "*.json").Count() : 0;
 
-    private async Task<(IReadOnlyList<HarnessEvaluationTask> Dev, IReadOnlyList<HarnessEvaluationTask> Val)> LoadLocalEvaluationTasksAsync(CancellationToken ct)
+    private sealed record LocalEvaluationTaskItem(
+        string Id,
+        string Prompt,
+        string? ExpectedSubstring = null,
+        string? ExpectedExact = null,
+        string? ExpectedRegex = null,
+        string? ExpectedJson = null,
+        string? CheckCommand = null,
+        string? WorkingDirectory = null);
+
+    private sealed record LocalEvaluationTaskFile(
+        IReadOnlyList<LocalEvaluationTaskItem>? Development = null,
+        IReadOnlyList<LocalEvaluationTaskItem>? Validation = null);
+
+    private static bool HasIndependentHostVerifier(LocalEvaluationTaskItem item) =>
+        !string.IsNullOrEmpty(item.ExpectedSubstring)
+        || !string.IsNullOrEmpty(item.ExpectedExact)
+        || !string.IsNullOrEmpty(item.ExpectedRegex)
+        || !string.IsNullOrEmpty(item.ExpectedJson)
+        || !string.IsNullOrWhiteSpace(item.CheckCommand)
+        || HarnessJsonTasks.Recognize(item.Prompt) is not null;
+
+    private async Task<(IReadOnlyList<LocalEvaluationTaskItem> Dev, IReadOnlyList<LocalEvaluationTaskItem> Val)> LoadLocalEvaluationTasksAsync(CancellationToken ct)
     {
-        var all = new List<HarnessEvaluationTask>();
+        var structuredPath = Path.Combine(_intakeRoot, "evaluation-tasks.json");
+        if (File.Exists(structuredPath))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(await File.ReadAllBytesAsync(structuredPath, ct).ConfigureAwait(false));
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var parsed = doc.RootElement.Deserialize<LocalEvaluationTaskFile>(Json) ?? new();
+                    return (parsed.Development ?? [], parsed.Validation ?? []);
+                }
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    var arr = doc.RootElement.Deserialize<LocalEvaluationTaskItem[]>(Json) ?? [];
+                    var half = arr.Length / 2;
+                    return (arr[..half], arr[half..]);
+                }
+            }
+            catch { }
+        }
+
+        var all = new List<LocalEvaluationTaskItem>();
         var draftsPath = Path.Combine(_intakeRoot, "draft-tasks.json");
         if (File.Exists(draftsPath))
         {
             try
             {
-                var drafts = JsonSerializer.Deserialize<HarnessEvaluationTask[]>(await File.ReadAllBytesAsync(draftsPath, ct).ConfigureAwait(false), Json);
+                var drafts = JsonSerializer.Deserialize<LocalEvaluationTaskItem[]>(await File.ReadAllBytesAsync(draftsPath, ct).ConfigureAwait(false), Json);
                 if (drafts is not null)
                 {
                     foreach (var t in drafts)
@@ -2044,7 +2121,8 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
     private sealed class DesktopPluginBundleEvaluator(
         Microsoft.Extensions.AI.IChatClient client,
         string packagesDir,
-        HarnessPluginIsolationMode isolationMode) : IHarnessBundleEvaluator
+        HarnessPluginIsolationMode isolationMode,
+        IReadOnlyDictionary<string, LocalEvaluationTaskItem> taskSpecs) : IHarnessBundleEvaluator
     {
         public async Task<HarnessTaskEvaluation> EvaluateAsync(HarnessEvaluationRequest request, CancellationToken ct)
         {
@@ -2054,6 +2132,7 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
             var agentReq = new AgentRunRequest(request.TrialId, "eval-1", [], request.Task.Prompt, 6);
             var sb = new StringBuilder();
             var outcome = AgentRunOutcome.Failed;
+            IReadOnlyList<HarnessCheckResult> hostChecks;
             IReadOnlyList<HarnessCheckResult> checks;
             Stopwatch sw;
 
@@ -2069,9 +2148,10 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                         if (ev is AgentEvent.TextDelta d) sb.Append(d.Text);
                         if (ev is AgentEvent.RunFinished f) outcome = f.Outcome;
                     }
-                    var comp = await pinned.EvaluateCompletionWithPluginAsync(loaded, agentReq, outcome, sb.ToString(), [], ct).ConfigureAwait(false);
+                    hostChecks = await BuildHostChecksAsync(request.Task, sb.ToString(), outcome, request.TrialId, ct).ConfigureAwait(false);
+                    var comp = await pinned.EvaluateCompletionWithPluginAsync(loaded, agentReq, outcome, sb.ToString(), hostChecks, ct).ConfigureAwait(false);
                     sw.Stop();
-                    checks = FillRequiredChecks(pinned.Completion.RequiredChecks, comp.Checks, request.TrialId);
+                    checks = FillRequiredChecks(pinned.Completion.RequiredChecks, MergeAuthoritativeHostChecks(hostChecks, comp.Checks), request.TrialId);
                 }
                 else
                 {
@@ -2085,9 +2165,10 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                         if (ev is AgentEvent.TextDelta d) sb.Append(d.Text);
                         if (ev is AgentEvent.RunFinished f) outcome = f.Outcome;
                     }
-                    var comp = await pinned.EvaluateCompletionWithIsolatedPluginAsync(isolated, agentReq, outcome, sb.ToString(), [], ct).ConfigureAwait(false);
+                    hostChecks = await BuildHostChecksAsync(request.Task, sb.ToString(), outcome, request.TrialId, ct).ConfigureAwait(false);
+                    var comp = await pinned.EvaluateCompletionWithIsolatedPluginAsync(isolated, agentReq, outcome, sb.ToString(), hostChecks, ct).ConfigureAwait(false);
                     sw.Stop();
-                    checks = FillRequiredChecks(pinned.Completion.RequiredChecks, comp.Checks, request.TrialId);
+                    checks = FillRequiredChecks(pinned.Completion.RequiredChecks, MergeAuthoritativeHostChecks(hostChecks, comp.Checks), request.TrialId);
                 }
             }
             else
@@ -2099,17 +2180,147 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                     if (ev is AgentEvent.TextDelta d) sb.Append(d.Text);
                     if (ev is AgentEvent.RunFinished f) outcome = f.Outcome;
                 }
+                hostChecks = await BuildHostChecksAsync(request.Task, sb.ToString(), outcome, request.TrialId, ct).ConfigureAwait(false);
                 sw.Stop();
-                checks = FillRequiredChecks(pinned.Completion.RequiredChecks, [], request.TrialId);
+                checks = FillRequiredChecks(pinned.Completion.RequiredChecks, hostChecks, request.TrialId);
             }
 
-            var allPassed = outcome == AgentRunOutcome.Completed && checks.All(c => c.Passed);
+            var hostPassed = hostChecks.All(c => c.Passed);
+            var allPassed = outcome == AgentRunOutcome.Completed && hostPassed && checks.All(c => c.Passed);
             if (outcome != AgentRunOutcome.Completed && checks.All(c => c.Passed))
                 checks = [.. checks, new HarnessCheckResult("run_completed", false, request.TrialId)];
-            var quality = checks.Count == 0 ? (allPassed ? 1m : 0m) : (decimal)checks.Count(c => c.Passed) / checks.Count;
+            var quality = !hostPassed
+                ? 0m
+                : (checks.Count == 0 ? (allPassed ? 1m : 0m) : (decimal)checks.Count(c => c.Passed) / checks.Count);
             var metrics = new HarnessTaskMetrics(quality, Math.Max(0.050m, (decimal)sw.Elapsed.TotalSeconds),
                 new HarnessResourceUsage(Math.Max(1L, metering.TotalTokens), 0m, "USD"));
             return new HarnessTaskEvaluation(true, allPassed, checks, metrics, allPassed ? "ok" : "failed", request.TrialId);
+        }
+
+        private async Task<IReadOnlyList<HarnessCheckResult>> BuildHostChecksAsync(
+            HarnessEvaluationTask task, string output, AgentRunOutcome outcome, string evidenceId, CancellationToken ct)
+        {
+            var results = new List<HarnessCheckResult>();
+            taskSpecs.TryGetValue(task.Id, out var spec);
+            if (spec is not null)
+            {
+                if (!string.IsNullOrEmpty(spec.ExpectedExact))
+                    results.Add(new("host_expected_exact", string.Equals(output.Trim(), spec.ExpectedExact.Trim(), StringComparison.Ordinal), evidenceId));
+                if (!string.IsNullOrEmpty(spec.ExpectedSubstring))
+                    results.Add(new("host_expected_substring", output.Contains(spec.ExpectedSubstring, StringComparison.Ordinal), evidenceId));
+                if (!string.IsNullOrEmpty(spec.ExpectedRegex))
+                {
+                    bool matched;
+                    try { matched = Regex.IsMatch(output, spec.ExpectedRegex, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1)); }
+                    catch { matched = false; }
+                    results.Add(new("host_expected_regex", matched, evidenceId));
+                }
+                if (!string.IsNullOrEmpty(spec.ExpectedJson))
+                {
+                    var graded = new HarnessRubric("json", true, []).Grade(spec.ExpectedJson, output.Trim(), evidenceId);
+                    results.Add(new("host_expected_json", graded.All(c => c.Passed), evidenceId));
+                }
+                if (!string.IsNullOrWhiteSpace(spec.CheckCommand))
+                {
+                    var passed = await RunHostCheckCommandAsync(spec, output, outcome, ct).ConfigureAwait(false);
+                    results.Add(new("host_check_command", passed, evidenceId));
+                }
+            }
+            if (results.Count == 0 && HarnessJsonTasks.Recognize(task.Prompt) is { } jsonExample)
+            {
+                var graded = new HarnessRubric("json", true, []).Grade(jsonExample.Reference, output.Trim(), evidenceId);
+                results.Add(new("host_json_reference", graded.All(c => c.Passed), evidenceId));
+            }
+            return results;
+        }
+
+        private static async Task<bool> RunHostCheckCommandAsync(
+            LocalEvaluationTaskItem spec, string output, AgentRunOutcome outcome, CancellationToken ct)
+        {
+            var parts = SplitEvalCommandLine(spec.CheckCommand!);
+            if (parts.Count == 0) return false;
+            var tempOutput = Path.Combine(Path.GetTempPath(), $"dougong-desktop-eval-out-{Guid.NewGuid():N}.txt");
+            try
+            {
+                await File.WriteAllTextAsync(tempOutput, output, Encoding.UTF8, ct).ConfigureAwait(false);
+                var psi = new ProcessStartInfo(parts[0])
+                {
+                    WorkingDirectory = string.IsNullOrWhiteSpace(spec.WorkingDirectory) ? Environment.CurrentDirectory : Path.GetFullPath(spec.WorkingDirectory),
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false
+                };
+                foreach (var a in parts.Skip(1)) psi.ArgumentList.Add(a);
+                foreach (var key in psi.Environment.Keys.ToArray())
+                {
+                    if (key.StartsWith("DOUGONG_PROVIDER", StringComparison.OrdinalIgnoreCase)
+                        || key.EndsWith("_API_KEY", StringComparison.OrdinalIgnoreCase)
+                        || key.StartsWith("DOTNET_STARTUP_HOOKS", StringComparison.OrdinalIgnoreCase)
+                        || key.StartsWith("CORECLR_PROFILER", StringComparison.OrdinalIgnoreCase)
+                        || key.StartsWith("COR_PROFILER", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "LD_PRELOAD", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(key, "DYLD_INSERT_LIBRARIES", StringComparison.OrdinalIgnoreCase))
+                        psi.Environment.Remove(key);
+                }
+                psi.Environment["DOUGONG_EVAL_TASK_ID"] = spec.Id;
+                psi.Environment["DOUGONG_EVAL_OUTCOME"] = outcome.ToString();
+                psi.Environment["DOUGONG_EVAL_OUTPUT_FILE"] = tempOutput;
+
+                using var proc = Process.Start(psi);
+                if (proc is null) return false;
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                try
+                {
+                    var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeout.Token);
+                    var stderrTask = proc.StandardError.ReadToEndAsync(timeout.Token);
+                    await proc.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                    await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+                    return proc.ExitCode == 0;
+                }
+                catch
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    return false;
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(tempOutput)) File.Delete(tempOutput); } catch { }
+            }
+        }
+
+        private static List<string> SplitEvalCommandLine(string command)
+        {
+            var parts = new List<string>();
+            var current = new StringBuilder();
+            var inQuote = false;
+            foreach (var ch in command)
+            {
+                if (ch == '"') { inQuote = !inQuote; continue; }
+                if (char.IsWhiteSpace(ch) && !inQuote)
+                {
+                    if (current.Length > 0) { parts.Add(current.ToString()); current.Clear(); }
+                    continue;
+                }
+                current.Append(ch);
+            }
+            if (current.Length > 0) parts.Add(current.ToString());
+            return parts;
+        }
+
+        private static IReadOnlyList<HarnessCheckResult> MergeAuthoritativeHostChecks(
+            IReadOnlyList<HarnessCheckResult> hostChecks, IReadOnlyList<HarnessCheckResult> pluginChecks)
+        {
+            var hostNames = hostChecks.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+            var merged = new List<HarnessCheckResult>(hostChecks.Count + pluginChecks.Count);
+            merged.AddRange(hostChecks);
+            foreach (var check in pluginChecks)
+            {
+                if (!hostNames.Contains(check.Name) && !check.Name.StartsWith("host_", StringComparison.Ordinal))
+                    merged.Add(check);
+            }
+            return merged;
         }
 
         private static IReadOnlyList<HarnessCheckResult> FillRequiredChecks(

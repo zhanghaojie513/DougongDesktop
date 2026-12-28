@@ -3369,6 +3369,35 @@ internal static class ToolChecks
         if (!string.IsNullOrWhiteSpace(recoveredCluster.Error) || File.Exists(Path.Combine(stuckClusterDir, "claim.json")))
             return $"recover-cluster 未归档中断认领：{recoveredCluster.Error}";
 
+        // 审批基线一致性校验：候选基于旧基线（uninitBaseVer）评测，若活动基线已切换为另一版本，审批必须 fail-closed 拒绝！
+        var altActive = new HarnessBundle("uninit-app-bundle", [
+            new HarnessAssetChange(HarnessAssetKind.SystemPrompt, "main", "v3 newer active"),
+            new HarnessAssetChange(HarnessAssetKind.ContextPolicy, "context", ctxPolicy),
+            new HarnessAssetChange(HarnessAssetKind.ToolPolicy, "tools", toolPolicy),
+            new HarnessAssetChange(HarnessAssetKind.CompletionCheck, "completion", completionPolicy),
+        ]);
+        var altActiveVer = await monitor.BundleStore.ImportAsync(altActive, CancellationToken.None);
+        var curInitAct = await monitor.BundleStore.GetActiveAsync("uninit-app-bundle", CancellationToken.None);
+        await monitor.BundleStore.ActivateAsync(altActiveVer, curInitAct!.Revision, "advance active baseline", CancellationToken.None);
+        await monitor.RegisterValidatedCandidateAsync(
+            "camp-stale-baseline",
+            uninitCandVer,
+            new HarnessEvolutionResult("run-stale-1", HarnessEvolutionOutcome.ValidatedCandidate, uninitBaseVer, uninitCandVer, 4, 1, 100, 0m, "evaluated on old base"),
+            ct: CancellationToken.None);
+        var staleRejected = await monitor.ReviewAsync(17, new ReviewHarnessCommand
+        {
+            RequestId = "r-stale",
+            Action = "approve-activate",
+            TargetId = "uninit-app-bundle",
+            VersionHash = uninitCandVer.ContentHash,
+            Reason = "attempt approving stale candidate",
+        });
+        if (string.IsNullOrWhiteSpace(staleRejected.Error) || !staleRejected.Error.Contains("基线已变更", StringComparison.Ordinal))
+            return $"approve-activate 未拦截陈旧基线候选：{staleRejected.Error}";
+        var stillAltActive = await monitor.BundleStore.GetActiveAsync("uninit-app-bundle", CancellationToken.None);
+        if (stillAltActive?.Version != altActiveVer)
+            return "陈旧基线候选绕过了激活门禁并覆盖了较新活动版本";
+
         return null;
     }
 
