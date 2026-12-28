@@ -189,6 +189,16 @@ public sealed partial class ManagementPage
                 var name = bundle.Name;
                 var hash = bundle.ContentHash;
                 var rowActions = new List<Node>();
+                if (bundle.CanEvaluate && bundle.NeedsBaselineInit)
+                {
+                    rowActions.Add(Btn("初始化基线", () => RequestHarnessReview("init-bundle", name, reason: Get("harness-reason")),
+                        "harness-init-bundle", primary: true, disabled: Busy || !Model.Connected));
+                }
+                if (bundle.CanEvaluate)
+                {
+                    rowActions.Add(Btn("运行留出集配对评测", () => RequestHarnessReview("evaluate-candidate", name, hash, Get("harness-reason")),
+                        "harness-evaluate", primary: !bundle.NeedsBaselineInit, disabled: Busy || !Model.Connected || bundle.NeedsBaselineInit));
+                }
                 if (bundle.CanActivate)
                 {
                     rowActions.Add(Btn("批准并激活（宿主门禁）", () => RequestHarnessReview("approve-activate", name, hash, Get("harness-reason")),
@@ -199,12 +209,24 @@ public sealed partial class ManagementPage
                     rowActions.Add(Btn("回滚上一版", () => RequestHarnessReview("rollback-bundle", name, hash, Get("harness-reason")),
                         "harness-rollback", disabled: Busy || !Model.Connected, danger: true));
                 }
+                var badgeVariant = bundle.IsActive
+                    ? BadgeVariant.Success
+                    : (bundle.CanActivate || bundle.CanEvaluate)
+                        ? BadgeVariant.Warning
+                        : BadgeVariant.Secondary;
+                var badgeLabel = bundle.IsActive
+                    ? $"活动 · Rev #{bundle.ActiveRevision}"
+                    : bundle.CanActivate
+                        ? "待审批候选"
+                        : bundle.CanEvaluate
+                            ? "待补评测制品"
+                            : "历史快照";
                 var detail = new List<Node>
                 {
-                    Row(new Badge { Variant = bundle.IsActive ? BadgeVariant.Success : bundle.CanActivate ? BadgeVariant.Warning : BadgeVariant.Secondary,
-                            Children = [new Text(bundle.IsActive ? $"活动 · Rev #{bundle.ActiveRevision}" : bundle.CanActivate ? "待审批候选" : "历史快照")] },
+                    Row(new Badge { Variant = badgeVariant, Children = [new Text(badgeLabel)] },
                         Note($"{name} · {hash[..Math.Min(12, hash.Length)]} · {bundle.ByteLength} B")),
                     Note($"扩展契约：{bundle.ExtensionContract ?? "无"}" +
+                        (bundle.EvaluationStatus is { Length: > 0 } es ? $" · 评测：{es}" : "") +
                         (bundle.ActivationReason is { Length: > 0 } r ? $" · 激活理由：{r}" : "") +
                         (bundle.CandidateCampaignId is { Length: > 0 } cid ? $" · 演练 {cid}" : ""))
                 };

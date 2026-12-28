@@ -3858,7 +3858,9 @@ void CheckAuditRegressions()
         Bundles =
         [
             new("desktop-ext", "candidate-hash-01", 2048, false, 1, null, null, "agent-plugin.v1",
-                "pkg-hash-01", true, true, "camp-01")
+                "pkg-hash-01", true, true, "camp-01"),
+            new("uninit-ext", "review-hash-02", 1024, false, 0, null, null, "agent-plugin.v1",
+                "pkg-hash-02", false, false, "camp-02", CanEvaluate: true, NeedsBaselineInit: true, EvaluationStatus: "IncompleteEvaluation")
         ],
         ActivePlugins =
         [
@@ -3869,9 +3871,51 @@ void CheckAuditRegressions()
         Message = "已加载 Auto Harness 状态。",
     });
     Frame();
-    Check(HasText("cluster-demo") && HasText("tool-failure") && HasText("demo-harness-plugin") && HasText("desktop-ext"),
-        "Auto Harness console did not render work order, active agent-plugin.v1, and candidate bundle");
+    Check(HasText("cluster-demo") && HasText("tool-failure") && HasText("demo-harness-plugin") && HasText("desktop-ext") && HasText("待补评测制品"),
+        "Auto Harness console did not render work order, active agent-plugin.v1, review artifact, and candidate bundle");
     Fill("harness-reason", "审阅通过，允许激活候选能力包");
+    Press("harness-init-bundle");
+    var initCmd = restoredCommands.OfType<ReviewHarnessCommand>().Last();
+    Check(initCmd is { Action: "init-bundle", TargetId: "uninit-ext" }
+        && initCmd.Reason == "审阅通过，允许激活候选能力包",
+        $"Auto Harness init-bundle command mismatch: {initCmd}");
+    reopenedWorkspace.Apply(new HarnessOverviewEvent
+    {
+        Sequence = 323,
+        RequestId = initCmd.RequestId,
+        Enabled = true,
+        State = "monitoring",
+        ActivationGate = "host-approval-required",
+        ExtensionContract = "agent-plugin.v1",
+        Bundles =
+        [
+            new("desktop-ext", "candidate-hash-01", 2048, false, 1, null, null, "agent-plugin.v1",
+                "pkg-hash-01", true, true, "camp-01"),
+            new("uninit-ext", "review-hash-02", 1024, false, 1, null, null, "agent-plugin.v1",
+                "pkg-hash-02", false, false, "camp-02", CanEvaluate: true, NeedsBaselineInit: false, EvaluationStatus: "IncompleteEvaluation")
+        ],
+    });
+    Frame();
+    Press("harness-evaluate");
+    var evalCmd = restoredCommands.OfType<ReviewHarnessCommand>().Last();
+    Check(evalCmd is { Action: "evaluate-candidate", TargetId: "uninit-ext", VersionHash: "review-hash-02" }
+        && evalCmd.Reason == "审阅通过，允许激活候选能力包",
+        $"Auto Harness evaluate-candidate command mismatch: {evalCmd}");
+    reopenedWorkspace.Apply(new HarnessOverviewEvent
+    {
+        Sequence = 324,
+        RequestId = evalCmd.RequestId,
+        Enabled = true,
+        State = "monitoring",
+        ActivationGate = "host-approval-required",
+        ExtensionContract = "agent-plugin.v1",
+        Bundles =
+        [
+            new("desktop-ext", "candidate-hash-01", 2048, false, 1, null, null, "agent-plugin.v1",
+                "pkg-hash-01", true, true, "camp-01")
+        ],
+    });
+    Frame();
     Press("harness-approve");
     var approveCmd = restoredCommands.OfType<ReviewHarnessCommand>().Last();
     Check(approveCmd is { Action: "approve-activate", TargetId: "desktop-ext", VersionHash: "candidate-hash-01" }

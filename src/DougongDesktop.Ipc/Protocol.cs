@@ -1663,10 +1663,10 @@ public sealed record CuaStatusEvent : ServerEvent
 /// <summary>只读查询 Auto Harness 调度统计、待审脱敏工单、能力包与已加载 agent-plugin.v1 状态（判别器 <c>harness/overview</c>）。</summary>
 public sealed record GetHarnessOverviewCommand : ClientCommand;
 
-/// <summary>显式人工审阅操作：运行调度、切换语义诊断、拒绝工单、批准并经宿主门禁激活、回滚能力包、发起演练或提交 Draft PR（判别器 <c>harness/review</c>）。</summary>
+/// <summary>显式人工审阅操作：运行调度、切换语义诊断、初始化基线、评测候选、拒绝工单、批准并经宿主门禁激活、回滚能力包、恢复中断认领、发起演练或提交 Draft PR（判别器 <c>harness/review</c>）。</summary>
 public sealed record ReviewHarnessCommand : ClientCommand
 {
-    /// <summary><c>run-intake</c> | <c>toggle-semantic-diagnosis</c> | <c>approve-activate</c> | <c>reject-work-order</c> | <c>rollback-bundle</c> | <c>launch-campaign</c> | <c>deliver-pr</c>。</summary>
+    /// <summary><c>run-intake</c> | <c>toggle-semantic-diagnosis</c> | <c>init-bundle</c> | <c>evaluate-candidate</c> | <c>approve-activate</c> | <c>reject-work-order</c> | <c>rollback-bundle</c> | <c>recover-cluster</c> | <c>launch-campaign</c> | <c>deliver-pr</c>。</summary>
     public required string Action { get; init; }
     public string? TargetId { get; init; }
     public string? VersionHash { get; init; }
@@ -1727,7 +1727,10 @@ public sealed record HarnessBundleInfo(
     string? ExtensionPackageHash,
     bool HasPreviousVersion,
     bool CanActivate,
-    string? CandidateCampaignId);
+    string? CandidateCampaignId,
+    bool CanEvaluate = false,
+    bool NeedsBaselineInit = false,
+    string? EvaluationStatus = null);
 
 /// <summary>一个已在会话运行时挂载的 <c>agent-plugin.v1</c> 插件实例摘要（默认进程外 Worker 隔离）。</summary>
 public sealed record HarnessActivePluginInfo(
