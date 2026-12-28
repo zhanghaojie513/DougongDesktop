@@ -3000,8 +3000,16 @@ internal static class ToolChecks
             new HarnessAssetChange(HarnessAssetKind.ExecutionExtension, "execution", extJson),
         ]);
         var candidateVersion = await monitor.BundleStore.ImportAsync(candidateBundle, CancellationToken.None);
+        static async Task SeedDesktopRunJournalAsync(string harnessRootDir, HarnessEvolutionResult ev, System.Text.Json.JsonSerializerOptions opt)
+        {
+            var dir = Path.Combine(harnessRootDir, "bundles", "runs", ev.RunId);
+            Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(Path.Combine(dir, "journal.json"), System.Text.Json.JsonSerializer.Serialize(new { result = ev }, opt));
+        }
+
+        var probeRunId = Guid.NewGuid().ToString("N");
         var evaluation = new HarnessEvolutionResult(
-            "run-probe-1",
+            probeRunId,
             HarnessEvolutionOutcome.ValidatedCandidate,
             baseVersion,
             candidateVersion,
@@ -3010,6 +3018,7 @@ internal static class ToolChecks
             KnownTokens: 1200,
             KnownCost: 0.01m,
             Reason: "validated");
+        await SeedDesktopRunJournalAsync(monitor.RootDirectory, evaluation, webJson);
         await monitor.RegisterValidatedCandidateAsync("camp-probe-1", candidateVersion, evaluation, ct: CancellationToken.None);
 
         // 未批准前不应加载候选 agent-plugin.v1，但已激活基线 bundle 的 SystemPrompt 必须被挂载
@@ -3369,7 +3378,7 @@ internal static class ToolChecks
         if (!string.IsNullOrWhiteSpace(recoveredCluster.Error) || File.Exists(Path.Combine(stuckClusterDir, "claim.json")))
             return $"recover-cluster 未归档中断认领：{recoveredCluster.Error}";
 
-        // 审批基线一致性校验：候选基于旧基线（uninitBaseVer）评测，若活动基线已切换为另一版本，审批必须 fail-closed 拒绝！
+        // 审批基线一致性、RunId 规范性与 journal 一致性对抗校验
         var altActive = new HarnessBundle("uninit-app-bundle", [
             new HarnessAssetChange(HarnessAssetKind.SystemPrompt, "main", "v3 newer active"),
             new HarnessAssetChange(HarnessAssetKind.ContextPolicy, "context", ctxPolicy),
@@ -3379,12 +3388,44 @@ internal static class ToolChecks
         var altActiveVer = await monitor.BundleStore.ImportAsync(altActive, CancellationToken.None);
         var curInitAct = await monitor.BundleStore.GetActiveAsync("uninit-app-bundle", CancellationToken.None);
         await monitor.BundleStore.ActivateAsync(altActiveVer, curInitAct!.Revision, "advance active baseline", CancellationToken.None);
-        await monitor.RegisterValidatedCandidateAsync(
-            "camp-stale-baseline",
-            uninitCandVer,
-            new HarnessEvolutionResult("run-stale-1", HarnessEvolutionOutcome.ValidatedCandidate, uninitBaseVer, uninitCandVer, 4, 1, 100, 0m, "evaluated on old base"),
-            ct: CancellationToken.None);
-        var staleRejected = await monitor.ReviewAsync(17, new ReviewHarnessCommand
+
+        // (a) 伪造 journal（journal 记录 ValidationRejected，但候选文件宣称 ValidatedCandidate）必须被拒绝！
+        var tamperedRunId = Guid.NewGuid().ToString("N");
+        var journalRejected = new HarnessEvolutionResult(tamperedRunId, HarnessEvolutionOutcome.ValidationRejected, altActiveVer, uninitCandVer, 4, 1, 100, 0m, "rejected");
+        await SeedDesktopRunJournalAsync(monitor.RootDirectory, journalRejected, webJson);
+        var forgedValidated = journalRejected with { Outcome = HarnessEvolutionOutcome.ValidatedCandidate, Reason = "forged" };
+        await monitor.RegisterValidatedCandidateAsync("camp-tampered-journal", uninitCandVer, forgedValidated, ct: CancellationToken.None);
+        var tamperedRejected = await monitor.ReviewAsync(17, new ReviewHarnessCommand
+        {
+            RequestId = "r-tampered",
+            Action = "approve-activate",
+            TargetId = "uninit-app-bundle",
+            VersionHash = uninitCandVer.ContentHash,
+            Reason = "attempt approving tampered journal candidate",
+        });
+        if (string.IsNullOrWhiteSpace(tamperedRejected.Error) || !tamperedRejected.Error.Contains("journal.json", StringComparison.Ordinal))
+            return $"approve-activate 未拦截伪造 journal 候选：{tamperedRejected.Error}";
+
+        // (b) 带连字符 GUID（非规范 32 位 N 格式）必须被拒绝！
+        var hyphenEval = new HarnessEvolutionResult(Guid.NewGuid().ToString("D"), HarnessEvolutionOutcome.ValidatedCandidate, altActiveVer, uninitCandVer, 4, 1, 100, 0m, "hyphenated");
+        await monitor.RegisterValidatedCandidateAsync("camp-hyphen", uninitCandVer, hyphenEval, ct: CancellationToken.None);
+        var hyphenRejected = await monitor.ReviewAsync(18, new ReviewHarnessCommand
+        {
+            RequestId = "r-hyphen",
+            Action = "approve-activate",
+            TargetId = "uninit-app-bundle",
+            VersionHash = uninitCandVer.ContentHash,
+            Reason = "attempt approving hyphenated RunId candidate",
+        });
+        if (string.IsNullOrWhiteSpace(hyphenRejected.Error) || !hyphenRejected.Error.Contains("RunId", StringComparison.Ordinal))
+            return $"approve-activate 未拦截带连字符 RunId 绕过：{hyphenRejected.Error}";
+
+        // (c) 有效 journal 但基于旧基线（uninitBaseVer）评测，当前已切换为 altActiveVer，必须被拒绝！
+        var staleRunId = Guid.NewGuid().ToString("N");
+        var staleEval = new HarnessEvolutionResult(staleRunId, HarnessEvolutionOutcome.ValidatedCandidate, uninitBaseVer, uninitCandVer, 4, 1, 100, 0m, "evaluated on old base");
+        await SeedDesktopRunJournalAsync(monitor.RootDirectory, staleEval, webJson);
+        await monitor.RegisterValidatedCandidateAsync("camp-stale-baseline", uninitCandVer, staleEval, ct: CancellationToken.None);
+        var staleRejected = await monitor.ReviewAsync(19, new ReviewHarnessCommand
         {
             RequestId = "r-stale",
             Action = "approve-activate",
@@ -3396,7 +3437,7 @@ internal static class ToolChecks
             return $"approve-activate 未拦截陈旧基线候选：{staleRejected.Error}";
         var stillAltActive = await monitor.BundleStore.GetActiveAsync("uninit-app-bundle", CancellationToken.None);
         if (stillAltActive?.Version != altActiveVer)
-            return "陈旧基线候选绕过了激活门禁并覆盖了较新活动版本";
+            return "陈旧基线或伪造 journal 候选绕过了激活门禁并覆盖了较新活动版本";
 
         return null;
     }

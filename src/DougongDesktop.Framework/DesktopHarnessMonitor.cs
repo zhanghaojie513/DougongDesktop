@@ -1406,10 +1406,18 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
 
                     var devTasks = devItems.Select(t => new HarnessEvaluationTask(t.Id, t.Prompt)).ToArray();
                     var valTasks = valItems.Select(t => new HarnessEvaluationTask(t.Id, t.Prompt)).ToArray();
-                    // Proposal/campaign-independent holdout identity: content-addressed by bundle + prompt so different campaigns
+                    static string NormalizeEvalPrompt(string p) => p.ReplaceLineEndings("\n").Trim();
+                    var devPromptSet = devTasks.Select(t => NormalizeEvalPrompt(t.Prompt)).ToHashSet(StringComparer.Ordinal);
+                    if (devPromptSet.Count != devTasks.Length)
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            error: "开发集包含重复提示词，请提供互不重叠的独立开发任务。", ct: ct).ConfigureAwait(false);
+                    if (valTasks.Any(t => devPromptSet.Contains(NormalizeEvalPrompt(t.Prompt))))
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            error: "开发集与留出集存在重复提示词（禁止仅改 taskId 复用开发题作为留出题）。", ct: ct).ConfigureAwait(false);
+                    // Proposal/campaign-independent holdout identity: content-addressed by bundle + normalized prompt so different campaigns
                     // or renamed task IDs cannot reuse the same one-time holdout tasks.
                     var holdoutEvidenceIds = valTasks
-                        .Select(t => "holdout-task:" + Key(bundleName + "\n" + t.Prompt.Trim()))
+                        .Select(t => "holdout-task:" + Key(bundleName + "\n" + NormalizeEvalPrompt(t.Prompt)))
                         .ToArray();
                     if (holdoutEvidenceIds.Distinct(StringComparer.Ordinal).Count() != holdoutEvidenceIds.Length)
                         return await GetOverviewAsync(sequence, command.RequestId,
@@ -1540,11 +1548,37 @@ public sealed class DesktopHarnessMonitor : IHarnessLiveObservationSink, IAsyncD
                         await File.ReadAllBytesAsync(candidatePath, ct).ConfigureAwait(false), Json)
                         ?? throw new InvalidDataException("候选评测记录无效。");
 
-                    var currentActive = await _bundleStore.GetActiveAsync(bundleName, ct).ConfigureAwait(false);
-                    if (candidateRecord.Evaluation.Original is { } evaluatedBaseline
-                        && currentActive?.Version != evaluatedBaseline)
+                    if (!Guid.TryParseExact(candidateRecord.Evaluation.RunId, "N", out _))
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            error: "审批门禁拒绝：候选评测记录缺少规范的 32 位 RunId（禁止绕过评测日志激活）。",
+                            ct: ct).ConfigureAwait(false);
+
+                    JsonElement recordedJournal;
+                    try
                     {
-                        var evalHash = evaluatedBaseline.ContentHash[..Math.Min(12, evaluatedBaseline.ContentHash.Length)];
+                        recordedJournal = await _bundleStore.ReadRunJournalAsync(candidateRecord.Evaluation.RunId, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            error: "审批门禁拒绝：未找到对应的评测运行日志（journal.json），禁止绕过真实评测激活。",
+                            ct: ct).ConfigureAwait(false);
+                    }
+
+                    if (!recordedJournal.TryGetProperty("result", out var recordedResultEl)
+                        || JsonSerializer.Deserialize<HarnessEvolutionResult>(recordedResultEl, Json) != candidateRecord.Evaluation)
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            error: "审批门禁拒绝：候选评测记录与 store 中落盘的 journal.json 不一致。",
+                            ct: ct).ConfigureAwait(false);
+
+                    var currentActive = await _bundleStore.GetActiveAsync(bundleName, ct).ConfigureAwait(false);
+                    if (candidateRecord.Evaluation.Original is null)
+                        return await GetOverviewAsync(sequence, command.RequestId,
+                            error: "审批门禁拒绝：候选评测记录缺少基线版本标识。",
+                            ct: ct).ConfigureAwait(false);
+                    if (currentActive?.Version != candidateRecord.Evaluation.Original)
+                    {
+                        var evalHash = candidateRecord.Evaluation.Original.ContentHash[..Math.Min(12, candidateRecord.Evaluation.Original.ContentHash.Length)];
                         var activeHash = currentActive is null
                             ? "none"
                             : currentActive.Version.ContentHash[..Math.Min(12, currentActive.Version.ContentHash.Length)];
