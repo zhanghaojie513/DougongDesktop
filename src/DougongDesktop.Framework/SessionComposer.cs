@@ -1136,77 +1136,84 @@ public sealed class SessionComposer : IDisposable
         var activePresetName = activePreset is not null
             ? AgentPresetStore.FormatDisplayName(activePreset)
             : (!string.IsNullOrWhiteSpace(existingMeta?.AgentPresetName) ? existingMeta!.AgentPresetName : "标准模式");
-        var skillDiscovery = CreateSkillDiscovery(workspace, activePresetId, _nativeAgentExtensions, sessionId);
-        var workingDirectory = new WorkingDirectory(workspace, workspace);
-        IMemoryInjector? memoryInjector = null;
-        try
-        {
-            await EnsureMemoryStoreAsync(cancellationToken).ConfigureAwait(false);
-            memoryInjector = _memoryInjector;
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[framework] 初始化 MemoryStore 失败（不阻塞会话创建）：{ex.Message}");
-        }
-        var planMode = new PlanModeState();
-        var promptBuilder = new SystemPromptBuilder();
-        promptBuilder.Add(new WorkspaceSection());
-        promptBuilder.Add(new WorkspaceInstructionsSection());
-        promptBuilder.Add(new FileToolPolicySection());
-        promptBuilder.Add(new TimeContextPromptSection());
-        promptBuilder.Add(new PlanModePromptSection(planMode));
-        if (activePreset is { SystemPrompt: { Length: > 0 } })
-            promptBuilder.Add(new AgentPresetPromptSection(activePreset.Name, activePreset.SystemPrompt));
-        var activePlugins = BuiltInPluginsConfigStore.Current;
-        if (activePlugins.SubagentAllowModelSelection && activePlugins.SubagentAllowedModels is { Count: > 0 })
-            promptBuilder.Add(new SubagentModelPolicyPromptSection(activePlugins.SubagentDefaultModel, activePlugins.SubagentAllowedModels));
-        var isMinimalPreset = string.Equals(activePresetId, "builtin-minimal", StringComparison.OrdinalIgnoreCase);
-        promptBuilder.Add(new AgentTeamPromptSection(
-            subagentAvailableProvider: () =>
-                !isMinimalPreset
-                && (BuiltInPluginsConfigStore.Current.SubagentMaxDepth ?? BuiltInPluginsConfigStore.DefaultSubagentMaxDepth) > 0));
-        promptBuilder.Add(new ExperimentalPluginsPromptSection());
-        if (_dshSidecar is not null)
-            promptBuilder.Add(new DshSidecarPromptSection(_dshSidecar, sessionId, workspace));
-        foreach (var nativeSection in _nativeAgentExtensions.CreatePromptSectionsForSession(sessionId, workspace))
-            promptBuilder.Add(nativeSection);
-
-        // 实验性插件「自动授权审查」：在审批链外层挂载安全审查包装器（关闭时直通原审批器，开启时高风险仍回退人工审批）
-        IToolApprover effectiveApprover = new AutoReviewToolApprover(
-            approver,
-            () => BuiltInPluginsConfigStore.IsExperimentalEnabled("auto-review"));
-
-        PersistentShell? persistentShell = null;
-        if (BuiltInPluginsConfigStore.IsExperimentalEnabled("persistent-terminal"))
-        {
-            var timeoutMs = activePlugins.ShellTimeoutMs ?? BuiltInPluginsConfigStore.DefaultShellTimeoutMs;
-            var maxOut = activePlugins.ShellMaxOutputBytes ?? BuiltInPluginsConfigStore.DefaultShellMaxOutputBytes;
-            persistentShell = new PersistentShell(workspace, TimeSpan.FromMilliseconds(timeoutMs), maxOut);
-        }
-
-        var savedContextPolicy = existingMeta is not null && string.Equals(
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(existingMeta.Workspace)),
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
-            ? existingMeta.ContextPolicy : null;
-        var taskContext = new TaskContextSession(workspace, _projectDecisions, _handoffs, savedContextPolicy);
-
-        // 连接已启用的外部 MCP 服务（stdio / Streamable HTTP & SSE），故障隔离不阻塞会话创建
-        var mcpServers = McpServerConfigStore.Load();
-        McpSessionBridge? mcpBridge = null;
-        if (mcpServers.Any(s => s.Enabled))
-        {
-            mcpBridge = await McpSessionBridge.ConnectAsync(mcpServers, workspace, ct: cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        KernelAgentHost kernelHost;
-        PtcExecutorSession? ptcSession = null;
         var harnessPluginScope = HarnessMonitor is not null
             ? await HarnessMonitor.AttachActivePluginsAsync(sessionId, cancellationToken).ConfigureAwait(false)
             : null;
+        PersistentShell? persistentShell = null;
+        McpSessionBridge? mcpBridge = null;
+        PtcExecutorSession? ptcSession = null;
+        KernelAgentHost kernelHost;
+        TaskContextSession taskContext;
         try
         {
+            var skillDiscovery = CreateSkillDiscovery(
+                workspace, activePresetId, _nativeAgentExtensions, sessionId, harnessPluginScope?.SkillRootDirectories);
+            var workingDirectory = new WorkingDirectory(workspace, workspace);
+            IMemoryInjector? memoryInjector = null;
+            try
+            {
+                await EnsureMemoryStoreAsync(cancellationToken).ConfigureAwait(false);
+                memoryInjector = _memoryInjector;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[framework] 初始化 MemoryStore 失败（不阻塞会话创建）：{ex.Message}");
+            }
+            var planMode = new PlanModeState();
+            var promptBuilder = new SystemPromptBuilder();
+            promptBuilder.Add(new WorkspaceSection());
+            promptBuilder.Add(new WorkspaceInstructionsSection());
+            promptBuilder.Add(new FileToolPolicySection());
+            promptBuilder.Add(new TimeContextPromptSection());
+            promptBuilder.Add(new PlanModePromptSection(planMode));
+            if (activePreset is { SystemPrompt: { Length: > 0 } })
+                promptBuilder.Add(new AgentPresetPromptSection(activePreset.Name, activePreset.SystemPrompt));
+            var activePlugins = BuiltInPluginsConfigStore.Current;
+            if (activePlugins.SubagentAllowModelSelection && activePlugins.SubagentAllowedModels is { Count: > 0 })
+                promptBuilder.Add(new SubagentModelPolicyPromptSection(activePlugins.SubagentDefaultModel, activePlugins.SubagentAllowedModels));
+            var isMinimalPreset = string.Equals(activePresetId, "builtin-minimal", StringComparison.OrdinalIgnoreCase);
+            promptBuilder.Add(new AgentTeamPromptSection(
+                subagentAvailableProvider: () =>
+                    !isMinimalPreset
+                    && (BuiltInPluginsConfigStore.Current.SubagentMaxDepth ?? BuiltInPluginsConfigStore.DefaultSubagentMaxDepth) > 0));
+            promptBuilder.Add(new ExperimentalPluginsPromptSection());
+            if (_dshSidecar is not null)
+                promptBuilder.Add(new DshSidecarPromptSection(_dshSidecar, sessionId, workspace));
+            foreach (var nativeSection in _nativeAgentExtensions.CreatePromptSectionsForSession(sessionId, workspace))
+                promptBuilder.Add(nativeSection);
+            if (harnessPluginScope is not null)
+            {
+                foreach (var harnessSection in harnessPluginScope.CreatePromptSections())
+                    promptBuilder.Add(harnessSection);
+            }
+
+            // 实验性插件「自动授权审查」：在审批链外层挂载安全审查包装器（关闭时直通原审批器，开启时高风险仍回退人工审批）
+            IToolApprover effectiveApprover = new AutoReviewToolApprover(
+                approver,
+                () => BuiltInPluginsConfigStore.IsExperimentalEnabled("auto-review"));
+
+            if (BuiltInPluginsConfigStore.IsExperimentalEnabled("persistent-terminal"))
+            {
+                var timeoutMs = activePlugins.ShellTimeoutMs ?? BuiltInPluginsConfigStore.DefaultShellTimeoutMs;
+                var maxOut = activePlugins.ShellMaxOutputBytes ?? BuiltInPluginsConfigStore.DefaultShellMaxOutputBytes;
+                persistentShell = new PersistentShell(workspace, TimeSpan.FromMilliseconds(timeoutMs), maxOut);
+            }
+
+            var savedContextPolicy = existingMeta is not null && string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(existingMeta.Workspace)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                ? existingMeta.ContextPolicy : null;
+            taskContext = new TaskContextSession(workspace, _projectDecisions, _handoffs, savedContextPolicy);
+
+            // 连接已启用的外部 MCP 服务（stdio / Streamable HTTP & SSE），故障隔离不阻塞会话创建
+            var mcpServers = McpServerConfigStore.Load();
+            if (mcpServers.Any(s => s.Enabled))
+            {
+                mcpBridge = await McpSessionBridge.ConnectAsync(mcpServers, workspace, ct: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             kernelHost = await KernelAgentHost.CreateAsync(
                 store,
                 createDispatcher: async (resolvedApprover, resolvedStore, ct) =>
@@ -1676,7 +1683,8 @@ public sealed class SessionComposer : IDisposable
         string workspace,
         string? activePresetId = null,
         NativeAgentExtensionLoader? nativeAgentExtensions = null,
-        string sessionId = "")
+        string sessionId = "",
+        IReadOnlyList<(string Source, string Directory)>? extraSkillRoots = null)
     {
         var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var roots = new List<SkillRoot>();
@@ -1732,6 +1740,15 @@ public sealed class SessionComposer : IDisposable
                 var skillsDir = Path.Combine(pkg.EntryDirectory, "skills");
                 if (Directory.Exists(skillsDir))
                     roots.Add(new SkillRoot(nextRank++, $"nuget:{pkg.PackageId}", skillsDir));
+            }
+        }
+
+        if (extraSkillRoots is { Count: > 0 })
+        {
+            foreach (var (source, path) in extraSkillRoots)
+            {
+                if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+                    roots.Add(new SkillRoot(nextRank++, source, path));
             }
         }
 

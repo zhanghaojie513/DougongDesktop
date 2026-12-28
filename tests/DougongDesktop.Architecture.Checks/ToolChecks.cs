@@ -2971,12 +2971,21 @@ internal static class ToolChecks
             Reason: "validated");
         await monitor.RegisterValidatedCandidateAsync("camp-probe-1", candidateVersion, evaluation, ct: CancellationToken.None);
 
-        // 未批准前不应加载候选 agent-plugin.v1
+        // 未批准前不应加载候选 agent-plugin.v1，但已激活基线 bundle 的 SystemPrompt 必须被挂载
         var beforeApproval = await monitor.AttachActivePluginsAsync("sess-before", CancellationToken.None);
-        if (beforeApproval is not null)
+        if (beforeApproval is null || !beforeApproval.HasPolicyAssets)
+            return "已激活的纯策略基线 bundle 未被 AttachActivePluginsAsync 绑定";
+        try
+        {
+            if (beforeApproval.HasPlugins)
+                return "未激活的候选 agent-plugin.v1 不应被运行时加载";
+            var promptSections = beforeApproval.CreatePromptSections();
+            if (promptSections.Count == 0)
+                return "已激活 bundle 的 SystemPrompt 资产未生成 ISystemPromptSection";
+        }
+        finally
         {
             await beforeApproval.DisposeAsync();
-            return "未激活的候选 agent-plugin.v1 不应被运行时加载";
         }
 
         // 空白理由必须 fail-closed 拒绝
@@ -3081,8 +3090,10 @@ internal static class ToolChecks
         var afterRollback = await monitor.AttachActivePluginsAsync("sess-after-rb", CancellationToken.None);
         if (afterRollback is not null)
         {
+            var stillHasPlugin = afterRollback.HasPlugins;
             await afterRollback.DisposeAsync();
-            return "回滚后新会话仍然加载了已回滚的 agent-plugin.v1";
+            if (stillHasPlugin)
+                return "回滚后新会话仍然加载了已回滚的 agent-plugin.v1";
         }
 
         // 健康窗口：完成检查拒绝是任务裁决，连续 3 次不得把插件当故障回滚；真正的完成检查异常才触发回滚
@@ -3104,10 +3115,17 @@ internal static class ToolChecks
         {
             var failingWrapped = rejectScope.WrapCompletionChecks(new SingleTurnFailingCompletionRuntime());
             var badReq = new AgentRunRequest("sess-reject", "t-bad", [], "hi");
+            var sawRejectionDiag = false;
             for (var i = 0; i < 3; i++)
             {
-                await foreach (var _ in failingWrapped.RunAsync(badReq, CancellationToken.None)) { }
+                await foreach (var ev in failingWrapped.RunAsync(badReq, CancellationToken.None))
+                {
+                    if (ev is AgentEvent.RunFinished rf && rf.Diagnostic is { } d && d.Contains("harness-completion-rejected", StringComparison.Ordinal))
+                        sawRejectionDiag = true;
+                }
             }
+            if (!sawRejectionDiag)
+                return "CompletionCheckedRuntime 未将完成检查拒绝写入 RunFinished.Diagnostic";
         }
         finally
         {
@@ -3215,9 +3233,100 @@ internal static class ToolChecks
         var afterAutoRbScope = await monitor.AttachActivePluginsAsync("sess-after-auto-rb", CancellationToken.None);
         if (afterAutoRbScope is not null)
         {
+            var stillHasPlugin = afterAutoRbScope.HasPlugins;
             await afterAutoRbScope.DisposeAsync();
-            return "健康窗口自动回滚后新会话仍加载了故障插件";
+            if (stillHasPlugin)
+                return "健康窗口自动回滚后新会话仍加载了故障插件";
         }
+
+        // 校验防回滚震荡（tainted version）：刚才自动回滚下线的 candidateVersion 已被标记 tainted，
+        // 若当前 baseVersion 自身再累计 3 轮故障，绝不能反向自动回滚回已故障的 candidateVersion！
+        if (!monitor.IsVersionTainted(candidateVersion.Name, candidateVersion.ContentHash))
+            return "自动回滚后故障版本未被标记为 tainted";
+        // 同轮 3 次重复故障去重：同一 turnSampleKey 连续 3 次上报只计 1 轮，不应触发回滚；3 个不同轮次后触发但因目标 tainted 被抑制
+        for (var k = 0; k < 3; k++)
+            await monitor.RecordPluginHealthAsync(baseVersion.Name, baseVersion.ContentHash, healthy: false, "burst-same-turn", CancellationToken.None, "same-turn-1");
+        await monitor.RecordPluginHealthAsync(baseVersion.Name, baseVersion.ContentHash, healthy: false, "turn-2", CancellationToken.None, "distinct-turn-2");
+        var beforeThirdTurn = await monitor.BundleStore.GetActiveAsync(baseVersion.Name, CancellationToken.None);
+        if (beforeThirdTurn?.Version != baseVersion)
+            return "同轮内重复工具故障未被按轮去重，导致提前误回滚";
+        await monitor.RecordPluginHealthAsync(baseVersion.Name, baseVersion.ContentHash, healthy: false, "turn-3", CancellationToken.None, "distinct-turn-3");
+        var afterSuppressedPingPong = await monitor.BundleStore.GetActiveAsync(baseVersion.Name, CancellationToken.None);
+        if (afterSuppressedPingPong?.Version != baseVersion)
+            return "防回滚震荡失效：自动回滚反向切回了已知 tainted 故障版本";
+
+        // 校验纯 Skill + SystemPrompt 能力包物化、init-bundle + 待补评测状态暴露及 recover-cluster
+        var skillBundle = new HarnessBundle("pure-skill-bundle", [
+            new HarnessAssetChange(HarnessAssetKind.SystemPrompt, "main", "Follow skill rules."),
+            new HarnessAssetChange(HarnessAssetKind.ContextPolicy, "context", ctxPolicy),
+            new HarnessAssetChange(HarnessAssetKind.ToolPolicy, "tools", System.Text.Json.JsonSerializer.Serialize(new HarnessToolPolicy(["skill"]), webJson)),
+            new HarnessAssetChange(HarnessAssetKind.CompletionCheck, "completion", completionPolicy),
+            new HarnessAssetChange(HarnessAssetKind.Skill, "harness-helper", "---\nname: harness-helper\ndescription: helper\n---\nHelper body"),
+        ]);
+        var skillVer = await monitor.BundleStore.ImportAsync(skillBundle, CancellationToken.None);
+        await monitor.BundleStore.ActivateAsync(skillVer, 0, "activate pure skill bundle", CancellationToken.None);
+        string materializedSkillDir;
+        var skillScope = await monitor.AttachActivePluginsAsync("sess-skill-only", CancellationToken.None);
+        if (skillScope is null || skillScope.SkillRootDirectories.Count == 0)
+            return "纯 Skill 激活包未物化 SkillRootDirectories";
+        materializedSkillDir = skillScope.SkillRootDirectories[0].Directory;
+        if (!File.Exists(Path.Combine(materializedSkillDir, "harness-helper", "SKILL.md")))
+            return "纯 Skill 激活包未写出 SKILL.md";
+        await skillScope.DisposeAsync();
+        if (Directory.Exists(materializedSkillDir))
+            return "会话释放后未清理临时物化的 Skill 目录";
+
+        // 待补评测制品状态（CanEvaluate + NeedsBaselineInit）与 init-bundle / recover-cluster 往返校验
+        var uninitBase = new HarnessBundle("uninit-app-bundle", [
+            new HarnessAssetChange(HarnessAssetKind.SystemPrompt, "main", "v1"),
+            new HarnessAssetChange(HarnessAssetKind.ContextPolicy, "context", ctxPolicy),
+            new HarnessAssetChange(HarnessAssetKind.ToolPolicy, "tools", toolPolicy),
+            new HarnessAssetChange(HarnessAssetKind.CompletionCheck, "completion", completionPolicy),
+        ]);
+        var uninitBaseVer = await monitor.BundleStore.ImportAsync(uninitBase, CancellationToken.None);
+        var uninitCand = new HarnessBundle("uninit-app-bundle", [
+            new HarnessAssetChange(HarnessAssetKind.SystemPrompt, "main", "v2 candidate"),
+            new HarnessAssetChange(HarnessAssetKind.ContextPolicy, "context", ctxPolicy),
+            new HarnessAssetChange(HarnessAssetKind.ToolPolicy, "tools", toolPolicy),
+            new HarnessAssetChange(HarnessAssetKind.CompletionCheck, "completion", completionPolicy),
+        ]);
+        var uninitCandVer = await monitor.BundleStore.ImportAsync(uninitCand, CancellationToken.None);
+        await monitor.RegisterValidatedCandidateAsync(
+            "camp-incomplete",
+            uninitCandVer,
+            new HarnessEvolutionResult("run-inc", HarnessEvolutionOutcome.IncompleteEvaluation, uninitBaseVer, uninitCandVer, 0, 1, 10, 0m, "review artifact"),
+            ct: CancellationToken.None);
+
+        var ovBeforeInit = await monitor.GetOverviewAsync(14, "ov-inc-1");
+        var incBundleInfo = ovBeforeInit.Bundles.SingleOrDefault(b => b.Name == "uninit-app-bundle" && b.ContentHash == uninitCandVer.ContentHash);
+        if (incBundleInfo is null || !incBundleInfo.CanEvaluate || !incBundleInfo.NeedsBaselineInit || incBundleInfo.CanActivate)
+            return $"IncompleteEvaluation 制品状态暴露异常：canEval={incBundleInfo?.CanEvaluate}, needsInit={incBundleInfo?.NeedsBaselineInit}, canAct={incBundleInfo?.CanActivate}";
+
+        var afterInit = await monitor.ReviewAsync(15, new ReviewHarnessCommand
+        {
+            RequestId = "r-init",
+            Action = "init-bundle",
+            TargetId = "uninit-app-bundle",
+            Reason = "operator initialized v1 baseline",
+        });
+        if (!string.IsNullOrWhiteSpace(afterInit.Error))
+            return $"init-bundle 失败：{afterInit.Error}";
+        var incAfterInit = afterInit.Bundles.Single(b => b.Name == "uninit-app-bundle" && b.ContentHash == uninitCandVer.ContentHash);
+        if (!incAfterInit.CanEvaluate || incAfterInit.NeedsBaselineInit)
+            return "init-bundle 后 NeedsBaselineInit 未翻转为 false";
+
+        var stuckClusterDir = Path.Combine(monitor.RootDirectory, "clusters", "stuck-c1");
+        Directory.CreateDirectory(stuckClusterDir);
+        await File.WriteAllTextAsync(Path.Combine(stuckClusterDir, "claim.json"), "{\"clusterId\":\"stuck-c1\"}");
+        var recoveredCluster = await monitor.ReviewAsync(16, new ReviewHarnessCommand
+        {
+            RequestId = "r-rec",
+            Action = "recover-cluster",
+            TargetId = "stuck-c1",
+            Reason = "operator reset interrupted claim",
+        });
+        if (!string.IsNullOrWhiteSpace(recoveredCluster.Error) || File.Exists(Path.Combine(stuckClusterDir, "claim.json")))
+            return $"recover-cluster 未归档中断认领：{recoveredCluster.Error}";
 
         return null;
     }

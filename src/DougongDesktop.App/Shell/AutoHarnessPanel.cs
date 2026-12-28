@@ -141,17 +141,30 @@ public sealed class AutoHarnessPanel : UserControl
                 var name = b.Name;
                 var hash = b.ContentHash;
                 var actions = new List<Control>();
+                if (b.CanEvaluate && b.NeedsBaselineInit)
+                    actions.Add(MakeButton("初始化基线", ButtonVariant.Secondary, () => SendReview("init-bundle", name)));
+                if (b.CanEvaluate)
+                    actions.Add(MakeButton("运行留出集配对评测", ButtonVariant.Primary, () => SendReview("evaluate-candidate", name, hash)));
                 if (b.CanActivate)
                     actions.Add(MakeButton("批准并激活（宿主门禁）", ButtonVariant.Primary, () => SendReview("approve-activate", name, hash)));
                 if (b.IsActive && b.HasPreviousVersion)
                     actions.Add(MakeButton("回滚上一版", ButtonVariant.Danger, () => SendReview("rollback-bundle", name, hash)));
+                var stateLabel = b.IsActive
+                    ? $"活动 Rev #{b.ActiveRevision}"
+                    : b.CanActivate
+                        ? "待审批候选"
+                        : b.CanEvaluate
+                            ? "待补评测制品"
+                            : "历史快照";
                 var card = new StackPanel
                 {
                     Spacing = 4,
                     Children =
                     {
-                        Label($"{name} · {(b.IsActive ? $"活动 Rev #{b.ActiveRevision}" : b.CanActivate ? "待审批候选" : "历史快照")} · {hash[..Math.Min(12, hash.Length)]}"),
-                        Muted($"扩展契约：{b.ExtensionContract ?? "无"}" + (b.ActivationReason is { Length: > 0 } ar ? $" · 理由：{ar}" : "")),
+                        Label($"{name} · {stateLabel} · {hash[..Math.Min(12, hash.Length)]}"),
+                        Muted($"扩展契约：{b.ExtensionContract ?? "无"}"
+                            + (b.EvaluationStatus is { Length: > 0 } es ? $" · 评测：{es}" : "")
+                            + (b.ActivationReason is { Length: > 0 } ar ? $" · 理由：{ar}" : "")),
                     },
                 };
                 if (actions.Count > 0) card.Children.Add(Row([..actions]));
