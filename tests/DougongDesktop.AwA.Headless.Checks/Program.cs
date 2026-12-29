@@ -815,7 +815,7 @@ Press("queue-cancel");
 Check(workspace.Current.Queued.Count == 0 && !HasText("队列已暂停"), "Last cancellation left queue UI behind");
 Tab("plan");
 Check(HasText("检查方案"), "The native Dock plan pane did not show the active plan");
-workspace.Apply(new WorkspaceChangedEvent
+var delivery = new WorkspaceChangedEvent
 {
     Sequence = 20, SessionId = "first", Diff = "改动摘要", HasChanges = true,
     Files = [new("changes.txt", WorkspaceFileChangeKind.Modified, 1, 2, UnifiedDiff: "+hello"),
@@ -824,8 +824,49 @@ workspace.Apply(new WorkspaceChangedEvent
             AfterText: "new\n" + string.Concat(Enumerable.Repeat("same\n", 18)) + "z"),
         new("archive.bin", WorkspaceFileChangeKind.Deleted, 456, null, IsBinary: true),
         new("huge.txt", WorkspaceFileChangeKind.Modified, 45, 98, UnifiedDiff: "+partial", Truncated: "只显示部分改动")],
-});
+};
+workspace.Apply(delivery);
 Frame();
+Element DeliveryItem(string path) => Find(e => e.GetAttribute("data-delivery") == path);
+void DeliveryAction(string path, string action) =>
+    Click(Elements(DeliveryItem(path)).First(e => e.HasClass("delivery-" + action)));
+bool HasDelivery() => Elements(host.Root.RootElement).Any(e => e.HasClass("delivery-dismiss"));
+bool DeliveryExpanded(string path) => Elements(DeliveryItem(path)).Any(e => e.HasClass("delivery-patch"));
+Check(HasText("本回合交付 4 个文件（+2 / -2）") && HasText("只显示部分改动") &&
+    !Elements(DeliveryItem("archive.bin")).Any(e => e.HasClass("delivery-preview") || e.HasClass("delivery-toggle") ||
+        e.HasClass("delivery-compare")), "Delivery summary, truncation or deleted binary actions incorrect");
+DeliveryAction("logic.cs", "toggle");
+Check(HasText("-old") && HasText("+new") && HasText("@@ -1 +1 @@") && workspace.Current!.Diff == null,
+    "Inline delivery patch missing or opened Dock");
+DeliveryAction("changes.txt", "toggle");
+Check(DeliveryExpanded("logic.cs") && DeliveryExpanded("changes.txt"), "Expanding a file closed its sibling");
+DeliveryAction("changes.txt", "toggle");
+Check(!DeliveryExpanded("changes.txt") && DeliveryExpanded("logic.cs"), "Collapse changed another patch");
+DeliveryAction("logic.cs", "compare");
+Check(workspace.Current!.Diff?.Path == "logic.cs" && Find(e => e.HasClass("dock-diff-editor")).IsAttached,
+    "Compare did not open Dock diff");
+Press("delivery-dismiss");
+Check(!HasDelivery() && workspace.Current.Diff?.Path == "logic.cs" && workspace.Current.Changes == delivery,
+    "Dismissing the card cleared the Dock");
+workspace.Apply(delivery with { SessionId = "second", Sequence = 21 });
+Frame();
+Check(!HasDelivery(), "Another session revived dismissed card");
+workspace.Apply(delivery with { Sequence = 22 });
+Frame();
+Check(HasDelivery() && !DeliveryExpanded("logic.cs"), "Next delivery kept dismissed or expanded state");
+DeliveryAction("changes.txt", "preview");
+Check(commands.Last() is ReadFileCommand { Path: "changes.txt" }, "Delivery preview path incorrect");
+Reply(new FileReadEvent { Sequence = 22, RequestId = commands.Last().RequestId, Path = "changes.txt", TextContent = "hello" });
+Press("dock-edit-file");
+workspace.FileDraft = "卡片预览不可覆盖草稿";
+Frame();
+var beforeDeliveryPreview = commands.Count;
+DeliveryAction("logic.cs", "preview");
+Check(commands.Count == beforeDeliveryPreview && workspace.FileDraft == "卡片预览不可覆盖草稿",
+    "Delivery preview bypassed dirty file guard");
+Press("dock-close-file");
+Press("dock-discard-file");
+Press("delivery-dismiss");
 Press("session-deliverables");
 void OpenChange(string name) => Click(Find(e => e.HasClass("dock-diff-file") && e.TextContent?.Contains(name) == true));
 OpenChange("logic.cs");
@@ -896,6 +937,14 @@ Check(commands.OfType<OpenSessionCommand>().Count() == opensBeforePalette + 1 &&
 var secondOpen = commands.OfType<OpenSessionCommand>().Last();
 workspace.Apply(OpenReply(secondOpen, "第二会话", "/second", 21));
 Frame();
+Check(HasDelivery(), "Dismissal leaked into the second session");
+DeliveryAction("changes.txt", "toggle");
+workspace.Apply(delivery with { Sequence = 23, SessionId = "second", Files = [delivery.Files![1]] });
+Frame();
+Check(HasText("本回合交付 1 个文件") && !DeliveryExpanded("logic.cs"), "New delivery inherited stale files or expansion");
+workspace.Apply(delivery with { Sequence = 24, SessionId = "second", HasChanges = false, Diff = "", Files = null });
+Frame();
+Check(!HasDelivery(), "Empty change set retained a stale card");
 Check(workspace.Current!.Queued.Count == 0 && !HasText("仅第一会话排队"), "Queue leaked across sessions");
 Check(workspace.Current!.DraftAttachments.Count == 0 && !HasText(dropFile), "Attachments leaked between sessions");
 Check(!HasText("会话用量") && !HasText("用量 33 tok"), "Usage leaked across sessions");
@@ -917,6 +966,7 @@ workspace.Apply(OpenReply(reopen, "第一会话", "/workspace", 22) with
         }])], false, "Test"),
 });
 Frame();
+Check(!HasDelivery() && workspace.Current!.DeliverablesDismissed, "Reopen revived dismissed card");
 Check(HasText("用量 35 tok"), "Reopen failed to restore exact provider total");
 Check(Find(e => e.Id == "dock-plan").IsAttached && HasText("检查方案"), "Dock selection was lost on returning to the first session");
 Check(HasText("仅第一会话排队") && workspace.Current!.Queued.Count == 1, "Paused queue lost on return");
@@ -4195,7 +4245,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: responsive minimap, sticky scopes, monitor heartbeat, file Save As, copy, Markdown source, read-only, find and wrap, decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: inline deliverables, responsive minimap, sticky scopes, monitor heartbeat, file Save As, copy, Markdown source, read-only, find and wrap, decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

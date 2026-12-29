@@ -107,6 +107,10 @@
     {
         <ConversationJobs @key="Session.Id" Model="@Model" Session="@Session" Revision="@Revision" />
     }
+    @if (!Session.DeliverablesDismissed && Session.Changes is { HasChanges: true, Files.Count: > 0 } changes)
+    {
+        <ConversationDeliverables @key="changes" Changes="@changes" Model="@Model" Revision="@Revision" />
+    }
     <ComposerTools Mounted="@ToolsReady" Model="@Model" Session="@Session" Revision="@Revision" OnSkill="InsertSkill" />
     <div class="composer">
         @if (Session.DecisionNotice is { } expired)

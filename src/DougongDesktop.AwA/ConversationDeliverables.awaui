@@ -1,0 +1,68 @@
+@using DougongDesktop.Ui.Core
+<Card Class="deliverables">
+    <div class="delivery-header">
+        <text class="delivery-title">@Summary.Headline</text>
+        <Button Class="delivery-dismiss" Variant="ButtonVariant.Ghost" aria-label="关闭本次交付物卡片" @onclick="() => Model.DismissDeliverables(Changes)">关闭</Button>
+    </div>
+    <div class="delivery-list">
+        @foreach (var entry in Summary.Files.Index())
+        {
+            <div @key="entry.Item.Path" class="delivery-item" data-delivery="@entry.Item.Path">
+                <div class="delivery-row">
+                    <text class="delivery-path">@entry.Item.KindLabel · @entry.Item.Path</text>
+                    <text class="delivery-stat">@entry.Item.StatSummary</text>
+                </div>
+                @if (entry.Item.Note is { } note)
+                {
+                    <text class="delivery-note">@note</text>
+                }
+                <div class="delivery-actions">
+                    @if (entry.Item.HasInlineDiff && !entry.Item.IsBinary)
+                    {
+                        <Button Class="delivery-toggle" Variant="ButtonVariant.Ghost" aria-expanded="@(Expanded(entry.Index) ? "true" : "false")" @onclick="() => Toggle(entry.Index)">@(Expanded(entry.Index) ? "收起差异" : "展开差异")</Button>
+                    }
+                    @if (entry.Item.HasDiffTexts)
+                    {
+                        <Button Class="delivery-compare" Variant="ButtonVariant.Ghost" @onclick="() => Model.CompareDeliverable(FileAt(entry.Index))">对比</Button>
+                    }
+                    @if (entry.Item.CanOpenPreview)
+                    {
+                        <Button Class="delivery-preview" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanPreviewChange(FileAt(entry.Index)))" @onclick="() => Model.PreviewChange(FileAt(entry.Index))">预览</Button>
+                    }
+                </div>
+                @if (Expanded(entry.Index))
+                {
+                    <div class="delivery-patch">
+                        <PatchLines Lines="@entry.Item.DiffLines" />
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</Card>
+<style>
+    .deliverables { display: flex; flex-direction: column; min-width: 0; padding: var(--dg-space-2); gap: var(--dg-space-1); }
+    .delivery-header, .delivery-row, .delivery-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); }
+    .delivery-title, .delivery-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .delivery-title { font-weight: 600; }
+    .delivery-stat, .delivery-note { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
+    .delivery-list { display: flex; flex-direction: column; max-height: 152px; min-height: 0; overflow-y: auto; }
+    .delivery-item { display: flex; flex-direction: column; flex-shrink: 0; border-top: 1px solid var(--dg-border); padding: var(--dg-space-1); }
+    .delivery-patch { display: flex; flex-direction: column; max-height: 120px; overflow-y: auto; }
+</style>
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    public WorkspaceChangedEvent Changes { get; set; } = null!;
+    public int Revision { get; set; }
+    private DeliverableSummary? _summary;
+    private DeliverableSummary Summary => _summary ??= DeliverableProjection.Project(Changes.Files);
+    private readonly State<HashSet<int>> _expanded = new(new HashSet<int>());
+    private WorkspaceFileDiff FileAt(int index) => Changes.Files![index];
+    private bool Expanded(int index) => _expanded.Value.Contains(index);
+    private void Toggle(int index)
+    {
+        var next = new HashSet<int>(_expanded.Peek());
+        if (!next.Add(index)) next.Remove(index);
+        _expanded.Value = next;
+    }
+}

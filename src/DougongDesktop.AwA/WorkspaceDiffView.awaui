@@ -38,10 +38,7 @@
         else
         {
             <div class="patch">
-                @foreach (var line in DeliverableProjection.ParseUnifiedDiff(File.UnifiedDiff).Index())
-                {
-                    <text @key="line.Index" class="@LineClass(line.Item.Kind)">@line.Item.Text</text>
-                }
+                <PatchLines Lines="@DeliverableProjection.ParseUnifiedDiff(File.UnifiedDiff)" />
             </div>
         }
     }
@@ -58,10 +55,6 @@
     .diff-host { flex: 1; min-height: 240px; min-width: 0; display: flex; flex-direction: column; }
     .dock-diff-editor { flex: 1; min-height: 240px; width: 100%; }
     .patch { flex: 1; min-height: 140px; overflow-y: auto; display: flex; flex-direction: column; }
-    .patch-line { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; flex-shrink: 0; min-height: 18px; }
-    .patch-added { color: var(--arc-success); }
-    .patch-removed { color: var(--arc-danger); }
-    .patch-header { color: var(--dg-muted); font-weight: 600; background-color: var(--arc-surface-raised); }
 </style>
 @code {
     public WorkspaceFileDiff File { get; set; } = null!;
@@ -73,13 +66,6 @@
         && (File.AfterText != null || File.Kind == WorkspaceFileChangeKind.Deleted);
     private string Summary => $"{File.Path} · +{File.LinesAdded} / -{File.LinesRemoved}";
     private string Language => DocumentPreviewClassifier.EditorLanguageForPath(File.Path) ?? "plaintext";
-    private static string LineClass(DeliverableDiffLineKind kind) => kind switch
-    {
-        DeliverableDiffLineKind.Added => "patch-line patch-added",
-        DeliverableDiffLineKind.Removed => "patch-line patch-removed",
-        DeliverableDiffLineKind.HunkHeader => "patch-line patch-header",
-        _ => "patch-line"
-    };
     private void Ready(DiffEditor editor) => _editor = editor;
     private void Previous() => _editor?.GoToPreviousDiff();
     private void Next() => _editor?.GoToNextDiff();

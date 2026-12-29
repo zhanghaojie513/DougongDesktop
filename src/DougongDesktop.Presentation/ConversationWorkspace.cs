@@ -346,6 +346,20 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
         Notify();
     }
 
+    public void DismissDeliverables(WorkspaceChangedEvent changes)
+    {
+        if (Current is not { } session || !ReferenceEquals(session.Changes, changes)) return;
+        session.DeliverablesDismissed = true;
+        Notify();
+    }
+
+    public void CompareDeliverable(WorkspaceFileDiff file)
+    {
+        if (Current?.Changes?.Files?.Contains(file) != true) return;
+        OpenDiff(file);
+        DockRequested?.Invoke("changes");
+    }
+
     public void OpenDiff(WorkspaceFileDiff file)
     {
         if (Current is not { } session) return;
@@ -526,8 +540,10 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
                 Get(context.SessionId).Context.Apply(context);
                 break;
             case WorkspaceChangedEvent changes when (changes.SessionId ?? Current?.Id) is { } owner:
-                Get(owner).Changes = changes;
-                Get(owner).Diff = null;
+                var changedSession = Get(owner);
+                changedSession.Changes = changes;
+                changedSession.DeliverablesDismissed = false;
+                changedSession.Diff = null;
                 break;
             case SessionCompactedEvent result when command is CompactSessionCommand compact:
                 CompleteCompaction(compact, result);

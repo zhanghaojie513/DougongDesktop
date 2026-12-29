@@ -1,0 +1,21 @@
+@using DougongDesktop.Ui.Core
+@foreach (var line in Lines.Index())
+{
+    <text @key="line.Index" class="@LineClass(line.Item.Kind)">@line.Item.Text</text>
+}
+<style>
+    .patch-line { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; flex-shrink: 0; min-height: 18px; }
+    .patch-added { color: var(--arc-success); }
+    .patch-removed { color: var(--arc-danger); }
+    .patch-header { color: var(--dg-muted); font-weight: 600; background-color: var(--arc-surface-raised); }
+</style>
+@code {
+    public IReadOnlyList<DeliverableDiffLine> Lines { get; set; } = [];
+    private static string LineClass(DeliverableDiffLineKind kind) => kind switch
+    {
+        DeliverableDiffLineKind.Added => "patch-line patch-added",
+        DeliverableDiffLineKind.Removed => "patch-line patch-removed",
+        DeliverableDiffLineKind.HunkHeader => "patch-line patch-header",
+        _ => "patch-line"
+    };
+}

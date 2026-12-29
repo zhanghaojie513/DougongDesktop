@@ -50,6 +50,7 @@ public sealed partial class ConversationSession(string id)
     internal (string RequestId, string ItemId)? Approving { get; set; }
     public Dictionary<string, string> Reviews { get; } = new(StringComparer.Ordinal);
     public PlanItem? Plan { get; private set; }
+    public bool DeliverablesDismissed { get; internal set; }
     public WorkspaceChangedEvent? Changes { get; internal set; }
     public WorkspaceFileDiff? Diff { get; internal set; }
     private readonly Dictionary<string, TurnUsageInfo> _turnUsage = [];
