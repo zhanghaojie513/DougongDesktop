@@ -51,6 +51,15 @@ public partial class ConversationWorkspacePage
     }
 
     private WorkspaceDock? _dock;
+    private readonly State<bool> _dockSplit = new(false);
+    private readonly State<bool> _canSplit = new(false);
+    private void SyncDockMode(bool split, bool available)
+    {
+        _dockSplit.Value = split;
+        _canSplit.Value = available;
+    }
+    private void ToggleDockSplit() => _dock?.ToggleSplit();
+
     private void MountDock(WorkspaceDock? dock) => _dock = dock;
     private readonly State<bool> _sidebar = new(true);
     private string SidebarClass => _sidebar.Value ? "sidebar" : "dock-hidden";

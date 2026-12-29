@@ -222,10 +222,11 @@
         </div>
         <div id="workspace-right-dock" class="@DockClass">
             <div class="view-tabs">
+                <Button Class="dock-split" Variant="ButtonVariant.Ghost" aria-pressed="@(_dockSplit.Value ? "true" : "false")" Disabled="@(!_canSplit.Value)" @onclick="ToggleDockSplit">@(_dockSplit.Value ? "切回单栏" : "分栏显示")</Button>
                 <Button Class="dock-maximize" Variant="ButtonVariant.Ghost" aria-pressed="@(_dockMax.Value ? "true" : "false")" @onclick="ToggleDockMax">@(_dockMax.Value ? "还原右栏" : "最大化右栏")</Button>
                 <DropdownMenu Trigger="@ViewTrigger(true)" Items="@ViewMenu(true)" />
             </div>
-            <WorkspaceDock Preferences="@Preferences" Mounted="MountDock" FileAction="FileAction" Desktop="@Desktop" Extensions="@Extensions" Model="@Model" />
+            <WorkspaceDock LayoutModeChanged="SyncDockMode" Preferences="@Preferences" Mounted="MountDock" FileAction="FileAction" Desktop="@Desktop" Extensions="@Extensions" Model="@Model" />
         </div>
         </WorkspaceColumns>
         @if (Active is { Slot: ReservedSlots.Overlay } overlay)

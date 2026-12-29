@@ -10,6 +10,7 @@ public sealed partial class WorkspaceDock
     private readonly HashSet<string> _dirtyLayouts = new(StringComparer.Ordinal);
     private readonly HashSet<string> _dirtyFolders = new(DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer);
     private IDisposable? _saveDelay;
+    private readonly Dictionary<string, string?> _savedSplits = new(StringComparer.Ordinal);
 
     private DockWorkspace RestoreLayout(string key, DockPane[] panes)
     {
@@ -44,6 +45,7 @@ public sealed partial class WorkspaceDock
         var key = "session:" + id;
         if (_layouts.Remove(key, out var removed) && _layoutChangedHandlers.Remove(key, out var handler))
             removed.Changed -= handler;
+        _savedSplits[key] = null;
         MarkLayout(key);
     }
 
@@ -78,7 +80,8 @@ public sealed partial class WorkspaceDock
             Preferences.SaveDock(
                 _dirtyLayouts.ToDictionary(key => key, key => _layouts.TryGetValue(key, out var layout)
                     ? DockLayoutSerializer.Serialize(layout) : null),
-                _dirtyFolders.ToDictionary(key => key, key => _terminals[key].Snapshot()));
+                _dirtyFolders.ToDictionary(key => key, key => _terminals[key].Snapshot()), _savedSplits);
+            _savedSplits.Clear();
             _dirtyLayouts.Clear();
             _dirtyFolders.Clear();
         }

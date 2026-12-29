@@ -95,6 +95,11 @@ public sealed partial class WorkspaceDock : Component
     protected override Node Build()
     {
         _ = _revision.Value;
+        return new DockLayout { Workspace = GetLayout(), Class = "dg-dock-layout" };
+    }
+
+    private DockWorkspace GetLayout()
+    {
         var session = Model.Current;
         var key = LayoutKey;
         if (!_layouts.TryGetValue(key, out var layout))
@@ -112,12 +117,16 @@ public sealed partial class WorkspaceDock : Component
                 ..Extensions.DockPanels.Select(panel => PluginPane(panel, key))
             ];
             layout = RestoreLayout(key, panes);
-            EventHandler<DockLayoutChangedEventArgs> handler = (_, _) => MarkLayout(key);
+            EventHandler<DockLayoutChangedEventArgs> handler = (_, _) =>
+            {
+                MarkLayout(key);
+                if (key == LayoutKey) ReportMode(layout);
+            };
             layout.Changed += handler;
             _layoutChangedHandlers[key] = handler;
             _layouts.Add(key, layout);
         }
-        return new DockLayout { Workspace = layout, Class = "dg-dock-layout" };
+        return layout;
     }
 
     private DockPane PluginPane(ArcExtensionHost.Panel panel, string key) =>
@@ -154,5 +163,9 @@ public sealed partial class WorkspaceDock : Component
         CanAutoHide = false,
     };
 
-    private void Refresh() => _revision.Value = _revision.Peek() + 1;
+    private void Refresh()
+    {
+        ReportMode(GetLayout());
+        _revision.Value = _revision.Peek() + 1;
+    }
 }

@@ -5,6 +5,7 @@ namespace DougongDesktop.Presentation;
 public sealed partial class DesktopPreferences
 {
     private JsonObject _dockLayouts = new();
+    private JsonObject _dockSplits = new();
     private JsonObject _terminalFolders = new();
     public bool SidebarVisible { get; private set; } = true;
     public bool DockVisible { get; private set; } = true;
@@ -18,6 +19,7 @@ public sealed partial class DesktopPreferences
         DockVisible = Flag("dockVisible", true);
         DockMaximized = DockVisible && Flag("dockMaximized", false);
         _dockLayouts = doc["arcDockLayouts"] as JsonObject ?? new();
+        _dockSplits = doc["arcDockSplits"] as JsonObject ?? new();
         _terminalFolders = doc["terminalFolders"] as JsonObject ?? new();
     }
 
@@ -35,6 +37,7 @@ public sealed partial class DesktopPreferences
         DockMaximized = dock && maximized;
     }
 
+    public string? DockSplitLayout(string key) => (_dockSplits[key] as JsonObject)?.ToJsonString();
     public string? DockLayout(string key) => (_dockLayouts[key] as JsonObject)?.ToJsonString();
 
     // The first relative path denotes the selected terminal. No process state or input is stored.
@@ -43,7 +46,8 @@ public sealed partial class DesktopPreferences
             ? folders.Take(32).OfType<JsonValue>().Select(v => v.TryGetValue<string>(out var path) ? path : null).OfType<string>()
             : [];
 
-    public void SaveDock(IReadOnlyDictionary<string, string?> layouts, IReadOnlyDictionary<string, string[]> folders)
+    public void SaveDock(IReadOnlyDictionary<string, string?> layouts, IReadOnlyDictionary<string, string[]> folders,
+        IReadOnlyDictionary<string, string?>? splits = null)
     {
         static void Replace(JsonObject entries, string key, JsonNode? value)
         {
@@ -53,17 +57,25 @@ public sealed partial class DesktopPreferences
         }
 
         var nextLayouts = (JsonObject)_dockLayouts.DeepClone();
+        var nextSplits = (JsonObject)_dockSplits.DeepClone();
         var nextFolders = (JsonObject)_terminalFolders.DeepClone();
         foreach (var (key, json) in layouts)
             Replace(nextLayouts, key, json == null ? null : JsonNode.Parse(json));
+        if (splits != null)
+            foreach (var (key, json) in splits)
+                Replace(nextSplits, key, json == null ? null : JsonNode.Parse(json));
+        foreach (var key in nextSplits.Select(pair => pair.Key).Where(key => !nextLayouts.ContainsKey(key)).ToArray())
+            nextSplits.Remove(key);
         foreach (var (key, paths) in folders)
             Replace(nextFolders, key, Strings(paths.Take(32)));
         Update(doc =>
         {
             doc["arcDockLayouts"] = nextLayouts;
+            doc["arcDockSplits"] = nextSplits;
             doc["terminalFolders"] = nextFolders;
         });
         _dockLayouts = nextLayouts;
+        _dockSplits = nextSplits;
         _terminalFolders = nextFolders;
     }
 }

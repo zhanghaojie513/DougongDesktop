@@ -3103,13 +3103,27 @@ Check(launches.Last().ArgumentList.Last() == diskFile && workspace.FileDraft == 
     File.ReadAllText(diskFile) == "original", "External editor changed unsaved content");
 DockWorkspace LiveLayout() => Owners(Find(e => e.HasClass("dg-dock-layout"))).OfType<DockLayout>().First().Workspace!;
 var beforeReload = LiveLayout();
+Press("dock-split");
+Check(beforeReload.Root is DockSplit && beforeReload.ActivePaneId == "files" &&
+    beforeReload.FindGroupContaining("terminal") != beforeReload.FindGroupContaining("files") &&
+    HasText("切回单栏") && workspace.FileDraft == "draft" && FileEditor().Text == "draft",
+    "Default split did not preserve the file draft or show the terminal");
+Press("dock-split");
+Check(beforeReload.Root is DockGroup && beforeReload.AllPanes().Count() == 6 &&
+    HasText("分栏显示") && workspace.FileDraft == "draft", "Single tab mode lost draft or panes");
 var mainGroup = beforeReload.FindGroupContaining("files")!;
 Check(beforeReload.ReorderTab(mainGroup, 1, 0), "Could not reorder Dock");
-Check(beforeReload.SplitGroup(mainGroup, beforeReload.FindPane("terminal")!, DockDropZone.Bottom, 0.4),
+Check(beforeReload.SplitGroup(mainGroup, beforeReload.FindPane("terminal")!, DockDropZone.Bottom, 0.33),
     "Could not split terminal");
 beforeReload.ActivatePane("terminal");
 Frame();
 var priorWeight = ((DockSplit)beforeReload.Root!).Weights[0];
+Check(HasText("切回单栏"), "Manual split did not update the toolbar");
+Press("dock-split");
+Check(beforeReload.Root is DockGroup && beforeReload.ActivePaneId == "terminal", "Merge changed active terminal");
+Press("dock-split");
+Check(beforeReload.Root is DockSplit custom && Math.Abs(custom.Weights[0] - priorWeight) < .001 &&
+    beforeReload.ActivePaneId == "terminal" && workspace.FileDraft == "draft", "Custom split was not restored");
 Press("workspace-toggle-sidebar");
 Press("dock-maximize");
 host.Mount(new ArcProbePage { ViewModel = model });
@@ -3133,23 +3147,41 @@ Check(ActiveTerminal().DirectoryPath == subdir && !ActiveTerminal().Running && t
     "Restoring a terminal ran a command or lost the selected directory");
 Press("dock-start-terminal");
 Check(ActiveTerminal().Running && terminals.Last().WorkingDirectory == subdir, "Restored terminal started in the wrong directory");
+var liveTerminal = ActiveTerminal();
+Press("dock-split");
+Check(LiveLayout().Root is DockGroup && ReferenceEquals(ActiveTerminal(), liveTerminal) && liveTerminal.Running &&
+    HasText("还原右栏"), "Merging killed the PTY or changed maximization");
+host.Mount(new ArcProbePage { ViewModel = model });
+Frame();
+RemountDesktop(new DesktopPreferences(sandbox.Settings));
+Check(LiveLayout().Root is DockGroup && LiveLayout().ActivePaneId == "terminal", "Single mode lost at restart");
+Press("dock-split");
+Check(LiveLayout().Root is DockSplit remembered && Math.Abs(remembered.Weights[0] - priorWeight) < .001 &&
+    LiveLayout().FindGroupContaining("files")!.Panes[0].Id == "changes" && !ActiveTerminal().Running,
+    "Restoring a collapsed custom layout lost proportions or launched a PTY");
 Press("workspace-toggle-dock");
 host.Mount(new ArcProbePage { ViewModel = model });
 Frame();
 var hiddenPreferences = new DesktopPreferences(sandbox.Settings);
 Check(!hiddenPreferences.DockVisible && !hiddenPreferences.DockMaximized && processes.All(p => !p.IsRunning),
     "Hidden Dock reactivated or leaked a terminal");
-var missingPlugin = DockLayoutSerializer.Capture(new DockWorkspace
+var obsoleteDock = new DockWorkspace
 {
     Root = new DockGroup([new DockPane("retired/plugin", "旧面板", () => new Text("old")), new DockPane("plan", "计划", () => new Text("plan"))])
-});
+};
+var missingPlugin = DockLayoutSerializer.Capture(obsoleteDock);
 missingPlugin.ActivePaneId = "retired/plugin";
+var obsoleteGroup = obsoleteDock.FindGroupContaining("plan")!;
+obsoleteGroup.AddPane(new DockPane("context", "参考资料", () => new Text("context")));
+Check(obsoleteDock.SplitGroup(obsoleteGroup, obsoleteDock.FindPane("plan")!, DockDropZone.Right),
+    "Could not prepare previous plugin layout");
 hiddenPreferences.SaveDock(new Dictionary<string, string?>
     {
         ["workspace:" + alternate] = """{"schemaVersion":999}""",
         ["session:layout-a"] = DockLayoutSerializer.SerializeSnapshot(missingPlugin)
     },
-    new Dictionary<string, string[]> { [alternate] = ["../escape", "missing-directory"] });
+    new Dictionary<string, string[]> { [alternate] = ["../escape", "missing-directory"] },
+    new Dictionary<string, string?> { ["session:layout-a"] = DockLayoutSerializer.Serialize(obsoleteDock) });
 RemountDesktop(new DesktopPreferences(sandbox.Settings));
 Check(RightWidth() < 2 && LiveLayout().ActivePaneId == "files", "Invalid layout did not fall back safely");
 Press("workspace-toggle-dock");
@@ -3170,6 +3202,16 @@ Check(LiveLayout().ActivePaneId == "files" && LiveLayout().AllPanes().Count() ==
     LiveLayout().FindPane("retired/plugin") == null && LiveLayout().FindGroupContaining("plan")!.Panes[0].Id == "plan",
     "Missing extension lost built-in panes or discarded a valid tab order");
 Tab("plan");
+Press("dock-split");
+Check(LiveLayout().AllPanes().Count() == 6 && LiveLayout().FindPane("retired/plugin") == null &&
+    LiveLayout().FindGroupContaining("plan") != LiveLayout().FindGroupContaining("context") &&
+    LiveLayout().FindGroupContaining("context") == LiveLayout().FindGroupContaining("files"),
+    "Restored split revived a removed plugin or dropped newly available panes");
+OpenLayoutSession("layout-b");
+Check(HasText("分栏显示") && LiveLayout().Root is DockGroup, "Session inherited split mode");
+OpenLayoutSession("layout-a");
+Check(HasText("切回单栏") && LiveLayout().ActivePaneId == "plan", "Session lost split mode");
+Press("dock-split");
 OpenLayoutSession("layout-b");
 Check(LiveLayout().ActivePaneId == "files", "New session inherited another session's selection");
 void OpenReading(params ConversationItem[] items)
@@ -4245,7 +4287,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: inline deliverables, responsive minimap, sticky scopes, monitor heartbeat, file Save As, copy, Markdown source, read-only, find and wrap, decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: Dock split toggle, inline deliverables, responsive minimap, sticky scopes, monitor heartbeat, file Save As, copy, Markdown source, read-only, find and wrap, decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>
