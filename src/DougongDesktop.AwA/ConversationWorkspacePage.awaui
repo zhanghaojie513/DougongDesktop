@@ -135,6 +135,10 @@
                 <div class="stack">
                     <text class="heading">@(Model.Current?.Title ?? "Dougong Desktop")</text>
                     <text class="muted">@Status</text>
+                    @if (Model.Connected)
+                    {
+                        <MonitorSummary Read="@Desktop.MonitorSummary" />
+                    }
                 </div>
                 @if (!Model.Connected && Reconnect is not null)
                 {

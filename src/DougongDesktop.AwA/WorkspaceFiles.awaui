@@ -1,5 +1,5 @@
 @using DougongDesktop.Ui.Core
-<div id="dock-files" class="panel">
+<div id="dock-files" class="panel" @ref="_panel">
     <div class="actions">
         <Button Class="dock-parent" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)" @onclick="Model.Parent">上一级</Button>
         <Button Class="dock-refresh" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)" @onclick="Model.RefreshDirectory">刷新</Button>
@@ -89,6 +89,7 @@
                 <div class="editor-host">
                     <CodeEditor @key="file.Path" Class="dock-file-editor" InlineStyle="height:100%;width:100%;" Text="@Model.FileDraft"
                                 LanguageId="@(DocumentPreviewClassifier.EditorLanguageForPath(file.Path) ?? "plaintext")"
+                                ShowMinimap="@_wide.Value" StickyScroll="true" StickyScrollMaxLineCount="4"
                                 WordWrap="@_wrap.Value" IsReadOnly="@(!Editing || Model.Saving || file.Truncated != null)" OnReady="Ready" OnTextChanged="Edit" />
                 </div>
             }
@@ -170,13 +171,29 @@
     private bool Editing => _editing.Value;
     private AwAUI.UI.Image? Image => _image;
 
+    private const double MinimapWidthThreshold = 520;
+    private readonly Ref<Element> _panel = new();
+    private readonly State<bool> _wide = new(false);
+
+    private void MeasurePanel(UIRoot root)
+    {
+        if (_panel.Current is not { IsAttached: true } panel) return;
+        var wide = panel.GetBoundingClientRect().Width >= MinimapWidthThreshold;
+        if (wide != _wide.Peek()) _wide.Value = wide;
+    }
+
     protected override void OnMount()
     {
+        Root!.LayoutCompleted += MeasurePanel;
         Model.Changed += Refresh;
         Refresh();
     }
 
-    protected override void OnUnmount() => Model.Changed -= Refresh;
+    protected override void OnUnmount()
+    {
+        Root!.LayoutCompleted -= MeasurePanel;
+        Model.Changed -= Refresh;
+    }
 
     private void Refresh()
     {

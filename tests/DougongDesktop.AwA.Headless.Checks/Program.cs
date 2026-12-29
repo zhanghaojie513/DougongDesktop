@@ -34,8 +34,17 @@ var utterances = new List<(string Text, CancellationToken Token)>();
 bool failSpeech = false;
 bool failLaunch = false;
 var openedFolders = new List<(string App, string Path)>();
+var monitorProfile = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(sandbox.Settings)!, "monitor-profile")).FullName;
+var monitorFolder = Directory.CreateDirectory(Path.Combine(monitorProfile, "auto-harness")).FullName;
+var heartbeat = Path.Combine(monitorFolder, "status.json");
+File.WriteAllText(Path.Combine(monitorProfile, "endpoint.json"), """{"pid":42}""");
+void Heartbeat(int pid, int age, bool enabled) => File.WriteAllText(heartbeat,
+    System.Text.Json.JsonSerializer.Serialize(new { state = "monitoring", at = DateTimeOffset.UtcNow.AddSeconds(-age),
+        process = pid, daily = new { enabled, verdicts = new { verified = 7, mismatch = 2, unknown = 1 } } }));
+Heartbeat(42, 0, true);
 var desktop = new WorkspaceDesktop
 {
+    MonitorSummary = () => DesktopMonitorStatus.Summary(monitorProfile, null),
     Applications = () => [new("app", "测试应用")],
     OpenWorkspace = (appId, path) => { openedFolders.Add((appId, path)); return (true, null); },
     Speak = (text, token) =>
@@ -486,7 +495,28 @@ void InvokeMenu(string path)
     Check(appMenu.InvokeItem(path), "Unavailable menu command " + path);
     Frame();
 }
+var previousClock = host.Root.Clock;
+var monitorClock = new ManualUIClock();
+host.Root.Clock = monitorClock;
 workspace.ConfigureConnection(true, "已连接");
+Frame();
+AwaitText("监控中 · 已核实 7 · 不匹配 2 · 未判定 1");
+Heartbeat(42, 100, true);
+monitorClock.Advance(TimeSpan.FromSeconds(30));
+AwaitText("监控心跳失效");
+Heartbeat(42, 0, false);
+monitorClock.Advance(TimeSpan.FromSeconds(30));
+AwaitText("日常评价未启用");
+Heartbeat(99, 0, true);
+monitorClock.Advance(TimeSpan.FromSeconds(30));
+AwaitText("监控心跳失效");
+File.WriteAllText(heartbeat, "{");
+monitorClock.Advance(TimeSpan.FromSeconds(30));
+AwaitText("监控状态未知");
+Heartbeat(42, 0, true);
+host.Root.Clock = previousClock;
+monitorClock.Advance(TimeSpan.FromSeconds(30));
+AwaitText("监控中 · 已核实 7");
 workspace.Apply(new SessionListedEvent
 {
     Sequence = 10, RequestId = commands.OfType<ListSessionsCommand>().Last().RequestId,
@@ -523,6 +553,18 @@ bool FileFindOpen() => Elements(host.Root.RootElement).Any(e => e.GetAttribute("
 CodeEditor FileEditor() => Elements(Find(e => e.HasClass("dock-file-editor"))).SelectMany(Owners).OfType<CodeEditor>().First();
 Press("dock-source");
 Check(FileEditor().IsReadOnly, "Markdown source should start read-only");
+var wideEditor = FileEditor();
+Check(PaneWidth("dock-files") >= 520 && wideEditor.ShowMinimap && wideEditor.StickyScroll &&
+    wideEditor.StickyScrollMaxLineCount == 4, $"Wide editor options missing at {PaneWidth("dock-files")}");
+window.Resize(new Size(1100, 900), 1);
+Frame();
+Frame();
+Check(PaneWidth("dock-files") < 520 && !FileEditor().ShowMinimap && FileEditor().StickyScroll,
+    $"Narrow editor still shows minimap at {PaneWidth("dock-files")}");
+window.Resize(options.Size, 1);
+Frame();
+Frame();
+Check(ReferenceEquals(wideEditor, FileEditor()) && FileEditor().ShowMinimap, "Resize replaced editor or lost minimap");
 Press("dock-wrap");
 Check(FileEditor().WordWrap, "Word wrap was not applied");
 Press("dock-wrap");
@@ -2648,6 +2690,7 @@ Shortcut(PhysicalKey.KeyN, primary);
 Check(workspace.Opening && commands.Last() is CreateSessionCommand, "New session shortcut failed");
 workspace.ConfigureConnection(false, "连接已断开");
 Frame();
+Check(!HasText("监控中 · 已核实"), "Disconnected workspace retained a live monitor");
 Check(workspace.Current?.Compaction is { Failed: true, Pending: false, Instruction: "断线后保留" }, "Disconnect lost compact retry state");
 Click(Find(e => e.HasClass("workspace-reconnect")));
 Check(retries == 1 && !workspace.CanCompose && !workspace.Opening && workspace.Current?.Id == "continued", "Disconnected conversation could not reconnect");
@@ -3590,10 +3633,16 @@ void CheckAuditRegressions()
     reopenedWorkspace.Apply(new FileReadEvent
     {
         Sequence = 307, RequestId = demoReq.RequestId, Path = demoReq.Path,
-        TextContent = "class Demo {}"
+        TextContent = "namespace Example;\npublic class Demo\n{\n    public void Run()\n    {\n" +
+            string.Concat(Enumerable.Repeat("        DoWork();\n", 100)) + "    }\n}"
     });
     Frame();
     var fileEditor = Find(e => e.HasClass("dock-file-editor"));
+    FileEditor().RevealLineInCenter(70);
+    var stickyWait = System.Diagnostics.Stopwatch.StartNew();
+    int StickyRows() => Elements(fileEditor).Count(e => e.GetAttribute("data-slot") == "arc-sticky-scroll-row");
+    while (StickyRows() < 2 && stickyWait.Elapsed < TimeSpan.FromSeconds(2)) { Thread.Sleep(10); Frame(); }
+    Check(StickyRows() is >= 2 and <= 4, $"Missing sticky C# scopes on scroll: {StickyRows()}");
     var editorHeightAt900 = fileEditor.GetBoundingClientRect().Height;
     window.Resize(new Size(1320, 680), 1);
     Frame();
@@ -4146,7 +4195,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: file Save As, copy, Markdown source, read-only, find and wrap, decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: responsive minimap, sticky scopes, monitor heartbeat, file Save As, copy, Markdown source, read-only, find and wrap, decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

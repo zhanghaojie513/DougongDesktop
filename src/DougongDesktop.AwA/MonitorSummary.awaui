@@ -1,0 +1,29 @@
+@if (_summary.Value is { } summary)
+{
+    <text class="monitor-summary">@summary</text>
+}
+<style>
+    .monitor-summary { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
+</style>
+@code {
+    public Func<string> Read { get; set; } = null!;
+    private readonly State<string?> _summary = new((string?)null);
+    private IDisposable? _timer;
+
+    protected override void OnMount() => Poll();
+    protected override void OnUnmount() => _timer?.Dispose();
+
+    private async void Poll()
+    {
+        if (!IsMounted || Root?.Host?.Dispatcher is not { } dispatcher) return;
+        string summary;
+        try { summary = await Task.Run(Read).ConfigureAwait(false); }
+        catch (Exception) { summary = "监控状态未知"; }
+        dispatcher.Post(() =>
+        {
+            if (!IsMounted) return;
+            _summary.Value = summary;
+            _timer = Root?.Clock?.Schedule(TimeSpan.FromSeconds(30), Poll);
+        });
+    }
+}

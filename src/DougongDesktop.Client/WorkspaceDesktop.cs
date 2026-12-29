@@ -5,6 +5,7 @@ namespace DougongDesktop.App.Services;
 /// <summary>Local desktop actions only accept paths relative to an explicitly selected workspace.</summary>
 public sealed class WorkspaceDesktop
 {
+    public Func<string> MonitorSummary { get; init; } = DesktopMonitorStatus.Summary;
     public Func<IReadOnlyList<DesktopAppTarget>> Applications { get; init; } = () => DesktopApplications.DetectInstalledTargets();
     public Func<string, string, (bool Ok, string? ErrorMessage)> OpenWorkspace { get; init; } = DesktopApplications.Launch;
     public Func<IReadOnlyList<DesktopAppTarget>> Editors { get; init; } = DesktopApplications.Editors;

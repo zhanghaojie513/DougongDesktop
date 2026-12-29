@@ -5,13 +5,14 @@ namespace DougongDesktop.App.Services;
 /// <summary>Read only the local heartbeat. An old file alone does not imply a live monitor.</summary>
 public static class DesktopMonitorStatus
 {
-    public static string Summary()
+    public static string Summary() => Summary(
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dougong-desktop"),
+        Environment.GetEnvironmentVariable("DOUGONG_SESSION_DIR"));
+
+    public static string Summary(string profile, string? sessions)
     {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         try
         {
-            var sessions = Environment.GetEnvironmentVariable("DOUGONG_SESSION_DIR");
-            var profile = Path.Combine(home, ".dougong-desktop");
             var root = string.IsNullOrWhiteSpace(sessions) ? profile :
                 Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessions)))!;
             using var endpoint = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(profile, "endpoint.json")));
