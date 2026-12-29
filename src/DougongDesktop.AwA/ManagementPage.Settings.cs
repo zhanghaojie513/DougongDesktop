@@ -158,7 +158,7 @@ public sealed partial class ManagementPage
         IReadOnlyList<ProviderModelEntry>? models = null, string? retry = null)
     {
         _fields.Clear();
-        _confirm = null;
+        _confirmDialog = null;
         _formDirty = false;
         _pendingNavigation = null;
         _discardPrompt = null;

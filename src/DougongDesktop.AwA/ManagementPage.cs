@@ -29,9 +29,12 @@ public sealed partial class ManagementPage : Component
     private readonly State<int> _version = new(0);
     private Section _section;
     private readonly Dictionary<string, string> _fields = new();
+    private readonly HashSet<string> _collapsedGroups = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _expandedBlocks = new(StringComparer.Ordinal);
     private ServerEvent? _data;
     private string? _pending;
-    private string? _confirm;
+    private sealed record ConfirmDialogState(string Key, string Title, string Description, Action Action, bool Danger, string Css);
+    private ConfirmDialogState? _confirmDialog;
     private bool _formDirty;
     private bool _cancellingInstall;
     private Action? _pendingNavigation;
@@ -140,7 +143,8 @@ public sealed partial class ManagementPage : Component
         if (_section == Section.ComputerUse && !Model.Connected)
         {
             _cuaRequest = null;
-            _confirm = _pending = null;
+            _confirmDialog = null;
+            _pending = null;
             _data = null;
             Status("连接已断开，请重新连接后刷新");
         }
@@ -205,8 +209,11 @@ public sealed partial class ManagementPage : Component
         if (_section != Section.Fleet || section != Section.Fleet) ResetFleet();
         ResetTrajectory();
         _section = section;
+        _collapsedGroups.Remove(GroupTitleFor(section));
+        _expandedBlocks.Clear();
         _data = null;
-        _confirm = _pending = null;
+        _confirmDialog = null;
+        _pending = null;
         _fields.Clear();
         _profile = null;
         ResetEditor(null, null, null);
@@ -266,7 +273,7 @@ public sealed partial class ManagementPage : Component
     private void Send(ClientCommand command)
     {
         if (Busy) return;
-        _confirm = null;
+        _confirmDialog = null;
         if (_section == Section.ComputerUse) _cuaRequest = command;
         _pending = command.RequestId;
         if (command is InstallDshBundleCommand) { _installing = command.RequestId; _cancellingInstall = false; }
@@ -282,7 +289,7 @@ public sealed partial class ManagementPage : Component
         if (_section == Section.Automation && reply is ScheduledTasksListedEvent { RequestId: null } update)
         {
             _data = update;
-            _confirm = null;
+            _confirmDialog = null;
             Refresh();
             return;
         }
@@ -387,7 +394,27 @@ public sealed partial class ManagementPage : Component
         var nav = new List<Node> { back };
         void Group(string title, params Section[] sections)
         {
-            nav.Add(Heading(title));
+            var containsActive = Array.IndexOf(sections, _section) >= 0;
+            var collapsed = !containsActive && _collapsedGroups.Contains(title);
+            var groupRest = new AttributeDictionary
+            {
+                ["aria-expanded"] = collapsed ? "false" : "true",
+                ["aria-label"] = $"{title}分组"
+            };
+            nav.Add(new Button
+            {
+                Class = "dg-admin-nav-group",
+                Variant = ButtonVariant.Ghost,
+                Rest = groupRest,
+                Children = [new Text((collapsed ? "▸ " : "▾ ") + title)],
+                OnClick = _ =>
+                {
+                    if (containsActive) return;
+                    if (!_collapsedGroups.Add(title)) _collapsedGroups.Remove(title);
+                    Refresh();
+                }
+            });
+            if (collapsed) return;
             foreach (var section in sections)
             {
                 var target = section;
@@ -402,7 +429,8 @@ public sealed partial class ManagementPage : Component
         Group("模型与智能体", Section.Providers, Section.Presets, Section.Subagent);
         Group("权限与设备", Section.Permissions, Section.Voice, Section.ComputerUse);
         Group("插件管理", Section.Installed, Section.Market, Section.BuiltIns, Section.Mcp, Section.Packages);
-        Group("任务中心", Section.Harness, Section.Fleet, Section.Trajectory, Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Sessions, Section.Automation);
+        Group("运行监控", Section.Harness, Section.Fleet, Section.Trajectory, Section.Sessions);
+        Group("协作与自动化", Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Automation);
         var content = new List<Node>();
         if (_section >= Section.Handoffs) TaskContent(content);
         else if (_section == Section.Harness) HarnessSettings(content);
@@ -419,11 +447,11 @@ public sealed partial class ManagementPage : Component
         }
         else
         {
-            content.Add(Note(Busy ? "正在加载…" : Model.Connected ? "暂未加载数据，可点击上方「刷新」重试。" : "引擎未连接，重新连接后可刷新。"));
+            BuildSectionPlaceholder(content);
         }
         if (_section == Section.Providers)
             content.Insert(0, Btn("打开配置文件", OpenProviderFile, "admin-open-config",
-                disabled: Preferences.ProviderConfigPath == null || _openingConfig));
+                disabled: Preferences.ProviderConfigPath == null || _openingConfig, loading: _openingConfig));
         if (_installing is { } targetInstall)
             content.Insert(0, Btn(_cancellingInstall ? "正在取消安装…" : "取消安装", () =>
             {
@@ -431,22 +459,62 @@ public sealed partial class ManagementPage : Component
                 _cancellingInstall = true;
                 Refresh();
                 Model.RequestManagement(new CancelDshInstallCommand { RequestId = Id(), TargetRequestId = targetInstall });
-            }, "admin-cancel-install", disabled: _cancellingInstall));
+            }, "admin-cancel-install", disabled: _cancellingInstall, loading: _cancellingInstall));
         var navBar = Box("dg-admin-nav", [..nav]);
         navBar.Role = Role.Navigation;
         navBar.AriaLabel = "设置与管理导航";
         var mainChildren = new List<Node>
         {
-            Row(Heading(Titles[(int)_section]), Btn("刷新", () => GuardUnsaved("刷新将放弃未保存的修改。", () => Open(_section)), "admin-refresh", disabled: Busy || Model.Opening))
+            Row(Heading(Titles[(int)_section]), Btn("刷新", () => GuardUnsaved("刷新将放弃未保存的修改。", () => Open(_section)), "admin-refresh", disabled: Busy || Model.Opening, loading: Busy))
         };
         if (_progress.Length > 0)
         {
-            var progressNode = Note(_progress);
-            progressNode.Attributes["aria-live"] = "polite";
-            mainChildren.Add(progressNode);
+            var progressLabel = Note(_progress);
+            progressLabel.Attributes["aria-live"] = "polite";
+            mainChildren.Add(Box("dg-admin-progress-wrap",
+                new Progress { Indeterminate = true, Class = "dg-admin-progress", Label = _progress },
+                progressLabel));
         }
         mainChildren.Add(Box("dg-admin-scroll", Box("dg-admin-stack", [..content])));
         var rootChildren = new List<Node> { navBar, Box("dg-admin-main", [..mainChildren]) };
+        if (_confirmDialog is { } confirm)
+        {
+            rootChildren.Add(new Dialog
+            {
+                Open = true,
+                OpenChanged = open => { if (!open) CancelConfirm(); },
+                Children =
+                [
+                    new DialogContent
+                    {
+                        CloseLabel = "取消",
+                        RenderBody = () => new Fragment
+                        {
+                            Children =
+                            [
+                                new DialogHeader
+                                {
+                                    Children =
+                                    [
+                                        new DialogTitle { Children = [new Text("确认" + confirm.Title)] },
+                                        new DialogDescription { Children = [new Text(confirm.Description)] }
+                                    ]
+                                },
+                                new DialogFooter
+                                {
+                                    Children =
+                                    [
+                                        Btn("取消", CancelConfirm, "admin-confirm-cancel", disabled: Busy),
+                                        Btn("确认" + confirm.Title, ExecuteConfirm, $"admin-confirm-ok {confirm.Css}",
+                                            primary: !confirm.Danger, danger: confirm.Danger, disabled: Busy)
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                ]
+            });
+        }
         if (_discardPrompt is { } discard)
         {
             rootChildren.Add(new Dialog
@@ -458,30 +526,135 @@ public sealed partial class ManagementPage : Component
                     new DialogContent
                     {
                         CloseLabel = "取消",
-                        Children =
-                        [
-                            new DialogHeader
-                            {
-                                Children =
-                                [
-                                    new DialogTitle { Children = [new Text("未保存的修改")] },
-                                    new DialogDescription { Children = [new Text(discard)] }
-                                ]
-                            },
-                            new DialogFooter
-                            {
-                                Children =
-                                [
-                                    Btn("继续编辑", CancelDiscardNavigation, "admin-keep-editing"),
-                                    Btn("放弃修改", ConfirmDiscardNavigation, "admin-discard-changes", danger: true)
-                                ]
-                            }
-                        ]
+                        RenderBody = () => new Fragment
+                        {
+                            Children =
+                            [
+                                new DialogHeader
+                                {
+                                    Children =
+                                    [
+                                        new DialogTitle { Children = [new Text("未保存的修改")] },
+                                        new DialogDescription { Children = [new Text(discard)] }
+                                    ]
+                                },
+                                new DialogFooter
+                                {
+                                    Children =
+                                    [
+                                        Btn("继续编辑", CancelDiscardNavigation, "admin-keep-editing"),
+                                        Btn("放弃修改", ConfirmDiscardNavigation, "admin-discard-changes", danger: true)
+                                    ]
+                                }
+                            ]
+                        }
                     }
                 ]
             });
         }
         return Box("dg-admin", [..rootChildren]);
+    }
+
+    private static string GroupTitleFor(Section section) => section switch
+    {
+        Section.Appearance or Section.Notifications or Section.Memories => "通用",
+        Section.Providers or Section.Presets or Section.Subagent => "模型与智能体",
+        Section.Permissions or Section.Voice or Section.ComputerUse => "权限与设备",
+        Section.Installed or Section.Market or Section.BuiltIns or Section.Mcp or Section.Packages => "插件管理",
+        Section.Harness or Section.Fleet or Section.Trajectory or Section.Sessions => "运行监控",
+        _ => "协作与自动化"
+    };
+
+    private void BuildSectionPlaceholder(List<Node> content)
+    {
+        if (Busy)
+        {
+            content.Add(new Card
+            {
+                Class = "dg-admin-skeleton-card",
+                Children =
+                [
+                    new CardContent
+                    {
+                        Children =
+                        [
+                            Box("dg-admin-stack",
+                                new Skeleton { Shape = SkeletonShape.Text, Lines = 4, IsLoading = true, Class = "dg-admin-skeleton" },
+                                Note("正在加载…"))
+                        ]
+                    }
+                ]
+            });
+            return;
+        }
+        if (!Model.Connected)
+        {
+            content.Add(new EmptyState
+            {
+                Class = "admin-empty-disconnected",
+                Title = "引擎未连接",
+                Description = "与本地 AgentHost 的连接已断开，重新连接后可刷新恢复数据。",
+                ActionLabel = "刷新重试",
+                OnAction = () => Open(_section)
+            });
+            return;
+        }
+        content.Add(new EmptyState
+        {
+            Class = "admin-empty-retry",
+            Title = "暂未加载数据",
+            Description = "当前页面尚未收到响应，可重新拉取最新状态。",
+            ActionLabel = "立即刷新",
+            OnAction = () => Open(_section)
+        });
+    }
+
+    private void CancelConfirm()
+    {
+        if (_confirmDialog is null) return;
+        _confirmDialog = null;
+        Refresh();
+    }
+
+    private void ExecuteConfirm()
+    {
+        if (_confirmDialog is not { } pending) return;
+        _confirmDialog = null;
+        pending.Action();
+        Refresh();
+    }
+
+    private Node ExpandableTextBlock(string key, string text, string collapsedMaxHeight, bool mono = false)
+    {
+        var isLong = text.Length > 420 || text.Count(c => c == '\n') >= 8;
+        var expanded = isLong && _expandedBlocks.Contains(key);
+        var bodyClass = mono ? "dg-task-output-body" : "dg-trace-text-body";
+        var body = new Div { Class = bodyClass, Children = [new Text(text)] };
+        Node contentNode = expanded
+            ? body
+            : new ScrollArea
+            {
+                Class = mono ? "dg-task-output" : "dg-trace-text",
+                MaxHeight = collapsedMaxHeight,
+                ShowFadeMask = true,
+                FadeSizePx = 24,
+                Children = [body]
+            };
+        if (!isLong) return contentNode;
+        var toggleRest = new AttributeDictionary { ["aria-expanded"] = expanded ? "true" : "false" };
+        var toggle = new Button
+        {
+            Class = "dg-expand-text",
+            Variant = ButtonVariant.Ghost,
+            Rest = toggleRest,
+            Children = [new Text(expanded ? "收起" : "展开全部")],
+            OnClick = _ =>
+            {
+                if (!_expandedBlocks.Add(key)) _expandedBlocks.Remove(key);
+                Refresh();
+            }
+        };
+        return Box("dg-expand-block", contentNode, toggle);
     }
 
     private static Div Box(string css, params Node[] children) => new() { Class = css, Children = [.. children] };
@@ -494,10 +667,10 @@ public sealed partial class ManagementPage : Component
             new CardContent { Children = [Box("dg-admin-stack", children)] }]
     };
 
-    private static Button Btn(string text, Action action, string css = "", bool primary = false, bool disabled = false, bool danger = false) =>
+    private static Button Btn(string text, Action action, string css = "", bool primary = false, bool disabled = false, bool danger = false, bool loading = false) =>
         new() { Children = [new Text(text)], Class = css,
             Variant = danger ? ButtonVariant.Danger : primary ? ButtonVariant.Primary : ButtonVariant.Secondary,
-            Disabled = disabled, OnClick = _ => action() };
+            Disabled = disabled, IsLoading = loading, OnClick = _ => action() };
 
     private static Button SelectedBtn(string text, Action action, string css, bool selected, bool disabled = false, bool nav = false)
     {
@@ -517,14 +690,14 @@ public sealed partial class ManagementPage : Component
 
     private Node Confirm(string key, string title, Action action, bool disabled = false, string css = "admin-confirm", bool danger = false)
     {
-        var armed = _confirm == key;
-        var trigger = Btn(armed ? "确认" + title : title, () =>
+        var description = danger
+            ? $"此操作将执行「{title}」，确认后立即生效。"
+            : $"确认要执行「{title}」吗？";
+        return Btn(title, () =>
         {
-            if (_confirm == key) { _confirm = null; action(); }
-            else { _confirm = key; Refresh(); }
+            _confirmDialog = new ConfirmDialogState(key, title, description, action, danger, css);
+            Refresh();
         }, css, disabled: Busy || disabled, danger: danger);
-        if (!armed) return trigger;
-        return Row(trigger, Btn("取消", () => { _confirm = null; Refresh(); }, "admin-confirm-cancel", disabled: Busy));
     }
 
     private string Get(string key) => _fields.GetValueOrDefault(key, "").Trim();
@@ -549,7 +722,7 @@ public sealed partial class ManagementPage : Component
                 _inspection = null;
                 Refresh();
             }
-            if (_confirm is not null) { _confirm = null; Refresh(); }
+            if (_confirmDialog is not null) { _confirmDialog = null; Refresh(); }
         }
         var isDisabled = disabled ?? (Busy || (_section == Section.Voice && Model.VoiceConfigPending));
         var rest = new AttributeDictionary { ["aria-label"] = label };

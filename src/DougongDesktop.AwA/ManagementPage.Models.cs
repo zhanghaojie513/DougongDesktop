@@ -35,7 +35,7 @@ public sealed partial class ManagementPage
         {
             _retryPolicy = key;
             _formDirty = true;
-            _confirm = null;
+            _confirmDialog = null;
             Refresh();
         }, "retry-" + key, _retryPolicy == key, Busy);
         fields.Add(Note("重试策略"));
@@ -121,7 +121,7 @@ public sealed partial class ManagementPage
     {
         _catalogEdited = true;
         _resetModels = false;
-        _confirm = null;
+        _confirmDialog = null;
         Status("");
     }
 
@@ -140,7 +140,7 @@ public sealed partial class ManagementPage
         _fields["model-name"] = m.DisplayName ?? "";
         _fields["model-context"] = m.ContextWindow.ToString(CultureInfo.InvariantCulture);
         _fields["model-output"] = m.MaxOutputTokens.ToString(CultureInfo.InvariantCulture);
-        _confirm = null;
+        _confirmDialog = null;
         Status("");
     }
 

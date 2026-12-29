@@ -939,7 +939,7 @@ void CheckProviderEditor()
     Fill("model-id", "gamma");
     Press("model-apply");
     Press("model-remove-0");
-    Press("model-remove-0");
+    Press("admin-confirm-ok");
     Press("model-default-1");
     Press("provider-save");
     var update = commands.OfType<UpdateProviderConfigCommand>().Last();
@@ -976,7 +976,7 @@ void CheckProviderEditor()
     Press("provider-profile-1");
     Check(!HasText("包括认证失败") && HasText("override") && !HasText("推理测试"), "Profile switch leaked custom state");
     Press("model-restore");
-    Press("model-restore");
+    Press("admin-confirm-ok");
     Press("provider-save");
     var restore = commands.OfType<UpdateProviderConfigCommand>().Last();
     Check(restore is { ProviderId: "test", Model: "test-model", ResetCustomModels: true, CustomModels: null,
@@ -1036,7 +1036,7 @@ Reply(new PermissionPresetListedEvent { Sequence = 26, RequestId = commands.Last
     State = new("default", "默认", [new("readonly", "只读", null, true)]) });
 Press("admin-confirm");
 Check(commands.Last() is ListPermissionPresetsCommand, "Permission change skipped confirmation");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 Check(commands.Last() is SwitchPermissionPresetCommand { Key: "readonly" }, "Wrong permission target");
 var permissionId = commands.Last().RequestId;
 Press("admin-Presets");
@@ -1353,37 +1353,37 @@ Press("native-search");
 AwaitText("找到 1 个原生包");
 Press("admin-confirm");
 Check(!Directory.EnumerateFileSystemEntries(sandbox.Plugins).Any() && app.Extensions.Loaded.Count == 0, "Install ran before confirmation");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 AwaitText("已安装原生包 · 1");
 Check(Directory.EnumerateFiles(sandbox.Plugins, "SKILL.md", SearchOption.AllDirectories).Any(), "Local package was not installed");
 Check(app.Extensions.Loaded.Count == 1 && HasText("目标查看器"), "Installed UI extension did not activate");
 Press("directory-edit");
 Fill("native-directory", "missing-directory");
 Press("directory-save");
-Press("directory-save");
+Press("admin-confirm-ok");
 Check(HasText("无法更改插件目录") && app.Extensions.Loaded.Count == 1, "Invalid directory replaced active extensions");
 Fill("native-directory", alternate);
 Press("directory-save");
 Check(app.Extensions.Loaded.Count == 1 && HasText("确认切换目录"), "Directory changed without confirmation");
-Press("directory-save");
+Press("admin-confirm-ok");
 AwaitText("已切换插件目录");
 Check(new DesktopPreferences(sandbox.Settings).PluginDirectory == alternate && app.Extensions.Loaded.Count == 0 &&
     HasText("已安装原生包 · 0") && Directory.Exists(sandbox.Plugins), "Custom directory did not isolate installed packages");
 Press("native-search");
 AwaitText("找到 1 个原生包");
 Press("admin-confirm");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 AwaitText("已安装原生包 · 1");
 Check(Directory.EnumerateFiles(alternate, "SKILL.md", SearchOption.AllDirectories).Any() &&
     app.Extensions.Loaded.Count == 1, "Installation did not target the custom directory");
 Press("admin-confirm");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 AwaitText("已安装原生包 · 0");
 Check(!Directory.EnumerateFiles(alternate, "SKILL.md", SearchOption.AllDirectories).Any() &&
     Directory.EnumerateFiles(sandbox.Plugins, "SKILL.md", SearchOption.AllDirectories).Any(),
     "Uninstall crossed plugin directories");
 Press("directory-reset");
-Press("directory-reset");
+Press("admin-confirm-ok");
 AwaitText("已恢复默认目录");
 Check(new DesktopPreferences(sandbox.Settings).PluginDirectory == sandbox.Plugins && app.Extensions.Loaded.Count == 1 &&
     HasText("已安装原生包 · 1"), "Returning to default did not restore the extension");
@@ -1501,7 +1501,7 @@ Press("open-plugins");
 Press("admin-Packages");
 AwaitText("已安装原生包 · 1");
 Press("admin-confirm");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 AwaitText("已安装原生包 · 0");
 Check(!Directory.EnumerateFiles(sandbox.Plugins, "SKILL.md", SearchOption.AllDirectories).Any(), "Package was not removed");
 Check(new DesktopPreferences(sandbox.Settings).Appearance == ProbeAppearance.Dark &&
@@ -2168,7 +2168,7 @@ Check(HasText("屏幕录制 · 已允许"), "CUA refresh failed");
 var beforeInvalid = commands.Count;
 Fill("cua-id", "bad id");
 Press("cua-grant");
-Press("cua-grant");
+Press("admin-confirm-ok");
 Check(commands.Count == beforeInvalid && HasText("请输入有效的 Bundle ID"), "Invalid bundle identifier submitted");
 Press("cua-list");
 Check(commands.Last() is GetCuaStatusCommand { IncludeRunningApps: true }, "Missing explicit running app query");
@@ -2176,22 +2176,24 @@ Reply(cua with { RequestId = commands.Last().RequestId, RunningApps = [new("com.
 Press("cua-select");
 var beforeGrant = commands.Count;
 Press("cua-grant");
+Check(host.Root.Overlay.Layers.Any(l => Elements(l).Any(n => n.Role == Role.Dialog && n.TextContent?.Contains("确认长期授权") == true)), "CUA grant did not open confirmation Dialog");
+Press("admin-confirm-cancel");
 Fill("cua-name", "Notebook");
 Press("cua-grant");
 Check(commands.Count == beforeGrant && HasText("确认长期授权"), "App edit reused an earlier confirmation");
-Press("cua-grant");
+Press("admin-confirm-ok");
 Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: true, BundleId: "com.example.notes", AppName: "Notebook" }
     && HasText("暂无已授权应用"), "Invalid or optimistic grant");
 Reply(cua with { RequestId = commands.Last().RequestId });
 Check(HasText("授权状态未按预期更新"), "Unacknowledged grant reported success");
 Press("cua-grant");
-Press("cua-grant");
+Press("admin-confirm-ok");
 var cuaGranted = cua with { RequestId = commands.Last().RequestId, AuthorizedApps = [new("com.example.notes", "Notebook", "always", now)] };
 Reply(cuaGranted);
 Check(HasText("Notebook · com.example.notes · 长期"), "Grant missing");
 Press("cua-revoke");
 Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: true }, "Revoke bypassed confirmation");
-Press("cua-revoke");
+Press("admin-confirm-ok");
 Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: false, BundleId: "com.example.notes" }, "Wrong revoke target");
 Reply(cua with { RequestId = commands.Last().RequestId });
 Check(HasText("已撤销 com.example.notes") && HasText("暂无已授权应用"), "Grant still present");
@@ -2206,7 +2208,7 @@ Reply(cua with { RequestId = commands.Last().RequestId, Supported = false, Helpe
 Check(HasText("仅支持 macOS") && HasText("Notebook · com.example.notes · 会话") &&
     !Elements(host.Root.RootElement).Any(e => e.HasClass("cua-grant") || e.HasClass("cua-accessibility")), "Unsupported CUA controls");
 Press("cua-revoke");
-Press("cua-revoke");
+Press("admin-confirm-ok");
 Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: false, BundleId: "com.example.notes" },
     "Existing authorizations cannot be cleared on an unsupported host");
 Reply(new CommandFailedEvent { Sequence = 117, RequestId = commands.Last().RequestId, Message = "无法写入授权文件", Reason = CommandFailureReason.Failed });
@@ -2255,9 +2257,9 @@ var refreshed = new SessionListedEvent { Sequence = 71, RequestId = commands.Las
 Reply(refreshed);
 Press("session-delete");
 Check(HasText("确认永久删除") && commands.Last() is ListSessionsCommand, "Session deleted without confirmation");
-Press("delete-cancel");
+Press("admin-confirm-cancel");
 Press("session-delete");
-Press("session-delete");
+Press("admin-confirm-ok");
 Check(commands.Last() is DeleteSessionCommand { SessionId: "second" } && !workspace.CanCompose, "Delete target or lock incorrect");
 Reply(new CommandFailedEvent { Sequence = 71, RequestId = commands.Last().RequestId, Reason = CommandFailureReason.Failed,
     Message = "删除失败" });
@@ -2298,7 +2300,7 @@ Press("schedule-save");
 scheduled = ((SaveScheduledTaskCommand)commands.Last()).Task;
 Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled] });
 Press("admin-confirm");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 Check(commands.Last() is RunScheduledTaskCommand { Id: "daily" }, "Missing task run");
 Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled] });
 Check(HasText("已提交执行请求"), "Task submission incorrectly presented as completion");
@@ -2309,7 +2311,7 @@ Check(commands.Last() is OpenSessionCommand { SessionId: "imp-1" }, "Execution s
 Reply(OpenReply((OpenSessionCommand)commands.Last(), "Example", dataDir, 71));
 Press("open-session-data");
 Press("session-delete");
-Press("session-delete");
+Press("admin-confirm-ok");
 var deleteRequest = commands.Last().RequestId;
 Reply(refreshed with { RequestId = null, Sessions = [refreshed.Sessions[0]] });
 Check(workspace.Current?.Id == "imp-1" && workspace.ManagingSession, "Unrelated list acknowledged deletion");
@@ -2322,7 +2324,7 @@ Press("admin-Automation");
 Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled] });
 void DeleteSchedule() => Click(Elements(host.Root.RootElement).Where(e => e.HasClass("admin-confirm")).Last());
 DeleteSchedule();
-DeleteSchedule();
+Press("admin-confirm-ok");
 Check(commands.Last() is DeleteScheduledTaskCommand { Id: "daily" }, "Missing scheduled task delete");
 Reply(schedules with { RequestId = commands.Last().RequestId });
 Check(HasText("暂无自动化任务"), "Deleted task still present");
@@ -2346,7 +2348,7 @@ Check(commands.Last() is TaskHandoffCommand { Operation: "save-draft", Revision:
 var updatedDraft = prepared with { Revision = 2, Content = ((TaskHandoffCommand)commands.Last()).Content! };
 Reply(handoffs with { RequestId = commands.Last().RequestId, Selected = updatedDraft, Items = [updatedDraft] });
 Press("admin-confirm");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 Check(commands.Last() is TaskHandoffCommand { Operation: "commit", Revision: 2 }, "Commit ignored draft revision");
 var committed = updatedDraft with { Revision = 3, State = "committed" };
 handoffs = handoffs with { RequestId = commands.Last().RequestId, Items = [committed] };
@@ -2378,11 +2380,11 @@ Reply(memoryList with { RequestId = commands.Last().RequestId, Error = "修订�
 Check(HasText("修订冲突"), "Revision conflict not surfaced");
 Press("decision-close");
 Press("admin-confirm");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 Check(commands.Last() is ProjectMemoryCommand { Operation: "approve", ExpectedRevision: 1 }, "Approval revision missing");
 Reply(memoryList with { RequestId = commands.Last().RequestId, Items = [candidate with { State = "enabled", Revision = 2 }] });
 Press("admin-confirm");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 Check(commands.Last() is ProjectMemoryCommand { Operation: "revoke", ExpectedRevision: 2 }, "Revoke revision missing");
 Reply(memoryList with { RequestId = commands.Last().RequestId });
 Press("admin-Jobs");
@@ -2407,7 +2409,7 @@ Reply(outputReply);
 Check(HasText("abcdef") && workspace.Current!.Tasks.Jobs.Find("job")?.Output == "abcdef", "Duplicated job output");
 Press("admin-confirm");
 Check(commands.Last() is ReadJobOutputCommand, "Stopped without confirmation");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 Check(commands.Last() is StopJobCommand { SessionId: "second", JobId: "job" }, "Stop job missing");
 Reply(jobsReply with { RequestId = commands.Last().RequestId, Jobs = [jobInfo with { State = BackgroundJobState.Finished, NextCursor = 6 }] });
 Check(workspace.Current!.Tasks.Jobs.RunningCount == 0, "Stopped job still running");
@@ -2420,14 +2422,14 @@ Check(workspace.Current.Tasks.Agents.Count == 0 && workspace.Current.Tasks.Agent
 Press("admin-refresh");
 Reply(fleet with { RequestId = commands.Last().RequestId });
 Press("admin-confirm");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 Check(commands.Last() is CancelSubagentCommand { SubagentId: "child" }, "Missing agent cancellation");
 Reply(fleet with { RequestId = commands.Last().RequestId });
 var finishedAgent = new SubagentUpdatedEvent { Sequence = 77, SessionId = "second", Agent = childAgent with { State = SubagentRunState.Completed } };
 Reply(finishedAgent);
 Press("admin-confirm");
 Check(commands.Last() is CancelSubagentCommand, "Result taken without confirmation");
-Press("admin-confirm");
+Press("admin-confirm-ok");
 Check(commands.Last() is TakeSubagentResultCommand { SubagentId: "child" }, "Missing result request");
 Reply(fleet with { RequestId = commands.Last().RequestId, Agents = [finishedAgent.Agent],
     Outcome = new("child", SubagentRunState.Completed, "已领取内容", null, 2) });
@@ -3378,7 +3380,7 @@ void CheckFleet()
     Check(HasText("来源回合 fleet-b") && HasText("跨轮活动 · 1 条"), "Member detail was not scoped");
     Press("fleet-action");
     Check(restoredCommands.Last() is ListSubagentsCommand, "Cancel skipped confirmation");
-    Press("fleet-action");
+    Press("admin-confirm-ok");
     Check(restoredCommands.Last() is CancelSubagentCommand { SessionId: "fleet-session", SubagentId: "worker-b" },
         "Wrong fleet cancellation");
     builder = builder with { State = SubagentRunState.Cancelled };
@@ -3394,7 +3396,7 @@ void CheckFleet()
     ListFleet([], "编队刷新失败");
     Check(HasText("编队刷新失败") && HasText("来源回合 fleet-a"), "Failed refresh removed valid selection");
     Press("fleet-action");
-    Press("fleet-action");
+    Press("admin-confirm-ok");
     Check(restoredCommands.Last() is TakeSubagentResultCommand { SubagentId: "worker-a" }, "Wrong fleet result target");
     ListFleet([builder], outcome: new(worker.Id, worker.State, "校验完整结果", null, 3));
     Check(HasText("校验完整结果") && !Elements(host.Root.RootElement).Any(e => e.HasClass("fleet-action")),
@@ -3921,6 +3923,62 @@ void CheckAuditRegressions()
     Check(approveCmd is { Action: "approve-activate", TargetId: "desktop-ext", VersionHash: "candidate-hash-01" }
         && approveCmd.Reason == "审阅通过，允许激活候选能力包",
         $"Auto Harness approve command mismatch: {approveCmd}");
+
+    // 19. Phase 1 UI optimization checks: Skeleton/EmptyState, collapsible nav groups, Dialog confirm + Escape, Progress + IsLoading, expandable long text.
+    Check(HasText("运行监控") && HasText("协作与自动化"), "Nav did not split 任务中心 into 运行监控 and 协作与自动化");
+    var collabGroup = Elements(host.Root.RootElement).First(e => e.HasClass("dg-admin-nav-group") && e.TextContent?.Contains("协作与自动化") == true);
+    Check(collabGroup.GetAttribute("aria-expanded") == "true", "Collapsible nav group did not start expanded");
+    Click(collabGroup);
+    Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("admin-Automation")), "Collapsing 协作与自动化 did not hide its children");
+    Click(Elements(host.Root.RootElement).First(e => e.HasClass("dg-admin-nav-group") && e.TextContent?.Contains("协作与自动化") == true));
+    Check(Elements(host.Root.RootElement).Any(e => e.HasClass("admin-Automation")), "Expanding 协作与自动化 did not restore its children");
+
+    Press("admin-Permissions");
+    Check(Find(e => e.HasClass("dg-admin-skeleton")).IsAttached && Find(e => e.HasClass("dg-admin-progress")).IsAttached,
+        "Loading management section did not render Skeleton and indeterminate Progress");
+    var permReq = restoredCommands.OfType<ListPermissionPresetsCommand>().Last();
+    reopenedWorkspace.Apply(new PermissionPresetListedEvent
+    {
+        Sequence = 325,
+        RequestId = permReq.RequestId,
+        State = new("default", "默认", [new("readonly", "只读", "只读模式", true)])
+    });
+    Frame();
+    var beforeConfirmDialog = restoredCommands.Count;
+    Press("admin-confirm");
+    Check(host.Root.Overlay.Layers.Any(l => Elements(l).Any(n => n.Role == Role.Dialog && n.TextContent?.Contains("确认切换到只读") == true)),
+        "Confirm did not open Arc Dialog");
+    Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+    Check(restoredCommands.Count == beforeConfirmDialog && !host.Root.Overlay.Layers.Any(l => Elements(l).Any(n => n.Role == Role.Dialog)),
+        "Escape did not cancel confirmation Dialog cleanly");
+    Press("admin-confirm");
+    Press("admin-confirm-ok");
+    var switchCmd = restoredCommands.OfType<SwitchPermissionPresetCommand>().Last();
+    Check(switchCmd.Key == "readonly", $"Confirmation Dialog did not submit expected command: {switchCmd}");
+    reopenedWorkspace.Apply(new PermissionPresetListedEvent
+    {
+        Sequence = 326,
+        RequestId = switchCmd.RequestId,
+        State = new("readonly", "只读", [new("readonly", "只读", "只读模式", true)])
+    });
+    Frame();
+
+    Press("admin-Jobs");
+    var jobsReq = restoredCommands.OfType<ListJobsCommand>().Last();
+    var longJob = new BackgroundJobInfo("job-long", "agent", "echo long", BackgroundJobState.Finished, DateTimeOffset.UtcNow, TotalBytes: 1200, NextCursor: 1200);
+    reopenedWorkspace.Apply(new JobsListedEvent { Sequence = 327, RequestId = jobsReq.RequestId, SessionId = "layout-b", Jobs = [longJob] });
+    Frame();
+    Press("job-expand");
+    var readLongReq = restoredCommands.OfType<ReadJobOutputCommand>().Last();
+    var longOutput = string.Join("\n", Enumerable.Range(1, 20).Select(i => $"line-{i:00}: " + new string('x', 30)));
+    reopenedWorkspace.Apply(new JobOutputEvent { Sequence = 328, RequestId = readLongReq.RequestId, SessionId = "layout-b", Job = longJob, OutputDelta = longOutput });
+    Frame();
+    Check(Find(e => e.HasClass("dg-expand-text")).IsAttached && HasText("展开全部"), "Long job output did not offer 展开全部 toggle");
+    Press("dg-expand-text");
+    Check(HasText("收起") && Find(e => e.HasClass("dg-expand-text")).GetAttribute("aria-expanded") == "true", "Expanding long job output did not toggle to 收起");
+    Press("dg-expand-text");
+    Check(HasText("展开全部"), "Collapsing long job output did not restore 展开全部");
+
     Press("admin-back");
 }
 CheckAuditRegressions();

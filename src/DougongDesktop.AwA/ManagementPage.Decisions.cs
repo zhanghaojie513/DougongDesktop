@@ -36,7 +36,7 @@ public sealed partial class ManagementPage
 
     private void EditDecision(ProjectDecisionInfo? item)
     {
-        _confirm = null;
+        _confirmDialog = null;
         _formDirty = false;
         _decision = item?.DecisionId ?? "decision-" + Id();
         _revision = item?.Revision ?? 0;

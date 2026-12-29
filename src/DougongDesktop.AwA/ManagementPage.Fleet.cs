@@ -39,7 +39,7 @@ public sealed partial class ManagementPage
         _memberId = id;
         _activity = null;
         _activityLimit = FleetPageSize;
-        _confirm = null;
+        _confirmDialog = null;
     }
 
     private static string LeadUsage(ConversationSession session)
@@ -145,7 +145,7 @@ public sealed partial class ManagementPage
             {
                 lines.Add(Note($"已领取 · {AgentState(result.State)}"));
                 if (!string.IsNullOrEmpty(result.Diagnostic)) lines.Add(Note(result.Diagnostic));
-                if (!string.IsNullOrEmpty(result.Text)) lines.Add(Box("dg-trace-text", new Text(result.Text)));
+                if (!string.IsNullOrEmpty(result.Text)) lines.Add(ExpandableTextBlock("fleet-res:" + member.Id, result.Text, "260px"));
             }
             else if (Registered(member))
             {
@@ -195,7 +195,7 @@ public sealed partial class ManagementPage
             {
                 void Add(string name, string? value)
                 {
-                    if (!string.IsNullOrEmpty(value)) nodes.Add(Box("dg-trace-text", new Text(name + "\n" + value)));
+                    if (!string.IsNullOrEmpty(value)) nodes.Add(ExpandableTextBlock($"fleet:{turn.TurnNumber}:{detail.Id}:{name}", name + "\n" + value, "260px"));
                 }
                 Add("内容", detail.FullContent);
                 Add("参数", detail.ArgumentsJson);

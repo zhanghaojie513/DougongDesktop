@@ -84,7 +84,7 @@ public sealed partial class ManagementPage
         {
             var btn = Btn($"{app.AppName} · {app.BundleId}", () =>
             {
-                _confirm = null;
+                _confirmDialog = null;
                 _fields["cua-id"] = app.BundleId;
                 _fields["cua-name"] = app.AppName;
                 _data = state with { RunningApps = [] };

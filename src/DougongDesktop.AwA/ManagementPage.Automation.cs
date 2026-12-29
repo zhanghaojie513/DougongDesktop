@@ -25,7 +25,7 @@ public sealed partial class ManagementPage
 
     private void EditTask(ScheduledTaskInfo task)
     {
-        _confirm = null;
+        _confirmDialog = null;
         _formDirty = false;
         _editingTask = task;
         _fields["schedule-name"] = task.Name;

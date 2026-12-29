@@ -6,9 +6,22 @@
             <Badge Variant="BadgeVariant.Danger">此操作可能无法撤销</Badge>
         }
         <text class="summary">@Request.Summary</text>
-        <div class="arguments">
-            <text class="summary arguments-text">@Request.ArgumentsJson</text>
-        </div>
+        @if (ExpandArgs)
+        {
+            <div class="arguments-expanded">
+                <text class="summary arguments-text">@Request.ArgumentsJson</text>
+            </div>
+        }
+        else
+        {
+            <ScrollArea Class="arguments" MaxHeight="120px" ShowFadeMask="true" FadeSizePx="20">
+                <text class="summary arguments-text">@Request.ArgumentsJson</text>
+            </ScrollArea>
+        }
+        @if (IsLongArguments)
+        {
+            <Button Class="approval-expand-args" Variant="ButtonVariant.Ghost" aria-expanded="@(ExpandArgs ? "true" : "false")" @onclick="ToggleArgs">@(ExpandArgs ? "收起参数" : "展开全部参数")</Button>
+        }
         <div class="approval-actions">
             <Button Class="allow-once" Disabled="@(!Enabled)" @onclick="Allow">仅允许本次</Button>
             <Button Class="allow-session" Disabled="@(!Enabled)" Variant="ButtonVariant.Secondary" @onclick="AllowSession">本会话允许</Button>
@@ -18,7 +31,8 @@
     </CardContent>
 </Card>
 <style>
-    .arguments { max-height: 120px; overflow-y: auto; }
+    .arguments { width: 100%; }
+    .arguments-expanded { width: 100%; }
     .arguments-text { font-family: monospace; white-space: pre-wrap; }
     .summary { overflow-wrap: anywhere; }
     .approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -27,6 +41,9 @@
     public ApprovalRequest Request { get; set; } = null!;
     public ConversationWorkspace Workspace { get; set; } = null!;
     public bool Enabled { get; set; }
+    [State] private bool _expandArgs;
+    private bool IsLongArguments => (Request.ArgumentsJson?.Length ?? 0) > 220 || (Request.ArgumentsJson?.Count(c => c == '\n') ?? 0) >= 5;
+    private void ToggleArgs() => ExpandArgs = !ExpandArgs;
     private void Allow() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowOnce);
     private void AllowSession() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowForSession);
     internal void Deny() => Workspace.Approve(Request.RequestId, ApprovalDecision.Deny);

@@ -40,7 +40,7 @@ public sealed partial class ManagementPage
     private void ToggleDirectory(bool edit)
     {
         _editDirectory = edit;
-        _confirm = null;
+        _confirmDialog = null;
         _fields["native-directory"] = Preferences.PluginDirectory ?? "";
         Status("");
     }
@@ -82,7 +82,7 @@ public sealed partial class ManagementPage
         catch (Exception ex) { Status("无法保存安装源：" + ex.Message); return; }
         _fields["native-feed"] = feed ?? "";
         _entries = [];
-        _confirm = null;
+        _confirmDialog = null;
         Status(feed == null ? "已恢复 nuget.org" : "已保存安装源");
     }
 }

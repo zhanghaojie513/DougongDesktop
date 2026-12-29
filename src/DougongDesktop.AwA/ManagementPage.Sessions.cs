@@ -24,17 +24,19 @@ public sealed partial class ManagementPage
                 Btn("导入会话", Import, "import-start", true, blocked))));
         if (Model.Current is { } current)
         {
-            var deleting = _confirm == "delete/" + current.Id;
-            var remove = Btn(deleting ? "确认永久删除" : "删除当前会话", () =>
+            var remove = Btn("删除当前会话", () =>
             {
-                if (deleting) { _confirm = null; Model.DeleteSession(current.Id); }
-                else { _confirm = "delete/" + current.Id; Refresh(); }
-            }, "session-delete", disabled: blocked || !Model.CanDeleteSession);
-            remove.Variant = global::AwA.Arc.ButtonVariant.Danger;
-            var hint = deleting ? "将永久删除此会话、草稿及本地日志，无法撤销。"
-                : Model.CanDeleteSession ? "若只想隐藏此会话，可返回会话选择归档。" : "请等待当前操作结束并保存文件修改。";
-            content.Add(Block("删除会话", Note($"{current.Title} · {current.Id}"), Note(hint),
-                deleting ? Row(remove, Btn("取消", () => { _confirm = null; Refresh(); }, "delete-cancel")) : Row(remove)));
+                _confirmDialog = new ConfirmDialogState(
+                    "delete/" + current.Id,
+                    "永久删除",
+                    $"将永久删除会话「{current.Title}」（{current.Id}）、草稿及本地日志，无法撤销。",
+                    () => Model.DeleteSession(current.Id),
+                    Danger: true,
+                    Css: "session-delete");
+                Refresh();
+            }, "session-delete", disabled: blocked || !Model.CanDeleteSession, danger: true);
+            var hint = Model.CanDeleteSession ? "若只想隐藏此会话，可返回会话选择归档。" : "请等待当前操作结束并保存文件修改。";
+            content.Add(Block("删除会话", Note($"{current.Title} · {current.Id}"), Note(hint), Row(remove)));
         }
     }
 
@@ -48,7 +50,7 @@ public sealed partial class ManagementPage
         { Status("会话标识不能用作文件名。"); return; }
         var path = Path.Combine(directory, format == "zip" ? $"session-{id}.zip" : $"{id}.jsonl");
         if (File.Exists(path)) { Status("同名文件已存在，请选择其他目录或先移动原文件。"); return; }
-        _confirm = null;
+        _confirmDialog = null;
         Status("");
         Model.ExportLog(id, format, path, callback => dispatcher.Post(callback));
     }
@@ -60,7 +62,7 @@ public sealed partial class ManagementPage
         if (!Path.IsPathFullyQualified(file) || !File.Exists(file) || !file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         { Status("请选择已有的 ZIP 文件。"); return; }
         if (!Path.IsPathFullyQualified(directory) || !Directory.Exists(directory)) { Status("请选择有效的目标工作区。"); return; }
-        _confirm = null;
+        _confirmDialog = null;
         Status("");
         Model.ImportSessions(file, directory);
     }
@@ -69,7 +71,7 @@ public sealed partial class ManagementPage
     {
         if (Busy || Root?.Platform.Files is not { IsSupported: true } storage || Root.Host?.Dispatcher is not { } dispatcher) return;
         var operation = _nativeOperation = new object();
-        _confirm = null;
+        _confirmDialog = null;
         Refresh();
         string? path = null, error = null;
         try

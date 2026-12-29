@@ -43,7 +43,7 @@ public sealed partial class ManagementPage
         {
             _fields[field] = id;
             _formDirty = true;
-            _confirm = null;
+            _confirmDialog = null;
             Refresh();
         }, field + "-" + (suffix ?? id), Get(field) == id, locked);
         content.Add(Row(Option("voice-provider", "apple-speech", "Apple Speech（macOS）"),

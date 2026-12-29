@@ -94,7 +94,7 @@ public sealed partial class ManagementPage
         if (command is TaskHandoffCommand { Operation: "resume" } resume)
         {
             _pending = resume.RequestId;
-            _confirm = null;
+            _confirmDialog = null;
             Progress("正在重新核验交接…");
             Model.Resume(resume);
         }
@@ -162,7 +162,7 @@ public sealed partial class ManagementPage
             if (entry.IsExpanded)
             {
                 if (job.OmittedBytes > 0) rows.Add(Note($"已省略 {BackgroundJobStore.FormatBytes(job.OmittedBytes)}"));
-                rows.Add(Box("dg-task-output", new Text(entry.Output.Length > 0 ? entry.Output : "暂无输出")));
+                rows.Add(ExpandableTextBlock("job-out:" + job.Id, entry.Output.Length > 0 ? entry.Output : "暂无输出", "320px", mono: true));
             }
             var card = Block($"{BackgroundJobStore.FormatState(job)} · {job.Command}", [..rows]);
             card.Key = job.Id;

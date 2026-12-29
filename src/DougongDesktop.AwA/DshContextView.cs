@@ -175,7 +175,8 @@ public sealed partial class DshContextView : Component
                         new Button { Class = "snapshot-open", Variant = ButtonVariant.Ghost, Children = [new Text(session.Title)],
                             Disabled = !Model.CanStartSession || Model.Current?.Id == session.Id, OnClick = _ => Model.Open(session.Id) },
                         new Text(_stats.GetValueOrDefault(session.Id)?.ToString() ?? "暂无快照")] });
-                nodes.Add(new Div { Class = "dg-snapshot-list", Children = [..rows] });
+                nodes.Add(new ScrollArea { Class = "dg-snapshot-list", MaxHeight = "260px", ShowFadeMask = true, FadeSizePx = 20,
+                    Children = [new Div { Class = "dg-snapshot-list-inner", Children = [..rows] }] });
             }
         }
         if (!Overview && Model.Current is { } current) Details(nodes, current);

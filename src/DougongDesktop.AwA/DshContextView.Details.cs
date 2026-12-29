@@ -98,7 +98,8 @@ public sealed partial class DshContextView
         var target = rows.Find(r => r.Id == PreviewId);
         if (target != null) nodes.Add(Entry(target, true));
         var list = rows.AsEnumerable().Reverse().Where(r => r != target).Take(_limit).Select(r => Entry(r, false));
-        nodes.Add(new Div { Class = "dg-snapshot-list", Children = [..list] });
+        nodes.Add(new ScrollArea { Class = "dg-snapshot-list", MaxHeight = "260px", ShowFadeMask = true, FadeSizePx = 20,
+            Children = [new Div { Class = "dg-snapshot-list-inner", Children = [..list] }] });
         if (rows.Count > _limit + (target == null ? 0 : 1))
             nodes.Add(new Button { Class = "preview-more", Children = [new Text("更早的消息")],
                 OnClick = _ => { _limit += PageSize; Refresh(); } });

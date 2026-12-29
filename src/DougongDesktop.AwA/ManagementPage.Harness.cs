@@ -58,11 +58,7 @@ public sealed partial class ManagementPage
         var overview = _harnessOverview ?? _data as HarnessOverviewEvent;
         if (overview is null)
         {
-            content.Add(new EmptyState
-            {
-                Title = Busy ? "正在读取 Auto Harness 状态…" : Model.Connected ? "暂未加载审阅状态" : "引擎未连接",
-                Description = Busy ? "正在从 AgentHost 读取工单与能力包状态。" : "点击右上角「刷新」或连接引擎后即可查看待审工单与激活门禁。"
-            });
+            BuildSectionPlaceholder(content);
             return;
         }
 

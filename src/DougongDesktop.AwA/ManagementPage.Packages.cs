@@ -162,7 +162,7 @@ public sealed partial class ManagementPage
     {
         if (Busy || Root?.Host?.Dispatcher is not { } dispatcher) return;
         var token = _nativeOperation = new();
-        _confirm = null;
+        _confirmDialog = null;
         Progress("正在处理…");
         try
         {

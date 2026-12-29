@@ -17,6 +17,14 @@
 .dg-admin { display: flex; width: 100%; height: 100%; background-color: var(--dg-background); color: var(--dg-foreground); }
 .dg-admin-nav { display: flex; flex-direction: column; gap: 6px; width: 218px; padding: 18px; background-color: var(--dg-surface); border-right: 1px solid var(--dg-border); overflow-y: auto; }
 .dg-admin-nav button { justify-content: flex-start; }
+.dg-admin-nav-group { font-weight: 600; font-size: var(--arc-type-sm); color: var(--dg-muted); margin-top: 8px; padding-left: 6px; }
+.dg-admin-progress-wrap { display: flex; flex-direction: column; gap: 4px; max-width: 900px; }
+.dg-admin-progress { width: 100%; }
+.dg-expand-block { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; width: 100%; }
+.dg-task-output { width: 100%; }
+.dg-task-output-body { white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace; }
+.dg-snapshot-list { width: 100%; }
+.dg-snapshot-list-inner { display: flex; flex-direction: column; gap: 6px; }
 .dg-admin-main { display: flex; flex: 1; flex-direction: column; min-width: 0; padding: 22px 28px; gap: 12px; }
 .dg-admin-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .dg-admin-stack { display: flex; flex-direction: column; gap: 12px; max-width: 900px; }
@@ -26,8 +34,6 @@
 .dg-admin-note { color: var(--dg-muted); font-size: var(--arc-type-sm); overflow-wrap: anywhere; }
 .dg-client-slot { display: flex; flex-direction: column; height: 100%; min-height: 360px; }
 .dg-client-web { flex: 1; min-height: 0; }
-.dg-task-output { max-height: 320px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace; }
-.dg-snapshot-list { display: flex; flex-direction: column; max-height: 260px; overflow-y: auto; gap: 6px; }
 .dg-context { display: flex; flex-direction: column; min-width: 0; gap: 12px; }
 .voice-level { width: 84px; }
 
@@ -51,7 +57,8 @@
 /* Historical calls are read-only. Only the live approval request can authorize execution. */
 .transcript-tool [data-slot="arc-tool-call-actions"],
 .transcript-tool [data-slot="arc-tool-call-note"] { display: none; }
-.dg-trace-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto; }
+.dg-trace-text { width: 100%; }
+.dg-trace-text-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dg-trace-map { display: flex; gap: 8px; height: 78px; }
 .dg-trace-labels { display: flex; flex-direction: column; justify-content: space-around; }
 .dg-trace-track { position: relative; flex: 1; height: 78px; overflow: hidden; background-color: var(--dg-surface); }

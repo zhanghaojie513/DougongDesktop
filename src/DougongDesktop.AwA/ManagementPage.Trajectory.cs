@@ -143,7 +143,7 @@ public sealed partial class ManagementPage
                 Note($"{selected.RoleLabel} · {selected.ModelName} · {selected.StartedAt.ToLocalTime():HH:mm:ss.fff}")) };
             void Add(string label, string? value)
             {
-                if (!string.IsNullOrEmpty(value)) detail.Add(Box("dg-trace-text", new Text(label + "\n" + value)));
+                if (!string.IsNullOrEmpty(value)) detail.Add(ExpandableTextBlock($"trace:{turn.TurnId}:{selected.Id}:{label}", label + "\n" + value, "260px"));
             }
             if (selected.Kind == TrajectoryEventKind.Subtool && turn.Spans.FirstOrDefault(s => s.Id == selected.Id) is { } span)
             {
