@@ -519,6 +519,24 @@ void Shortcut(PhysicalKey key, KeyModifiers modifiers)
     window.TypeKey(key, modifiers);
     Frame();
 }
+bool FileFindOpen() => Elements(host.Root.RootElement).Any(e => e.GetAttribute("data-slot") == "arc-code-editor-find");
+CodeEditor FileEditor() => Elements(Find(e => e.HasClass("dock-file-editor"))).SelectMany(Owners).OfType<CodeEditor>().First();
+Press("dock-source");
+Check(FileEditor().IsReadOnly, "Markdown source should start read-only");
+Press("dock-wrap");
+Check(FileEditor().WordWrap, "Word wrap was not applied");
+Press("dock-wrap");
+Check(!FileEditor().WordWrap, "Word wrap stayed on");
+Press("dock-find");
+Check(FileFindOpen(), "Arc find overlay did not open");
+window.TypeText("测试");
+Frame();
+Check(Elements(Find(e => e.GetAttribute("data-slot") == "arc-code-editor-find"))
+    .Any(e => e.TextContent == "1 of 1"), "Find did not match Markdown source");
+Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+Check(!FileFindOpen() && workspace.File != null, "Escape closed file instead of find");
+Press("dock-source");
+Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("dock-file-editor")), "Source did not return to Markdown");
 workspace.Current!.Draft = "请查看";
 Press("dock-mention-file");
 Check(workspace.Current.Draft == "请查看 @README.md ", "File reference replaced existing text");
@@ -530,6 +548,28 @@ Frame();
 Press("dock-edit-file");
 workspace.FileDraft = "未保存";
 Frame();
+Press("dock-edit-file");
+Check(FileEditor().IsReadOnly && workspace.CanSave, "Read-only lost dirty draft");
+FileEditor().FocusEditor();
+window.TypeText("X");
+Frame();
+Check(workspace.FileDraft == "未保存", "Read-only accepted edits");
+Press("dock-source");
+Check(Elements(Find(e => e.Id == "dock-files")).SelectMany(Owners).OfType<Markdown>().Any(m => m.Text == "未保存") && workspace.CanSave, "Markdown preview ignored dirty draft");
+Press("dock-copy-all");
+Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult() == "未保存", "Copy ignored draft");
+var picker = platform.HeadlessStorageProvider;
+var writesBefore = commands.OfType<WriteFileCommand>().Count();
+picker.EnqueueSaveFile(null);
+Press("dock-save-as");
+Check(picker.SaveFileRequests.Last().SuggestedFileName == "README.md" && workspace.CanSave, "Save As cancellation lost draft");
+var savedCopy = picker.CreateFile("copy.md", "longer previous content");
+picker.EnqueueSaveFile(savedCopy);
+Press("dock-save-as");
+Check(System.Text.Encoding.UTF8.GetString(savedCopy.ReadAllBytes()) == "未保存" && workspace.CanSave &&
+    commands.OfType<WriteFileCommand>().Count() == writesBefore, "Save As changed original or wrote stale content");
+Press("dock-edit-file");
+Check(!FileEditor().IsReadOnly, "Could not resume editing after preview");
 Press("dock-close-file");
 Check(workspace.FileDraft == "未保存" && HasText("此操作无法撤销"), "Dirty file closed without confirmation");
 Press("dock-keep-editing");
@@ -3535,11 +3575,21 @@ void CheckAuditRegressions()
     });
     Frame();
     Check(errors.Count == 0 && HasText("图片解码失败"), "Invalid Base64 image crashed or hid decode error");
+    reopenedWorkspace.SelectFile(new("image.png", false, 68));
+    var imageReq = restoredCommands.OfType<ReadFileCommand>().Last();
+    const string pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    reopenedWorkspace.Apply(new FileReadEvent { Sequence = 306, RequestId = imageReq.RequestId, Path = imageReq.Path,
+        Base64Content = pngData, IsBinary = true });
+    Frame();
+    var pngCopy = picker.CreateFile("copy.png", Array.Empty<byte>());
+    picker.EnqueueSaveFile(pngCopy);
+    Press("dock-save-as");
+    Check(pngCopy.ReadAllBytes().SequenceEqual(Convert.FromBase64String(pngData)), "Image bytes changed on export");
     reopenedWorkspace.SelectFile(new("demo.cs", false, 13));
     var demoReq = restoredCommands.OfType<ReadFileCommand>().Last();
     reopenedWorkspace.Apply(new FileReadEvent
     {
-        Sequence = 306, RequestId = demoReq.RequestId, Path = demoReq.Path,
+        Sequence = 307, RequestId = demoReq.RequestId, Path = demoReq.Path,
         TextContent = "class Demo {}"
     });
     Frame();
@@ -4096,7 +4146,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: file Save As, copy, Markdown source, read-only, find and wrap, decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>

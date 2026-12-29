@@ -28,6 +28,10 @@
             <Button Class="file-editor" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Editor, file.Path, false)">编辑器打开</Button>
             <Button Class="file-default" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || file.Error != null)" @onclick="() => FileAction(DiskAction.Default, file.Path, false)">默认应用打开</Button>
             <Button Class="file-reveal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Reveal, file.Path, false)">文件管理器</Button>
+            @if (file.Error == null && file.Truncated == null && (file.TextContent != null || file.Base64Content != null))
+            {
+                <Button Class="dock-save-as" Variant="ButtonVariant.Ghost" Disabled="@_exporting.Value" @onclick="SaveAs">另存为…</Button>
+            }
             <text class="path">@file.Path</text>
         </div>
         @if (_discard.Value is { } pending && Model.CanSave && pending.Text == Model.FileDraft)
@@ -37,6 +41,10 @@
                 <Button Class="dock-keep-editing" Variant="ButtonVariant.Secondary" @onclick="CancelClose">继续编辑</Button>
                 <Button Class="dock-discard-file" Variant="ButtonVariant.Danger" @onclick="ConfirmClose">放弃修改</Button>
             </div>
+        }
+        @if (_notice.Value is { } notice)
+        {
+            <text role="status" class="path">@notice</text>
         }
         @if (_imageError is { } imgErr)
         {
@@ -48,22 +56,32 @@
                 @image
             </div>
         }
-        else if (file.TextContent is { } text)
+        else if (file.TextContent != null)
         {
             <div class="actions">
-                @if (!Editing && file.Truncated is null)
+                @if (file.Truncated == null && file.Error == null)
                 {
-                    <Button Class="dock-edit-file" Variant="ButtonVariant.Secondary" @onclick="StartEditing">编辑</Button>
+                    <Button Class="dock-copy-all" Variant="ButtonVariant.Ghost" @onclick="CopyAll">复制全文</Button>
+                    <Button Class="dock-edit-file" Variant="ButtonVariant.Secondary" Disabled="@Model.Saving" @onclick="ToggleEditing">@(Editing ? "只读" : "编辑")</Button>
+                    @if (Editing || Model.CanSave || Model.Saving)
+                    {
+                        <Button Class="dock-save-file" Disabled="@(!CanSave)" @onclick="Model.SaveFile">保存文件</Button>
+                    }
                 }
-                @if (Editing && file.Truncated is null)
+                @if (IsMarkdown(file.Path))
                 {
-                    <Button Class="dock-save-file" Disabled="@(!CanSave)" @onclick="Model.SaveFile">保存文件</Button>
+                    <Button Class="dock-source" Variant="ButtonVariant.Ghost" @onclick="ToggleSource">@(Preview ? "源码" : "预览")</Button>
+                }
+                @if (!Preview)
+                {
+                    <Button Class="dock-find" Variant="ButtonVariant.Ghost" @onclick="ShowFind">查找</Button>
+                    <Button Class="dock-wrap" Variant="ButtonVariant.Ghost" aria-pressed="@(_wrap.Value ? "true" : "false")" @onclick="ToggleWrap">@(_wrap.Value ? "取消换行" : "自动换行")</Button>
                 }
             </div>
-            @if (!Editing && Model.Location == null && IsMarkdown(file.Path))
+            @if (Preview)
             {
                 <div class="body-scroll">
-                    <Markdown Text="@text" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
+                    <Markdown Text="@Model.FileDraft" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
                 </div>
             }
             else
@@ -71,7 +89,7 @@
                 <div class="editor-host">
                     <CodeEditor @key="file.Path" Class="dock-file-editor" InlineStyle="height:100%;width:100%;" Text="@Model.FileDraft"
                                 LanguageId="@(DocumentPreviewClassifier.EditorLanguageForPath(file.Path) ?? "plaintext")"
-                                IsReadOnly="@(!Editing || Model.Saving || file.Truncated != null)" OnReady="Ready" OnTextChanged="Edit" />
+                                WordWrap="@_wrap.Value" IsReadOnly="@(!Editing || Model.Saving || file.Truncated != null)" OnReady="Ready" OnTextChanged="Edit" />
                 </div>
             }
         }
@@ -123,12 +141,12 @@
 <style>
     .panel { height: 100%; min-height: 0; padding: var(--dg-space-4); display: flex; flex-direction: column; gap: var(--dg-space-3); overflow: hidden; }
     .body-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--dg-space-3); }
-    .editor-host { flex: 1; min-height: 240px; min-width: 0; display: flex; flex-direction: column; }
+    .editor-host { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
     .actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); padding-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); }
     .path { overflow-wrap: anywhere; color: var(--dg-muted); }
     .error { overflow-wrap: anywhere; color: var(--arc-danger); }
     .dock-file-entry { width: 100%; justify-content: flex-start; }
-    .dock-file-editor { flex: 1; min-height: 240px; width: 100%; }
+    .dock-file-editor { flex: 1; min-height: 0; width: 100%; }
     .target { flex: 1; min-width: 100px; }
 </style>
 
@@ -169,6 +187,8 @@
             CancelClose();
             if (Model.File?.Path != _imageFile?.Path)
             {
+                _notice.Value = null;
+                _source.Value = Model.Location != null || Model.CanSave;
                 _editor = null;
                 _shown = null;
                 if (Model.File == null && _imageFile != null) _target.Value = "";
@@ -197,7 +217,11 @@
             }
         }
         _version.Value = _version.Peek() + 1;
-        if (Model.Location != null && !ReferenceEquals(_shown, Model.Location)) Root?.RequestAfterLayout(Reveal);
+        if (Model.Location != null && !ReferenceEquals(_shown, Model.Location))
+        {
+            _source.Value = true;
+            Root?.RequestAfterLayout(Reveal);
+        }
     }
     private sealed record PendingClose(FileReadEvent File, string Text);
     private readonly State<PendingClose?> _discard = new((PendingClose?)null);
@@ -240,7 +264,68 @@
         CancelClose();
         Model.FileDraft = value;
     }
-    private void StartEditing() => _editing.Value = true;
+    private readonly State<bool> _source = new(false);
+    private readonly State<bool> _wrap = new(false);
+    private readonly State<bool> _exporting = new(false);
+    private readonly State<string?> _notice = new((string?)null);
+    private bool Preview => File is { } file && IsMarkdown(file.Path) && !_source.Value && !Editing;
+    private void ToggleEditing()
+    {
+        _source.Value = true;
+        _editing.Value = !Editing;
+    }
+    private void ToggleSource()
+    {
+        _source.Value = Preview;
+        _editing.Value = false;
+    }
+    private void ToggleWrap() => _wrap.Value = !_wrap.Peek();
+    private void ShowFind() => _editor?.ShowFind();
+
+    private async void CopyAll()
+    {
+        if (Root?.Host?.Dispatcher is not { } dispatcher || File is not { } file) return;
+        if (Root.Input.Clipboard is not { } clipboard) { _notice.Value = "剪贴板不可用"; return; }
+        string message;
+        try
+        {
+            await clipboard.SetTextAsync(Model.FileDraft);
+            message = "已复制全文";
+        }
+        catch (Exception ex) { message = $"复制失败：{ex.Message}"; }
+        dispatcher.Post(() => { if (IsMounted && ReferenceEquals(file, Model.File)) _notice.Value = message; });
+    }
+
+    private async void SaveAs()
+    {
+        if (_exporting.Peek() || File is not { Error: null, Truncated: null } file ||
+            Root?.Host?.Dispatcher is not { } dispatcher) return;
+        if (Root.Platform.Files is not { IsSupported: true } storage) { _notice.Value = "文件选择器不可用"; return; }
+        var draft = Model.FileDraft;
+        _exporting.Value = true;
+        _notice.Value = null;
+        string? message = null;
+        try
+        {
+            var bytes = file.Base64Content is { } data ? Convert.FromBase64String(data) : System.Text.Encoding.UTF8.GetBytes(draft);
+            var target = await storage.SaveFileAsync(new() { Title = "另存为", SuggestedFileName = System.IO.Path.GetFileName(file.Path) });
+            if (target != null)
+            {
+                await using var stream = await target.OpenWriteAsync();
+                if (stream.CanSeek) stream.SetLength(0);
+                await stream.WriteAsync(bytes);
+                message = $"已另存为 {target.Name}";
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { message = $"另存为失败：{ex.Message}"; }
+        dispatcher.Post(() =>
+        {
+            if (!IsMounted) return;
+            _exporting.Value = false;
+            if (ReferenceEquals(file, Model.File)) _notice.Value = message;
+        });
+    }
     private static bool IsMarkdown(string path) =>
         DocumentPreviewClassifier.Classify(path, isBinary: false, hasImageContent: false, hasError: false) == DocumentPreviewKind.Markdown;
 }

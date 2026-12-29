@@ -284,6 +284,9 @@ public partial class ConversationWorkspacePage
         }
         if (key == PhysicalKey.Escape && e.Modifiers == KeyModifiers.None)
         {
+            // Let Arc dismiss its find widget before closing the document.
+            for (var node = focus; node != null; node = node.Parent)
+                if (node.GetAttribute("data-slot") == "arc-code-editor-find") return;
             if (Panel != 0) { if (_management?.ClearTraceRange() != true) { if (_management is { } page) page.RequestClose(); else Back(); } }
             else if (_renaming != null) CancelRename();
             else if (Active != null) ClosePanel();
