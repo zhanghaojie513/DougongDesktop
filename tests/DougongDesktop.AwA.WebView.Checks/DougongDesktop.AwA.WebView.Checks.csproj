@@ -1,10 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <DefineConstants Condition="'$(PublishAot)' == 'true'">$(DefineConstants);DOUGONG_NATIVEAOT</DefineConstants>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/DougongDesktop.AwA.Desktop/DougongDesktop.AwA.Desktop.csproj" />
-    <ProjectReference Include="../../samples/SampleAwAPlugin/SampleAwAPlugin.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../samples/SampleAwAPlugin/SampleAwAPlugin.csproj">
+      <ReferenceOutputAssembly Condition="'$(PublishAot)' != 'true'">false</ReferenceOutputAssembly>
+    </ProjectReference>
     <None Include="../../samples/SampleAwAPlugin/bin/$(Configuration)/$(TargetFramework)/SampleAwAPlugin.dll" Link="Fixtures/SampleAwAPlugin.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- NativeAOT strips managed assemblies from publish. Keep a separate, external DLL for the incompatibility check. -->
+  <Target Name="CopyPluginFixture" AfterTargets="Publish" Condition="'$(PublishAot)' == 'true'">
+    <Copy SourceFiles="$(TargetDir)Fixtures/SampleAwAPlugin.dll" DestinationFolder="$(PublishDir)Fixtures" />
+  </Target>
 </Project>

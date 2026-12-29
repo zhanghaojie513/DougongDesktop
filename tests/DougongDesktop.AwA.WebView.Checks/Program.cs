@@ -55,6 +55,14 @@ sealed class ProbeApp(string hostUrl, string fixture, DesktopPreferences setting
     public override void Initialize()
     {
         var loaded = Extensions.LoadOne(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SampleAwAPlugin.dll"));
+#if DOUGONG_NATIVEAOT
+        if (System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ||
+            loaded.Status != ExtensionLoadStatus.Skipped || loaded.Reason?.Contains("NativeAOT") != true)
+            throw new InvalidOperationException("Expected a NativeAOT DLL compatibility notice: " + loaded);
+        Console.WriteLine("PASS NativeAOT rejected dynamic UI DLL; testing linked sample");
+        loaded = Extensions.RegisterCompiled(new SampleAwAPlugin.SampleExtension());
+        Extensions.Reload(null);
+#endif
         if (Extensions.Loaded.Count != 1) throw new InvalidOperationException(loaded.ToString());
         ArcControls.Register();
         ArcTheme.Register();
@@ -185,7 +193,8 @@ sealed class ProbeApp(string hostUrl, string fixture, DesktopPreferences setting
                         })()
                         """).WaitAsync(TimeSpan.FromSeconds(3));
                     detail += " " + (result.JsonResult ?? result.ErrorMessage);
-                    if (result.Succeeded && System.Text.Json.JsonSerializer.Deserialize<string>(result.JsonResult ?? "null") == expected[step])
+                    using var value = System.Text.Json.JsonDocument.Parse(result.Succeeded ? result.JsonResult ?? "null" : "null");
+                    if (result.Succeeded && value.RootElement.GetString() == expected[step])
                     {
                         Console.WriteLine("PASS " + expected[step]);
                         dispatcher.Post(() =>

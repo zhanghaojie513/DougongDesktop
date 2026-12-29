@@ -13,7 +13,7 @@ namespace DougongDesktop.AwAFrontend;
 public sealed class ArcExtensionHost : IPackageActivation, IDisposable
 {
     private sealed record Entry(string Id, string Name, string SourcePath, IAwAUiExtension Instance,
-        AssemblyLoadContext Context, Panel[] Panels, List<IDisposable> Menus) : IPackageExtension;
+        AssemblyLoadContext? Context, Panel[] Panels, List<IDisposable> Menus) : IPackageExtension;
 
     public sealed record Panel(string Id, ExtensionPanel Definition)
     {
@@ -160,7 +160,7 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
         _batchDepth++;
         try
         {
-            foreach (var entry in _entries.ToArray()) Unload(entry);
+            foreach (var entry in _entries.Where(e => e.Context != null).ToArray()) Unload(entry);
             if (directory != null && Directory.Exists(directory)) LoadFromDirectory(directory);
             else Diagnostics = [];
             if (!previousDiagnostics.SequenceEqual(Diagnostics))
@@ -202,9 +202,9 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
     public ExtensionLoadResult LoadOne(string assemblyPath)
     {
         var file = Path.GetFileName(assemblyPath);
+#if !DOUGONG_NATIVEAOT
         PluginContext? context = null;
-        IAwAUiExtension? instance = null;
-        var handles = new List<IDisposable>();
+#endif
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -217,13 +217,39 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
             if (!metadata.AssemblyReferences.Any(h => metadata.GetString(metadata.GetAssemblyReference(h).Name) == contract))
                 return ExtensionLoadResult.Skipped(file, "未引用 AwAUI 扩展契约");
 
+#if DOUGONG_NATIVEAOT
+            return ExtensionLoadResult.Skipped(file, "NativeAOT 不支持动态 UI 程序集，请使用 DSH 网页扩展或随宿主编译。");
+#else
             context = new PluginContext(path);
             stream.Position = 0;
             var types = context.LoadFromStream(stream).GetExportedTypes()
                 .Where(t => !t.IsAbstract && typeof(IAwAUiExtension).IsAssignableFrom(t)).ToArray();
             if (types.Length == 0) return ExtensionLoadResult.Skipped(file, "无扩展入口");
             if (types.Length > 1) return ExtensionLoadResult.Rejected(file, "每个程序集只能有一个 IAwAUiExtension 入口");
-            instance = (IAwAUiExtension)Activator.CreateInstance(types[0])!;
+            var instance = (IAwAUiExtension)Activator.CreateInstance(types[0])!;
+            var owner = context;
+            context = null;
+            return Activate(path, instance, owner);
+#endif
+        }
+        catch (Exception ex) { return ExtensionLoadResult.Failed(file, ex.GetBaseException().Message); }
+#if !DOUGONG_NATIVEAOT
+        finally { context?.Unload(); }
+#endif
+    }
+
+    /// <summary>Register a UI extension linked at build time, without loading an assembly from disk.</summary>
+    public ExtensionLoadResult RegisterCompiled(IAwAUiExtension instance) =>
+        Activate("compiled/" + instance.GetType().Name, instance, null);
+
+    private ExtensionLoadResult Activate(string path, IAwAUiExtension instance, AssemblyLoadContext? context)
+    {
+        var file = Path.GetFileName(path);
+        var handles = new List<IDisposable>();
+        var registered = false;
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             var id = instance.Id;
             var name = instance.DisplayName;
             if (string.IsNullOrWhiteSpace(id) || id.Contains('/') || id.StartsWith("dsh:", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(name) || _entries.Any(x => x.Id == id))
@@ -242,14 +268,14 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
                 foreach (var item in contributor.GetContextMenuContributions())
                     handles.Add(Menus.Register(item with { Origin = SlotOccupantOrigin.Installed }));
             _entries.Add(new(id, name, path, instance, context, panels, handles));
-            context = null;
+            registered = true;
             Notify();
             return ExtensionLoadResult.Loaded(file, id, name);
         }
         catch (Exception ex) { return ExtensionLoadResult.Failed(file, ex.GetBaseException().Message); }
         finally
         {
-            if (context is not null) Release(instance, handles, context);
+            if (!registered) Release(instance, handles, context);
         }
     }
 
@@ -261,12 +287,12 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
         Release(entry.Instance, [], entry.Context);
     }
 
-    private static void Release(IAwAUiExtension? instance, List<IDisposable> handles, AssemblyLoadContext context)
+    private static void Release(IAwAUiExtension? instance, List<IDisposable> handles, AssemblyLoadContext? context)
     {
         foreach (var handle in handles) handle.Dispose();
         try { (instance as IDisposable)?.Dispose(); }
         catch (Exception ex) { Report("dispose", ex); }
-        context.Unload();
+        context?.Unload();
     }
 
     internal static void Report(string id, Exception error) => Console.Error.WriteLine($"[AwAUI] {id} · {error.Message}");
@@ -279,6 +305,7 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
         foreach (var entry in _entries.ToArray()) Unload(entry);
     }
 
+#if !DOUGONG_NATIVEAOT
     private sealed class PluginContext(string path) : AssemblyLoadContext(isCollectible: true)
     {
         private readonly AssemblyDependencyResolver _resolver = new(path);
@@ -300,4 +327,5 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
             return resolved is not null && File.Exists(resolved) ? LoadUnmanagedDllFromPath(resolved) : IntPtr.Zero;
         }
     }
+#endif
 }

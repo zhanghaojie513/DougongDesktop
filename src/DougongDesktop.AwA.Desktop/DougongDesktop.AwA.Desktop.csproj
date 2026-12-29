@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Build the local engine for FileEngineLocator without linking it into the UI. -->
-    <ProjectReference Include="../DougongDesktop.AgentHost/DougongDesktop.AgentHost.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Condition="'$(PublishAot)' != 'true'" Include="../DougongDesktop.AgentHost/DougongDesktop.AgentHost.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="../DougongDesktop.Client/DougongDesktop.Client.csproj" />
     <ProjectReference Include="../DougongDesktop.AwA/DougongDesktop.AwA.csproj" />
     <PackageReference Include="AwAUI.WebView.Desktop" />

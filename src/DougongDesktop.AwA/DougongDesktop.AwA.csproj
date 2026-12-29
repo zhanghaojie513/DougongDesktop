@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <DefineConstants Condition="'$(PublishAot)' == 'true'">$(DefineConstants);DOUGONG_NATIVEAOT</DefineConstants>
     <RootNamespace>DougongDesktop.AwAFrontend</RootNamespace>
     <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
   </PropertyGroup>

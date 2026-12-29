@@ -1,5 +1,5 @@
 $ErrorActionPreference = "Stop"
-$setup = (Get-Item artifacts/rc/*.exe).FullName
+$setup = (Get-Item artifacts/rc2/*.exe).FullName
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\Dougong Desktop'
 $endpoint = Join-Path $HOME '.dougong-desktop\endpoint.json'
 if ((Test-Path $dir) -or (Test-Path $endpoint)) { throw "Requires a clean runner" }
@@ -9,6 +9,9 @@ function Invoke-Installer([string]$file) {
 }
 Invoke-Installer $setup
 $exe = Join-Path $dir 'DougongDesktop.AwA.Desktop.exe'
+$env:DOUGONG_UI_PLUGINS = Join-Path $env:RUNNER_TEMP 'probe-plugins'
+python scripts/rc/agent-probe.py build "$dir\engine" $env:DOUGONG_UI_PLUGINS
+if ($LASTEXITCODE -ne 0) { throw "Plugin compilation failed" }
 $app = Start-Process $exe -WorkingDirectory $dir -PassThru
 try {
     for ($i=0; $i -lt 50; $i++) {
@@ -26,6 +29,8 @@ try {
     if (!$socket -or !$app.Responding -or !$app.MainWindowTitle.Contains('Dougong')) { throw "No responsive workspace with IPC" }
     Write-Host "PASS installed window $($app.MainWindowTitle) and bundled AgentHost IPC"
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw "Close failed" }
+    python scripts/rc/agent-probe.py verify $endpoint $env:DOUGONG_UI_PLUGINS
+    if ($LASTEXITCODE -ne 0) { throw "Plugin activation failed" }
 } finally {
     if (!$app.HasExited) { $app.Kill() }
     if ($engine -and !$engine.HasExited -and $engine.Path -eq "$dir\engine\DougongDesktop.AgentHost.exe") { $engine.Kill(); $engine.WaitForExit() }

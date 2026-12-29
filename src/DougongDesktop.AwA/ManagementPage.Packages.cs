@@ -11,6 +11,8 @@ public sealed partial class ManagementPage
 
     private void NativePackages(List<Node> content)
     {
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+            content.Add(Note("NativeAOT 桌面端支持 DSH 网页扩展和预编译面板。安装包中的动态 UI DLL 将跳过，后端扩展由独立引擎加载。"));
         PackageSources(content);
         if (Preferences.PluginDirectory is not { } directory)
         {

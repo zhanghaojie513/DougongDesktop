@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export HOME=$(mktemp -d)
+export DOUGONG_UI_PLUGINS="$HOME/plugins"
+python3 scripts/rc/agent-probe.py build /opt/dougong-desktop/engine "$DOUGONG_UI_PLUGINS"
 openbox >/dev/null 2>&1 &
 app=/opt/dougong-desktop/DougongDesktop.AwA.Desktop
 "$app" >"$HOME/app.log" 2>&1 &
@@ -27,4 +29,5 @@ xdotool key Escape
 sleep 1
 xdotool key alt+F4
 wait "$pid"
+python3 scripts/rc/agent-probe.py verify "$HOME/.dougong-desktop/endpoint.json" "$DOUGONG_UI_PLUGINS"
 echo "PASS installed workspace, bundled AgentHost IPC and close"

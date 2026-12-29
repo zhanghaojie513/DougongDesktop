@@ -10,7 +10,10 @@ const root = mkdtempSync(join(tmpdir(), 'dougong-webview-'))
 const out = join(root, 'app')
 const executable = join(out, name + (process.platform === 'win32' ? '.exe' : ''))
 try {
-  execFileSync('dotnet', ['publish', join('tests', name), '-c', 'Release', '--self-contained', 'false', '-o', out],
+  const publish = process.env.DOUGONG_AOT_CHECK === '1'
+    ? ['-p:PublishAot=true', '--self-contained', 'true']
+    : ['--self-contained', 'false']
+  execFileSync('dotnet', ['publish', join('tests', name), '-c', 'Release', ...publish, '-o', out],
     { cwd, stdio: 'inherit' })
   execFileSync(process.execPath, [join('tests', name, 'run.mjs'), root, executable],
     { cwd, stdio: 'inherit', env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: join(root, 'profile') } })

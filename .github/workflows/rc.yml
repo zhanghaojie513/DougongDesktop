@@ -27,7 +27,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 libxkbcommon-x11-0 xvfb xauth dbus-x11 fonts-noto-cjk openbox xdotool lsof
+          sudo apt-get install -y clang zlib1g-dev libwebkit2gtk-4.1-0 libxkbcommon-x11-0 xvfb xauth dbus-x11 fonts-noto-cjk openbox xdotool lsof
       - name: Prepare Inno Setup
         if: runner.os == 'Windows'
         run: |
@@ -39,15 +39,25 @@ jobs:
       - name: Install and test Linux
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y ./artifacts/rc/*.deb
+          sudo apt-get install -y ./artifacts/rc2/*.deb
           timeout 120 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" bash scripts/rc/linux-smoke.sh
           sudo apt-get remove -y dougong-desktop
           test ! -f /opt/dougong-desktop/DougongDesktop.AwA.Desktop
+      - name: NativeAOT WebView and linked extension (Windows)
+        if: runner.os == 'Windows'
+        env:
+          DOUGONG_AOT_CHECK: '1'
+        run: node tests/DougongDesktop.AwA.WebView.Checks/check.mjs
+      - name: NativeAOT WebView and linked extension (Linux)
+        if: runner.os == 'Linux'
+        env:
+          DOUGONG_AOT_CHECK: '1'
+        run: dbus-run-session -- xvfb-run -a node tests/DougongDesktop.AwA.WebView.Checks/check.mjs
       - name: AwAUI.Headless
         if: always()
         run: dotnet run -c Release --project tests/DougongDesktop.AwA.Headless.Checks
       - uses: actions/upload-artifact@v4
         with:
           name: DougongDesktop-${{ matrix.os }}
-          path: artifacts/rc/*
+          path: artifacts/rc2/*
           if-no-files-found: error

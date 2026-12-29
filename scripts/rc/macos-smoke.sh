@@ -20,7 +20,7 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-hdiutil attach -readonly -nobrowse -mountpoint "$tmp/mount" artifacts/rc/*.dmg
+hdiutil attach -readonly -nobrowse -mountpoint "$tmp/mount" artifacts/rc2/*.dmg
 ditto "$tmp/mount/Dougong Desktop.app" "$app"
 hdiutil detach "$tmp/mount"
 codesign --verify --deep --strict "$app"
@@ -37,9 +37,11 @@ for window in windows where window["kCGWindowOwnerPID"] as? Int32 == pid {
 exit(1)
 SWIFT
 swiftc "$tmp/window.swift" -o "$tmp/window"
+probe="$PWD/scripts/rc/agent-probe.py"
+python3 "$probe" build "$(dirname "$engine")" "$tmp/plugins"
 cd "$tmp"
 for run in 1 2; do
-    env -i HOME="$tmp/home" USER="$USER" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 "$ui" >"ui-$run.log" 2>&1 &
+    env -i DOUGONG_UI_PLUGINS="$tmp/plugins" HOME="$tmp/home" USER="$USER" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 "$ui" >"ui-$run.log" 2>&1 &
     pid=$!
     for n in {1..45}; do
         kill -0 "$pid" || { cat "ui-$run.log"; exit 1; }
@@ -56,5 +58,6 @@ for run in 1 2; do
     if kill -0 "$pid" 2>/dev/null; then echo 'Window did not close'; exit 1; fi
     wait "$pid"
     pid=
+    python3 "$probe" verify "$endpoint" "$tmp/plugins" || { cat ui-*.log; ls "$tmp/plugins"; exit 1; }
     echo "PASS launch $run, installed IPC and close"
 done
