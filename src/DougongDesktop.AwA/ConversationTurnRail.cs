@@ -78,10 +78,12 @@ public sealed class ConversationTurnRail : Component
             }
         }
         if (_marks.Count < 2) return new Fragment();
+        var railWidth = Math.Max(20, TurnRail.RailWidth);
+        var markHeight = Math.Max(14, TurnRail.TurnSpacing);
         var rail = new Div
         {
-            Id = "turn-rail", Class = "dg-turn-rail", AriaLabel = "轮次导航",
-            Style = FormattableString.Invariant($"width:{TurnRail.RailWidth}px;")
+            Id = "turn-rail", Class = "dg-turn-rail", Role = Role.Navigation, AriaLabel = "轮次导航",
+            Style = FormattableString.Invariant($"width:{railWidth}px;")
         };
         var list = new Div { Class = "dg-turn-rail-list" };
         rail.Children.Add(list);
@@ -101,7 +103,7 @@ public sealed class ConversationTurnRail : Component
             var mark = new AwAUI.UI.Button
             {
                 Key = turn, Class = "dg-turn-mark", AriaLabel = label,
-                Style = FormattableString.Invariant($"width:{TurnRail.RailWidth}px;height:{TurnRail.TurnSpacing}px;"),
+                Style = FormattableString.Invariant($"width:{railWidth}px;height:{markHeight}px;"),
                 OnClick = _ => Jump(id),
                 Children = [new Div
                 {

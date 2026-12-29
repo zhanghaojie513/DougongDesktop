@@ -33,9 +33,9 @@
 <style>
     .arguments { width: 100%; }
     .arguments-expanded { width: 100%; }
-    .arguments-text { font-family: monospace; white-space: pre-wrap; }
+    .arguments-text { font-family: var(--dg-font-mono); white-space: pre-wrap; }
     .summary { overflow-wrap: anywhere; }
-    .approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .approval-actions { display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
 </style>
 @code {
     public ApprovalRequest Request { get; set; } = null!;

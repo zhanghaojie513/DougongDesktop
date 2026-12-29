@@ -18,15 +18,16 @@ public sealed partial class ManagementPage
             case DshBundlesListedEvent list:
                 var env = list.Environment;
                 content.Add(Note($"Sidecar · {env.SidecarState}   Node · {env.NodeVersion ?? "未检测到"}   pnpm · {env.PnpmVersion ?? "未检测到"}"));
-                if (env.SidecarError is { } error) content.Add(Note(error));
+                if (env.SidecarError is { } error) content.Add(new Alert { Tone = AlertTone.Danger, Description = error });
                 content.Add(Row(Btn("发现与安装", () => Open(Section.Market), "add-bundle", true),
                     Btn("内置插件配置", () => Open(Section.BuiltIns))));
-                if (list.Bundles.Count == 0) content.Add(Note("暂无 DSH 组合包"));
+                if (list.Bundles.Count == 0) content.Add(new EmptyState { Title = "暂无 DSH 组合包", Description = "可前往「发现与安装」浏览或通过包名安装 DSH 插件。" });
                 foreach (var bundle in list.Bundles)
                 {
                     var lines = new List<Node>
                     {
-                        Note($"{bundle.Name} · {bundle.Status} · {bundle.ToolCount} 个工具 · {bundle.SkillCount} 项技能"),
+                        Row(Note($"{bundle.Name} · {bundle.Status} · {bundle.ToolCount} 个工具 · {bundle.SkillCount} 项技能"),
+                            CopyIconBtn(bundle.Name, $"复制包名 {bundle.Name}")),
                         new Text(bundle.Description ?? ""),
                         Row(Btn(bundle.Enabled ? "停用" : "启用", () => Send(new ToggleDshBundleCommand
                             { RequestId = Id(), Name = bundle.Name, Enabled = !bundle.Enabled }), "bundle-toggle", disabled: Busy),
@@ -56,9 +57,9 @@ public sealed partial class ManagementPage
                         if (expanded) lines.Add(new DshSlotView { HostUrl = env.ClientHostUrl, Bundle = bundle.Name,
                             Slot = "plugins.bundle.config", SlotId = bundle.Name });
                     }
-                    if (bundle.Error is { } issue) lines.Add(Note(issue));
+                    if (bundle.Error is { } issue) lines.Add(new Alert { Tone = AlertTone.Danger, Description = issue });
                     foreach (var row in bundle.Rows.Where(x => x.Diagnostic is not null))
-                        lines.Add(Note($"{row.ModuleName} · {row.Diagnostic}"));
+                        lines.Add(new Alert { Tone = AlertTone.Warning, Description = $"{row.ModuleName} · {row.Diagnostic}" });
                     var card = Block($"{bundle.Title ?? bundle.Name}   {bundle.Version}", [..lines]);
                     card.Key = bundle.Name;
                     content.Add(card);
@@ -73,7 +74,7 @@ public sealed partial class ManagementPage
                         SelectedBtn("HTTP / SSE", () => SetTransport("sse"), "mcp-transport-sse", remote, Busy)),
                     Field("mcp-target", remote ? "服务地址" : "启动命令"),
                     Btn("添加连接器", AddServer, "mcp-add", true, Busy)));
-                if (mcp.Servers.Count == 0) content.Add(Note("暂无已配置的 MCP 连接器"));
+                if (mcp.Servers.Count == 0) content.Add(new EmptyState { Title = "暂无已配置的 MCP 连接器", Description = "在上方填写名称与命令或 SSE 地址以新增外部工具连接器。" });
                 foreach (var server in mcp.Servers)
                 {
                     var card = Block(server.Name, Note(server.Transport), Row(
@@ -152,7 +153,7 @@ public sealed partial class ManagementPage
                 if (Get("index-url") == "") { Status("请填写索引地址"); return; }
                 SetIndexes(urls.Append(Get("index-url")));
             }, "add-index", disabled: Busy), Field("market-query", "关键词")));
-        if (indexes.Count == 0) content.Add(Note("暂无插件市场索引，可在上方添加自定义索引地址。"));
+        if (indexes.Count == 0) content.Add(new EmptyState { Title = "暂无插件市场索引", Description = "可在上方添加自定义索引地址以浏览和搜索 DSH 插件。" });
         foreach (var index in indexes)
         {
             var card = Block(index.Title ?? index.Url, Note(index.Error ?? index.Url),

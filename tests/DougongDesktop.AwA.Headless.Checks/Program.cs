@@ -4030,6 +4030,59 @@ void CheckAuditRegressions()
     });
     reopenedWorkspace.Apply(new TurnCompletedEvent { Sequence = 386, SessionId = "layout-b", TurnId = "perf-stream-turn", Status = TurnStatus.Completed });
     Frame();
+
+    // 21. Phase 3 UI checks: unified PageHeader, FormField + CopyButton, Alert/EmptyState, and ArcSpringDisclosure in Full & Reduced motion.
+    Shortcut(PhysicalKey.Comma, primary);
+    Press("admin-Harness");
+    var p3HarnessReq = restoredCommands.OfType<GetHarnessOverviewCommand>().Last();
+    reopenedWorkspace.Apply(new HarnessOverviewEvent
+    {
+        Sequence = 387,
+        RequestId = p3HarnessReq.RequestId,
+        Enabled = true,
+        State = "monitoring",
+        ActivationGate = "host-approval-required",
+        ExtensionContract = "agent-plugin.v1",
+        WorkOrders = [new("cluster-copy-1", "application", "Application", "tool-failure", 2, 2, "StagedForReview", "/tmp/w.json", ["err"], ["prompt"])],
+        Bundles = [],
+        ActivePlugins = [],
+        Campaigns = [],
+    });
+    Frame();
+    Check(Find(e => e.HasClass("dg-admin-header")).IsAttached
+        && Find(e => e.HasClass("admin-refresh")).GetAttribute("aria-label") == "刷新当前页面",
+        "Unified PageHeader or refresh aria-label missing");
+    Check(Find(e => e.HasClass("dg-copy-btn")).IsAttached
+        && Elements(host.Root.RootElement).SelectMany(Owners).OfType<FormField>().Any(f => f.Id == "harness-reason"),
+        "Phase 3 CopyButton or FormField missing on Harness page");
+    Press("admin-back");
+
+    reopenedWorkspace.Apply(new ItemAddedEvent
+    {
+        Sequence = 388,
+        SessionId = "layout-b",
+        TurnId = "p3-reasoning-turn",
+        Item = new ReasoningItem { Id = "p3-reason-1", At = perfTime.AddSeconds(30), Text = "弹簧展开推理校验文本" }
+    });
+    Frame();
+    osReduced.Set(true);
+    Frame();
+    var p3Toggle = Elements(host.Root.RootElement).Last(e => e.HasClass("reasoning-toggle"));
+    Click(p3Toggle);
+    Frame();
+    var p3HasMarkdown = Elements(host.Root.RootElement).SelectMany(Owners).OfType<Markdown>()
+        .Any(m => m.Text == "弹簧展开推理校验文本" && m.IsDocumentReady);
+    var p3Disclosures = Elements(host.Root.RootElement).SelectMany(Owners).OfType<ArcSpringDisclosure>().Distinct().ToArray();
+    var p3ExpandedAttr = Elements(host.Root.RootElement).Last(e => e.HasClass("reasoning-toggle")).GetAttribute("aria-expanded");
+    Check(p3HasMarkdown && p3ExpandedAttr == "true" && p3Disclosures.Any(d => d.IsOpen),
+        $"ArcSpringDisclosure did not expand reasoning in reduced motion mode (hasMd={p3HasMarkdown}, expandedAttr={p3ExpandedAttr}, disclosures={p3Disclosures.Length}, anyOpen={p3Disclosures.Any(d => d.IsOpen)})");
+    Click(Elements(host.Root.RootElement).Last(e => e.HasClass("reasoning-toggle")));
+    Frame();
+    Check(!Elements(host.Root.RootElement).SelectMany(Owners).OfType<Markdown>().Any(m => m.Text == "弹簧展开推理校验文本")
+        && Elements(host.Root.RootElement).Last(e => e.HasClass("reasoning-toggle")).GetAttribute("aria-expanded") == "false",
+        "ArcSpringDisclosure did not collapse reasoning cleanly");
+    osReduced.Set(false);
+    Frame();
 }
 CheckAuditRegressions();
 Tab("terminal");

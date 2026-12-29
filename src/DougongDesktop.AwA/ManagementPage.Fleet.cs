@@ -1,3 +1,4 @@
+using AwA.Arc;
 using AwA.Arc.Special.Ai;
 using AwAUI.UI;
 using DougongDesktop.Presentation;
@@ -77,9 +78,11 @@ public sealed partial class ManagementPage
             Note($"{leadState} · {session.Model ?? Model.ModelName ?? "默认模型"} · {session.AgentPreset ?? "默认预设"}"),
             Note(LeadUsage(session)),
             Note($"子智能体 {members.Length} 个 · 运行中 {running} · 已领取 {members.Count(m => tasks.Results.ContainsKey(m.Info.Id))}")));
-        if (tasks.AgentError != null) content.Add(Note(tasks.AgentError));
-        if (tasks.AgentRequest != null) content.Add(Note("正在同步编队…"));
-        if (!Model.Connected) content.Add(Note("当前显示上次同步的编队记录，重新连接后可刷新。"));
+        if (tasks.AgentError != null) content.Add(new Alert { Tone = AlertTone.Danger, Description = tasks.AgentError });
+        if (tasks.AgentRequest != null) content.Add(Box("dg-admin-progress-wrap",
+            new Progress { Indeterminate = true, Class = "dg-admin-progress", Label = "正在同步编队…" },
+            Note("正在同步编队…")));
+        if (!Model.Connected) content.Add(new Alert { Tone = AlertTone.Warning, Description = "当前显示上次同步的编队记录，重新连接后可刷新。" });
 
         bool Matches(SubagentInfo agent)
         {
@@ -132,8 +135,10 @@ public sealed partial class ManagementPage
         }
         content.Add(Row([..buttons]));
         if (effectiveMemberId == Lead) content.Add(Note("已选择主控 · 显示各轮输入、推理、工具调用与回复"));
-        if (members.Length == 0 && tasks.AgentRequest == null) content.Add(Note("当前会话尚无可关联的委派记录"));
-        else if (visible.Length == 0 && members.Length > 0) content.Add(Note("没有匹配的成员"));
+        if (members.Length == 0 && tasks.AgentRequest == null)
+            content.Add(new EmptyState { Title = "当前会话尚无可关联的委派记录", Description = "当主控向子智能体委派任务时，编队成员与跨轮活动会显示在此。" });
+        else if (visible.Length == 0 && members.Length > 0)
+            content.Add(new EmptyState { Title = "没有匹配的成员", Description = "请调整搜索关键词或清除状态筛选条件。", ActionLabel = "清除筛选", OnAction = () => Filter("", "") });
         if (selected is { Info: var member })
         {
             var lines = new List<Node>

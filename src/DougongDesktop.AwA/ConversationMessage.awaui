@@ -59,29 +59,31 @@ else if (Item is ReasoningItem reasoning)
         {
             <text class="muted">@summary</text>
         }
-        @if (Expanded)
-        {
-            <Markdown Text="@reasoning.Text" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
-            @if (!reasoning.IsStreaming && !string.IsNullOrWhiteSpace(reasoning.Text))
+        <ArcSpringDisclosure IsOpen="@Expanded" Class="reasoning-disclosure">
+            @if (Expanded)
             {
-                @if (TranslationEnabled)
+                <Markdown Text="@reasoning.Text" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
+                @if (!reasoning.IsStreaming && !string.IsNullOrWhiteSpace(reasoning.Text))
                 {
-                    <Button Class="reasoning-translate" Variant="ButtonVariant.Secondary" Disabled="@(!Connected || Opening || Translation?.Loading == true)" @onclick="Translate">@TranslateLabel</Button>
-                    @if (Translation?.Error is { } error)
+                    @if (TranslationEnabled)
                     {
-                        <text class="body error" aria-live="polite">@error</text>
+                        <Button Class="reasoning-translate" Variant="ButtonVariant.Secondary" Disabled="@(!Connected || Opening || Translation?.Loading == true)" @onclick="Translate">@TranslateLabel</Button>
+                        @if (Translation?.Error is { } error)
+                        {
+                            <text class="body error" aria-live="polite">@error</text>
+                        }
+                        @if (Translation?.Text is { } translated)
+                        {
+                            <text class="body">@translated</text>
+                        }
                     }
-                    @if (Translation?.Text is { } translated)
+                    else
                     {
-                        <text class="body">@translated</text>
+                        <text class="muted">可在插件管理中开启「思考过程机器翻译」</text>
                     }
-                }
-                else
-                {
-                    <text class="muted">可在插件管理中开启「思考过程机器翻译」</text>
                 }
             }
-        }
+        </ArcSpringDisclosure>
     </div>
 }
 else if (ConversationWorkspace.ReviewText(Item) is { } planText)
@@ -136,11 +138,11 @@ else if (Item is NoticeItem notice)
 }
 
 <style>
-    .user { display: flex; flex-direction: column; gap: 6px; margin-left: 12%; padding: 10px 14px; border: 1px solid var(--dg-border); border-radius: var(--arc-radius-surface); background-color: var(--dg-surface); }
-    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-    .assistant { display: flex; flex-direction: column; padding: 0 4px; }
-    .detail { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border: 1px solid var(--dg-border); border-radius: var(--arc-radius-panel); }
-    .tool-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .user { display: flex; flex-direction: column; gap: var(--dg-space-2); margin-left: 12%; padding: var(--dg-space-3) var(--dg-space-4); border: 1px solid var(--dg-border); border-radius: var(--arc-radius-surface); background-color: var(--dg-surface); }
+    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); }
+    .assistant { display: flex; flex-direction: column; padding: 0 var(--dg-space-1); }
+    .detail { display: flex; flex-direction: column; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); border: 1px solid var(--dg-border); border-radius: var(--arc-radius-panel); }
+    .tool-notice { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); margin-top: var(--dg-space-1); }
     .body { white-space: pre-wrap; overflow-wrap: anywhere; }
     .muted { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
     .error { color: var(--arc-danger); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }

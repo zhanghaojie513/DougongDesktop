@@ -446,7 +446,7 @@ public sealed partial class ManagementPage : Component
         navBar.AriaLabel = "设置与管理导航";
         var mainChildren = new List<Node>
         {
-            Row(Heading(Titles[(int)_section]), Btn("刷新", () => GuardUnsaved("刷新将放弃未保存的修改。", () => Open(_section)), "admin-refresh", disabled: Busy || Model.Opening, loading: Busy))
+            BuildPageHeader()
         };
         if (_progress.Length > 0)
         {
@@ -576,6 +576,25 @@ public sealed partial class ManagementPage : Component
         return Box("dg-admin-scroll", Box("dg-admin-stack", [..content]));
     }
 
+    private Node BuildPageHeader()
+    {
+        var titleBlock = new Div
+        {
+            Class = "dg-admin-header-title",
+            Children =
+            [
+                new Badge { Variant = BadgeVariant.Secondary, Children = [new Text(GroupTitleFor(_section))] },
+                new Div { Class = "dg-admin-heading", Role = Role.Heading, Children = [new Text(Titles[(int)_section])] }
+            ]
+        };
+        var actions = new List<Node>();
+        if (!Model.Connected)
+            actions.Add(new Badge { Variant = BadgeVariant.Danger, Children = [new Text("未连接")] });
+        actions.Add(Btn("刷新", () => GuardUnsaved("刷新将放弃未保存的修改。", () => Open(_section)),
+            "admin-refresh", disabled: Busy || Model.Opening, loading: Busy, ariaLabel: "刷新当前页面"));
+        return Box("dg-admin-header", titleBlock, Box("dg-admin-row", [..actions]));
+    }
+
     private static string GroupTitleFor(Section section) => section switch
     {
         Section.Appearance or Section.Notifications or Section.Memories => "通用",
@@ -688,10 +707,22 @@ public sealed partial class ManagementPage : Component
             new CardContent { Children = [Box("dg-admin-stack", children)] }]
     };
 
-    private static Button Btn(string text, Action action, string css = "", bool primary = false, bool disabled = false, bool danger = false, bool loading = false) =>
+    private static Button Btn(string text, Action action, string css = "", bool primary = false, bool disabled = false, bool danger = false, bool loading = false, string? ariaLabel = null) =>
         new() { Children = [new Text(text)], Class = css,
             Variant = danger ? ButtonVariant.Danger : primary ? ButtonVariant.Primary : ButtonVariant.Secondary,
-            Disabled = disabled, IsLoading = loading, OnClick = _ => action() };
+            Disabled = disabled, IsLoading = loading,
+            Rest = ariaLabel is null ? null : new AttributeDictionary { ["aria-label"] = ariaLabel },
+            OnClick = _ => action() };
+
+    private static CopyButton CopyIconBtn(string text, string ariaLabel) =>
+        new()
+        {
+            Text = text,
+            IconOnly = true,
+            Variant = ButtonVariant.Ghost,
+            Class = "dg-copy-btn",
+            Rest = new AttributeDictionary { ["aria-label"] = ariaLabel }
+        };
 
     private static Button SelectedBtn(string text, Action action, string css, bool selected, bool disabled = false, bool nav = false)
     {
@@ -723,7 +754,7 @@ public sealed partial class ManagementPage : Component
 
     private string Get(string key) => _fields.GetValueOrDefault(key, "").Trim();
     private string? Optional(string key) => Get(key) is { Length: > 0 } value ? value : null;
-    private Div Field(string key, string label, bool secret = false, bool multiline = false, bool? disabled = null)
+    private Node Field(string key, string label, bool secret = false, bool multiline = false, bool? disabled = null)
     {
         var value = _fields.GetValueOrDefault(key, "");
         void Update(string text)
@@ -750,6 +781,13 @@ public sealed partial class ManagementPage : Component
         Node field = multiline
             ? new Textarea { Id = key, Rest = rest, Value = value, ValueChanged = Update, Disabled = isDisabled }
             : new Input { Id = key, Rest = rest, Value = value, ValueChanged = Update, Disabled = isDisabled, InputType = secret ? "password" : "text" };
-        return Box("dg-admin-field", new Text(label), field);
+        return new FormField
+        {
+            Id = key,
+            Label = label,
+            Disabled = isDisabled,
+            Class = "dg-admin-field",
+            Child = field
+        };
     }
 }

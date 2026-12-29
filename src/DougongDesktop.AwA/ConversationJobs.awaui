@@ -48,11 +48,11 @@
     }
 </div>
 <style>
-    .job-bar { display: flex; flex-direction: column; border-top: 1px solid var(--dg-border); padding: 0 12px; }
-    .job-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .job-bar { display: flex; flex-direction: column; border-top: 1px solid var(--dg-border); padding: 0 var(--dg-space-4); }
+    .job-actions { display: flex; align-items: center; gap: var(--dg-space-2); flex-wrap: wrap; }
     .job-list { display: flex; flex-direction: column; overflow-y: auto; max-height: 156px; }
-    .job-entry { display: flex; flex-direction: column; flex-shrink: 0; padding: 6px; gap: 4px; overflow-wrap: anywhere; }
-    .job-output { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .job-entry { display: flex; flex-direction: column; flex-shrink: 0; padding: var(--dg-space-2); gap: var(--dg-space-1); overflow-wrap: anywhere; }
+    .job-output { font-family: var(--dg-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
     .job-error { color: var(--arc-danger); overflow-wrap: anywhere; }
 </style>
 @code {

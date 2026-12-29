@@ -15,8 +15,8 @@
     }
 </div>
 <style>
-    .plan { display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding: 12px; gap: 8px; }
-    .step { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+    .plan { display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding: var(--dg-space-4); gap: var(--dg-space-3); }
+    .step { display: flex; align-items: center; gap: var(--dg-space-3); overflow-wrap: anywhere; }
     .empty { color: var(--dg-muted); }
 </style>
 @code {

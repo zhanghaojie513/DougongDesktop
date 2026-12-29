@@ -38,9 +38,9 @@
     }
 </div>
 <style>
-    .changes { display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding: 12px; gap: 8px; }
-    .diff-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-    .change-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .changes { display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding: var(--dg-space-4); gap: var(--dg-space-3); }
+    .diff-actions { display: flex; flex-wrap: wrap; gap: var(--dg-space-1); padding-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); }
+    .change-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); }
     .empty { color: var(--dg-muted); }
 </style>
 @code {

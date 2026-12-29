@@ -103,17 +103,22 @@ public sealed partial class ManagementPage
         var pluginNodes = new List<Node>();
         if (overview.ActivePlugins.Count == 0)
         {
-            pluginNodes.Add(Note("当前活动会话未挂载 agent-plugin.v1 可回收扩展。批准并激活含 agent-plugin.v1 的能力包后，新会话将自动在可回收 ALC 中挂载其工具、拦截器、动态上下文与完成检查。"));
+            pluginNodes.Add(new EmptyState
+            {
+                Title = "当前活动会话未挂载扩展",
+                Description = "批准并激活含 agent-plugin.v1 的能力包后，新会话将自动在可回收 ALC 中挂载其工具、拦截器、动态上下文与完成检查。"
+            });
         }
         else
         {
             foreach (var plugin in overview.ActivePlugins)
             {
                 var iso = plugin.WorkerProcessId is { } pid ? $"{plugin.IsolationMode} PID={pid}" : plugin.IsolationMode;
-                var card = Box("dg-admin-stack",
+                var card = Box("dg-admin-item",
                     Row(new Badge { Variant = BadgeVariant.Success, Children = [new Text(plugin.PluginName)] },
                         new Badge { Variant = BadgeVariant.Secondary, Children = [new Text(iso)] },
-                        Note($"包 {plugin.BundleName} · 会话 {plugin.SessionId}")),
+                        Note($"包 {plugin.BundleName} · 会话 {plugin.SessionId}"),
+                        CopyIconBtn(plugin.PackageHash, $"复制 {plugin.PluginName} 扩展包哈希")),
                     Note($"工具：{(plugin.ToolIds.Count > 0 ? string.Join(", ", plugin.ToolIds) : "无")} · 拦截器 {plugin.InterceptorCount} · 动态上下文 {(plugin.HasUserContextProvider ? "已启用" : "无")}"),
                     Note($"Bundle {plugin.BundleHash[..Math.Min(12, plugin.BundleHash.Length)]} · Package {plugin.PackageHash[..Math.Min(12, plugin.PackageHash.Length)]}"));
                 card.Key = plugin.SessionId + ":" + plugin.BundleName + ":" + plugin.PluginName;
@@ -141,7 +146,8 @@ public sealed partial class ManagementPage
                     Row(new Badge { Variant = order.Status == "Rejected" ? BadgeVariant.Danger : BadgeVariant.Warning,
                             Children = [new Text(order.Status)] },
                         new Badge { Variant = BadgeVariant.Secondary, Children = [new Text($"{order.Lane} · {order.Route}")] },
-                        Note($"聚类 {id[..Math.Min(12, id.Length)]} · {order.Sessions} 会话 · {order.WorkItemCount} 工作项")),
+                        Note($"聚类 {id[..Math.Min(12, id.Length)]} · {order.Sessions} 会话 · {order.WorkItemCount} 工作项"),
+                        CopyIconBtn(id, $"复制聚类 ID {id}")),
                     Note($"信号：{order.Signal}")
                 };
                 if (order.FailureSummaries.Count > 0)
@@ -166,7 +172,7 @@ public sealed partial class ManagementPage
                         "harness-launch-meta", disabled: Busy || !Model.Connected),
                     Btn("标记拒绝", () => RequestHarnessReview("reject-work-order", id, reason: Get("harness-reason")),
                         "harness-reject", disabled: Busy || !Model.Connected || order.Status == "Rejected", danger: true)));
-                var item = Box("dg-admin-stack", [..detail]);
+                var item = Box("dg-admin-item", [..detail]);
                 item.Key = id;
                 workOrderNodes.Add(item);
             }
@@ -176,7 +182,11 @@ public sealed partial class ManagementPage
         var bundleNodes = new List<Node>();
         if (overview.Bundles.Count == 0)
         {
-            bundleNodes.Add(Note("本地 bundles 仓库暂无已导入的候选或活动能力包。"));
+            bundleNodes.Add(new EmptyState
+            {
+                Title = "暂无候选或活动能力包",
+                Description = "本地 bundles 仓库尚未导入任何已验证候选或活动能力包。"
+            });
         }
         else
         {
@@ -220,14 +230,15 @@ public sealed partial class ManagementPage
                 var detail = new List<Node>
                 {
                     Row(new Badge { Variant = badgeVariant, Children = [new Text(badgeLabel)] },
-                        Note($"{name} · {hash[..Math.Min(12, hash.Length)]} · {bundle.ByteLength} B")),
+                        Note($"{name} · {hash[..Math.Min(12, hash.Length)]} · {bundle.ByteLength} B"),
+                        CopyIconBtn(hash, $"复制能力包 {name} 哈希")),
                     Note($"扩展契约：{bundle.ExtensionContract ?? "无"}" +
                         (bundle.EvaluationStatus is { Length: > 0 } es ? $" · 评测：{es}" : "") +
                         (bundle.ActivationReason is { Length: > 0 } r ? $" · 激活理由：{r}" : "") +
                         (bundle.CandidateCampaignId is { Length: > 0 } cid ? $" · 演练 {cid}" : ""))
                 };
                 if (rowActions.Count > 0) detail.Add(Row([..rowActions]));
-                var item = Box("dg-admin-stack", [..detail]);
+                var item = Box("dg-admin-item", [..detail]);
                 item.Key = name + ":" + hash;
                 bundleNodes.Add(item);
             }
@@ -254,7 +265,7 @@ public sealed partial class ManagementPage
                         reason: Get("harness-reason"), githubRepo: Optional("harness-github-repo")),
                         "harness-deliver-pr", disabled: Busy || !Model.Connected)));
                 }
-                var node = Box("dg-admin-stack", [..lines]);
+                var node = Box("dg-admin-item", [..lines]);
                 node.Key = c.Id;
                 return (Node)node;
             }).ToArray();
@@ -264,13 +275,17 @@ public sealed partial class ManagementPage
         var reflectionNodes = new List<Node>();
         if (overview.Reflections.Count == 0)
         {
-            reflectionNodes.Add(Note("反思账本暂无记录（失败假设与插件自动回滚教训会自动写入并注入下一轮提示词）。"));
+            reflectionNodes.Add(new EmptyState
+            {
+                Title = "反思账本暂无记录",
+                Description = "失败假设与插件自动回滚教训会自动写入并注入下一轮提示词。"
+            });
         }
         else
         {
             foreach (var r in overview.Reflections)
             {
-                var card = Box("dg-admin-stack",
+                var card = Box("dg-admin-item",
                     Row(new Badge { Variant = r.Succeeded ? BadgeVariant.Success : BadgeVariant.Danger,
                             Children = [new Text(r.Succeeded ? "PASS" : "FAIL")] },
                         new Badge { Variant = BadgeVariant.Secondary, Children = [new Text(r.Stage)] },
