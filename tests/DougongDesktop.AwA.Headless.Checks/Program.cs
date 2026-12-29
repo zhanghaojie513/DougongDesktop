@@ -3979,7 +3979,57 @@ void CheckAuditRegressions()
     Press("dg-expand-text");
     Check(HasText("展开全部"), "Collapsing long job output did not restore 展开全部");
 
+    // 20. Phase 2 performance checks: ManagementSectionHost isolates content rebuilds from nav rail; ConversationMessage skips completed rows during streaming.
+    var navBeforeExpand = ManagementPage.DiagnosticNavBuildCount;
+    var contentBeforeExpand = ManagementPage.DiagnosticContentBuildCount;
+    Press("dg-expand-text");
+    Check(ManagementPage.DiagnosticContentBuildCount > contentBeforeExpand && ManagementPage.DiagnosticNavBuildCount == navBeforeExpand,
+        $"In-section toggle unexpectedly rebuilt ManagementPage nav rail (nav delta={ManagementPage.DiagnosticNavBuildCount - navBeforeExpand}, content delta={ManagementPage.DiagnosticContentBuildCount - contentBeforeExpand})");
+
     Press("admin-back");
+
+    var perfTime = DateTimeOffset.UtcNow;
+    for (int i = 0; i < 20; i++)
+    {
+        reopenedWorkspace.Apply(new ItemAddedEvent
+        {
+            Sequence = 340 + i,
+            SessionId = "layout-b",
+            TurnId = $"perf-turn-{i}",
+            Item = new AssistantMessageItem { Id = $"perf-msg-{i}", At = perfTime.AddSeconds(i), Text = $"历史完成消息 #{i}", IsStreaming = false }
+        });
+    }
+    reopenedWorkspace.Apply(new TurnStartedEvent { Sequence = 370, SessionId = "layout-b", TurnId = "perf-stream-turn" });
+    reopenedWorkspace.Apply(new ItemAddedEvent
+    {
+        Sequence = 371,
+        SessionId = "layout-b",
+        TurnId = "perf-stream-turn",
+        Item = new AssistantMessageItem { Id = "perf-stream-msg", At = perfTime.AddSeconds(21), Text = "流式开始", IsStreaming = true }
+    });
+    Frame();
+    var buildsBeforeStream = ConversationMessage.DiagnosticBuildCount;
+    for (int d = 1; d <= 10; d++)
+    {
+        reopenedWorkspace.Apply(new ItemUpdatedEvent
+        {
+            Sequence = 371 + d,
+            SessionId = "layout-b",
+            Item = new AssistantMessageItem { Id = "perf-stream-msg", At = perfTime.AddSeconds(21), Text = $"流式开始 · delta {d}", IsStreaming = true }
+        });
+        Frame();
+    }
+    var streamBuildDelta = ConversationMessage.DiagnosticBuildCount - buildsBeforeStream;
+    Check(streamBuildDelta == 10,
+        $"Expected exactly 10 ConversationMessage rebuilds across 10 streaming deltas with 20 historical messages (0 historical rebuilds), got {streamBuildDelta}");
+    reopenedWorkspace.Apply(new ItemUpdatedEvent
+    {
+        Sequence = 385,
+        SessionId = "layout-b",
+        Item = new AssistantMessageItem { Id = "perf-stream-msg", At = perfTime.AddSeconds(21), Text = "流式结束", IsStreaming = false }
+    });
+    reopenedWorkspace.Apply(new TurnCompletedEvent { Sequence = 386, SessionId = "layout-b", TurnId = "perf-stream-turn", Status = TurnStatus.Completed });
+    Frame();
 }
 CheckAuditRegressions();
 Tab("terminal");

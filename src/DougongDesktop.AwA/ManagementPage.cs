@@ -26,7 +26,10 @@ public sealed partial class ManagementPage : Component
 
     private enum Section { Providers, Appearance, Permissions, Presets, Memories, Notifications, Subagent, Installed, Market, BuiltIns, Mcp, Packages, Voice, ComputerUse, Harness, Handoffs, Decisions, Jobs, Agents, Sessions, Automation, Trajectory, Fleet }
     private static readonly string[] Titles = ["模型提供商", "外观", "权限", "智能体预设", "记忆", "系统通知", "子智能体参数", "已安装", "发现与安装", "内置与实验性插件", "MCP 连接器", "NuGet 原生包", "语音输入", "电脑操作", "Auto Harness", "任务交接", "项目决策", "后台任务", "子智能体", "会话管理", "自动化任务", "会话轨迹", "智能体编队"];
+    public static int DiagnosticNavBuildCount { get; private set; }
+    public static int DiagnosticContentBuildCount => ManagementSectionHost.DiagnosticBuildCount;
     private readonly State<int> _version = new(0);
+    private ManagementSectionHost? _sectionHost;
     private Section _section;
     private readonly Dictionary<string, string> _fields = new();
     private readonly HashSet<string> _collapsedGroups = new(StringComparer.Ordinal);
@@ -86,6 +89,11 @@ public sealed partial class ManagementPage : Component
     }
     private static string Id() => Guid.NewGuid().ToString("N");
     private void Refresh() => _version.Value = _version.Peek() + 1;
+    private void RefreshContent()
+    {
+        if (_sectionHost is { IsMounted: true } host) host.Refresh();
+        else Refresh();
+    }
     private void Progress(string message)
     {
         Notices.Dismiss("management");
@@ -134,6 +142,7 @@ public sealed partial class ManagementPage : Component
         Extensions.DirectoryChanged -= DirectoryChanged;
         Model.ManagementReply -= Receive;
         Model.Changed -= ConnectionChanged;
+        _sectionHost = null;
         _nativeOperation = null;
         _fields.Clear();
     }
@@ -388,7 +397,8 @@ public sealed partial class ManagementPage : Component
 
     protected override Node Build()
     {
-        _ = _version.Value;
+        var chromeRev = _version.Value;
+        DiagnosticNavBuildCount++;
         var back = Btn("返回会话", RequestClose, "admin-back");
         back.Ref = _backButton;
         var nav = new List<Node> { back };
@@ -431,35 +441,6 @@ public sealed partial class ManagementPage : Component
         Group("插件管理", Section.Installed, Section.Market, Section.BuiltIns, Section.Mcp, Section.Packages);
         Group("运行监控", Section.Harness, Section.Fleet, Section.Trajectory, Section.Sessions);
         Group("协作与自动化", Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Automation);
-        var content = new List<Node>();
-        if (_section >= Section.Handoffs) TaskContent(content);
-        else if (_section == Section.Harness) HarnessSettings(content);
-        else if (_section == Section.ComputerUse && _data is CuaStatusEvent) ComputerUseSettings(content);
-        else if (_section == Section.Voice) VoiceSettings(content);
-        else if (_section == Section.Notifications) NotificationSettings(content);
-        else if (_section == Section.Subagent && _data is BuiltInPluginsConfigEvent built) SubagentSettings(content, built.Config.Subagent);
-        else if (_section == Section.Appearance) Appearance(content);
-        else if (_section == Section.Packages) NativePackages(content);
-        else if (_data is not null)
-        {
-            if (_section < Section.Installed) Settings(content);
-            else PluginSettings(content);
-        }
-        else
-        {
-            BuildSectionPlaceholder(content);
-        }
-        if (_section == Section.Providers)
-            content.Insert(0, Btn("打开配置文件", OpenProviderFile, "admin-open-config",
-                disabled: Preferences.ProviderConfigPath == null || _openingConfig, loading: _openingConfig));
-        if (_installing is { } targetInstall)
-            content.Insert(0, Btn(_cancellingInstall ? "正在取消安装…" : "取消安装", () =>
-            {
-                if (_cancellingInstall) return;
-                _cancellingInstall = true;
-                Refresh();
-                Model.RequestManagement(new CancelDshInstallCommand { RequestId = Id(), TargetRequestId = targetInstall });
-            }, "admin-cancel-install", disabled: _cancellingInstall, loading: _cancellingInstall));
         var navBar = Box("dg-admin-nav", [..nav]);
         navBar.Role = Role.Navigation;
         navBar.AriaLabel = "设置与管理导航";
@@ -475,7 +456,13 @@ public sealed partial class ManagementPage : Component
                 new Progress { Indeterminate = true, Class = "dg-admin-progress", Label = _progress },
                 progressLabel));
         }
-        mainChildren.Add(Box("dg-admin-scroll", Box("dg-admin-stack", [..content])));
+        mainChildren.Add(new ManagementSectionHost
+        {
+            Key = "section-host",
+            ChromeRevision = chromeRev,
+            RenderContent = BuildSectionContent,
+            OnMounted = host => _sectionHost = host
+        });
         var rootChildren = new List<Node> { navBar, Box("dg-admin-main", [..mainChildren]) };
         if (_confirmDialog is { } confirm)
         {
@@ -553,6 +540,40 @@ public sealed partial class ManagementPage : Component
             });
         }
         return Box("dg-admin", [..rootChildren]);
+    }
+
+    private Node BuildSectionContent()
+    {
+        var content = new List<Node>();
+        if (_section >= Section.Handoffs) TaskContent(content);
+        else if (_section == Section.Harness) HarnessSettings(content);
+        else if (_section == Section.ComputerUse && _data is CuaStatusEvent) ComputerUseSettings(content);
+        else if (_section == Section.Voice) VoiceSettings(content);
+        else if (_section == Section.Notifications) NotificationSettings(content);
+        else if (_section == Section.Subagent && _data is BuiltInPluginsConfigEvent built) SubagentSettings(content, built.Config.Subagent);
+        else if (_section == Section.Appearance) Appearance(content);
+        else if (_section == Section.Packages) NativePackages(content);
+        else if (_data is not null)
+        {
+            if (_section < Section.Installed) Settings(content);
+            else PluginSettings(content);
+        }
+        else
+        {
+            BuildSectionPlaceholder(content);
+        }
+        if (_section == Section.Providers)
+            content.Insert(0, Btn("打开配置文件", OpenProviderFile, "admin-open-config",
+                disabled: Preferences.ProviderConfigPath == null || _openingConfig, loading: _openingConfig));
+        if (_installing is { } targetInstall)
+            content.Insert(0, Btn(_cancellingInstall ? "正在取消安装…" : "取消安装", () =>
+            {
+                if (_cancellingInstall) return;
+                _cancellingInstall = true;
+                RefreshContent();
+                Model.RequestManagement(new CancelDshInstallCommand { RequestId = Id(), TargetRequestId = targetInstall });
+            }, "admin-cancel-install", disabled: _cancellingInstall, loading: _cancellingInstall));
+        return Box("dg-admin-scroll", Box("dg-admin-stack", [..content]));
     }
 
     private static string GroupTitleFor(Section section) => section switch
@@ -651,7 +672,7 @@ public sealed partial class ManagementPage : Component
             OnClick = _ =>
             {
                 if (!_expandedBlocks.Add(key)) _expandedBlocks.Remove(key);
-                Refresh();
+                RefreshContent();
             }
         };
         return Box("dg-expand-block", contentNode, toggle);
@@ -710,8 +731,8 @@ public sealed partial class ManagementPage : Component
             _fields[key] = text;
             if (_section is Section.Providers or Section.Automation or Section.Decisions or Section.Handoffs or Section.BuiltIns or Section.Subagent or Section.Voice)
                 _formDirty = true;
-            if (_section == Section.Providers && key == "provider-model") Refresh();
-            if (_section == Section.Subagent && key is "allowed" or "sub-model") Refresh();
+            if (_section == Section.Providers && key == "provider-model") RefreshContent();
+            if (_section == Section.Subagent && key is "allowed" or "sub-model") RefreshContent();
             if (key == "native-feed" && _entries.Count != 0)
             {
                 _entries = [];
@@ -720,7 +741,7 @@ public sealed partial class ManagementPage : Component
             if (key is "bundle-spec" or "bundle-registry" && _inspection is not null)
             {
                 _inspection = null;
-                Refresh();
+                RefreshContent();
             }
             if (_confirmDialog is not null) { _confirmDialog = null; Refresh(); }
         }

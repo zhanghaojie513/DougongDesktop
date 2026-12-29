@@ -20,7 +20,7 @@ public sealed partial class ManagementPage
     private void ShowActivity((string Turn, string Event)? key)
     {
         _activity = key;
-        Refresh();
+        RefreshContent();
         if (key != null) Root?.RequestAfterLayout(() =>
         {
             if (IsMounted && _activity == key && _activityDetail.Current is { } detail)
@@ -100,7 +100,7 @@ public sealed partial class ManagementPage
             _memberQuery = query;
             _memberFilter = filter;
             SelectMember(null);
-            Refresh();
+            RefreshContent();
         }
         var visible = members.Where(m => Matches(m.Info)).ToArray();
         var selected = visible.FirstOrDefault(m => m.Info.Id == _memberId);
@@ -116,7 +116,7 @@ public sealed partial class ManagementPage
         content.Add(Row(FilterButton("", "全部状态"), FilterButton("running", "运行中"),
             FilterButton("done", "已完成"), FilterButton("failed", "失败或取消"),
             Btn("清除筛选", () => Filter("", ""), "fleet-clear")));
-        void Pick(string? id) { SelectMember(effectiveMemberId == id ? null : id); Refresh(); }
+        void Pick(string? id) { SelectMember(effectiveMemberId == id ? null : id); RefreshContent(); }
         var buttons = new List<Node>
         {
             SelectedBtn("全部成员", () => Pick(null), "fleet-all", effectiveMemberId == null),
@@ -202,7 +202,7 @@ public sealed partial class ManagementPage
                 Add("结果", detail.ResultText);
             }
             if (detail.Diagnostic is { } diagnostic) nodes.Add(Note(diagnostic));
-            nodes.Add(Row(Btn("关闭详情", () => { _activity = null; Refresh(); }, "fleet-close"),
+            nodes.Add(Row(Btn("关闭详情", () => { _activity = null; RefreshContent(); }, "fleet-close"),
                 Btn("查看本轮轨迹", () => { Open(Section.Trajectory); _traceTurn = turn.TurnId; _traceEvent = detail.Id; Refresh(); }, "fleet-trace")));
             var card = Box("dg-admin-stack", Block($"第 {turn.TurnNumber} 轮 · {detail.Title}", [..nodes]));
             card.Ref = _activityDetail;
@@ -220,7 +220,7 @@ public sealed partial class ManagementPage
                     if (!events.Any(e => e.Turn.TurnId == turn.TurnId && e.Row.Id == span.Id)) ResetFleet();
                     _activity = (turn.TurnId, span.Id);
                 }
-                Refresh();
+                RefreshContent();
             }
         });
         foreach (var (source, row) in events.Take(_activityLimit))
@@ -235,6 +235,6 @@ public sealed partial class ManagementPage
             entry.Key = key;
             content.Add(entry);
         }
-        if (events.Length > _activityLimit) content.Add(Btn("更早的活动", () => { _activityLimit += FleetPageSize; Refresh(); }, "fleet-more"));
+        if (events.Length > _activityLimit) content.Add(Btn("更早的活动", () => { _activityLimit += FleetPageSize; RefreshContent(); }, "fleet-more"));
     }
 }

@@ -35,7 +35,23 @@
                     @if (entry.Visible)
                     {
                         <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(entry.Row.Item)">
-                            <ConversationMessage Policy="@Policy" ReadAloud="@ReadAloud" Speaking="@(SpeakingId == entry.Row.Item.Id)" Turn="@Session.UsageFor(entry.Row.TurnId)" Item="@entry.Row.Item" Session="@Session" Model="@Model" Revision="@Revision" />
+                            <ConversationMessage
+                                Policy="@Policy"
+                                ReadAloud="@ReadAloud"
+                                Speaking="@(SpeakingId == entry.Row.Item.Id)"
+                                Turn="@Session.UsageFor(entry.Row.TurnId)"
+                                Feedback="@Session.Feedback.GetValueOrDefault(entry.Row.Item.Id)"
+                                Translation="@Session.Translations.GetValueOrDefault(entry.Row.Item.Id)"
+                                CanBranch="@Model.CanBranchMessage"
+                                Connected="@Model.Connected"
+                                Opening="@Model.Opening"
+                                ReadAloudEnabled="@Model.ReadAloudEnabled"
+                                TranslationEnabled="@Model.TranslationEnabled"
+                                PlanRevision="@(ConversationWorkspace.ReviewText(entry.Row.Item) != null ? Revision : 0)"
+                                SkillCatalogCount="@Model.SkillCatalog.Count"
+                                Item="@entry.Row.Item"
+                                Session="@Session"
+                                Model="@Model" />
                         </ExtensionMenu>
                         @if (Inspect != null && entry.Row.Item is AssistantMessageItem)
                         {

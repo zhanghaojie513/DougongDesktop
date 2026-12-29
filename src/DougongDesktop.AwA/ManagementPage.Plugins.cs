@@ -51,7 +51,7 @@ public sealed partial class ManagementPage
                         lines.Add(Btn(expanded ? "收起配置" : "打开插件配置", () =>
                         {
                             _configuration = expanded ? null : bundle.Name;
-                            Refresh();
+                            RefreshContent();
                         }, "client-config"));
                         if (expanded) lines.Add(new DshSlotView { HostUrl = env.ClientHostUrl, Bundle = bundle.Name,
                             Slot = "plugins.bundle.config", SlotId = bundle.Name });
@@ -91,7 +91,7 @@ public sealed partial class ManagementPage
     {
         _fields["transport"] = transport;
         _fields.Remove("mcp-target");
-        Refresh();
+        RefreshContent();
     }
 
     private void AddServer()

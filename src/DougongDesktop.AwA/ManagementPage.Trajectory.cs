@@ -85,7 +85,7 @@ public sealed partial class ManagementPage
             _traceFilter = filter;
             _traceTurn = _traceEvent = null;
             _traceLimit = 40;
-            Refresh();
+            RefreshContent();
         }
         Node Choice(string text, string filter) => SelectedBtn(text, () => Filter(_traceSearch, filter),
             "trace-" + (filter.Length == 0 ? "all" : filter), _traceFilter == filter);
@@ -114,7 +114,7 @@ public sealed partial class ManagementPage
             _traceTurn = matches[next].TurnId;
             _traceEvent = null;
             _traceLimit = 40;
-            Refresh();
+            RefreshContent();
         }
         var rows = events[turn.TurnId].ToArray();
         content.Add(Row(Btn("上一轮", () => Move(index - 1), "trace-prev", disabled: index == 0),
@@ -129,7 +129,7 @@ public sealed partial class ManagementPage
         {
             _traceEvent = id;
             _traceTurn = turn.TurnId;
-            Refresh();
+            RefreshContent();
         }
         content.Add(new AgentTimeline
         {
@@ -172,7 +172,7 @@ public sealed partial class ManagementPage
             var id = group.TurnId;
             var folded = _foldedTurns.Contains(id);
             var header = Btn($"{(folded ? "展开" : "折叠")}第 {group.TurnNumber} 轮 · {events[id].Count()} 个事件",
-                () => { Toggle(_foldedTurns, id); Refresh(); }, "trace-group");
+                () => { Toggle(_foldedTurns, id); RefreshContent(); }, "trace-group");
             header.Key = id;
             content.Add(header);
             if (folded) continue;
@@ -194,7 +194,7 @@ public sealed partial class ManagementPage
                 {
                     _traceTurn = id;
                     _traceEvent = row.Id;
-                    Refresh();
+                    RefreshContent();
                 }, "trace-event", id == turn.TurnId && _traceEvent == row.Id), Note($"{state}+{row.StartSeconds:0.###} 秒 · {timing}"));
                 entry.Key = (id, row.Id);
                 content.Add(entry);
@@ -202,6 +202,6 @@ public sealed partial class ManagementPage
             remaining -= visible.Length;
         }
         if (hasMore)
-            content.Add(Btn("更多事件", () => { _traceLimit += 40; Refresh(); }, "trace-more"));
+            content.Add(Btn("更多事件", () => { _traceLimit += 40; RefreshContent(); }, "trace-more"));
     }
 }

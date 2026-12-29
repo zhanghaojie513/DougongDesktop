@@ -19,7 +19,7 @@ public sealed partial class ManagementPage
         if (_range == null && _drag == null) return false;
         _range = null;
         _drag = null;
-        Refresh();
+        RefreshContent();
         return true;
     }
 
@@ -65,7 +65,7 @@ public sealed partial class ManagementPage
         {
             if (expand) folded.ExceptWith(targets);
             else folded.UnionWith(targets);
-            Refresh();
+            RefreshContent();
         }, css, disabled: targets.Length == 0);
     }
 
@@ -79,7 +79,7 @@ public sealed partial class ManagementPage
             _actualDuration = !_actualDuration;
             _range = null;
             _drag = null;
-            Refresh();
+            RefreshContent();
         }, "trace-scale", _actualDuration),
             Batch("轮次", "trace-fold-turns", _foldedTurns, bands.Select(b => b.Turn.TurnId)),
             Batch("调用", "trace-fold-calls", _foldedCalls, bands.Where(b =>
@@ -122,11 +122,11 @@ public sealed partial class ManagementPage
         {
             if (_drag is not { } start || start.Pointer != e.PointerId) return;
             _drag = (start.Pointer, start.Start, At(e));
-            Refresh();
+            RefreshContent();
         };
         track.OnPointerCancel = e =>
         {
-            if (_drag?.Pointer == e.PointerId) { _drag = null; Refresh(); }
+            if (_drag?.Pointer == e.PointerId) { _drag = null; RefreshContent(); }
         };
         track.OnPointerUp = e =>
         {
@@ -164,7 +164,7 @@ public sealed partial class ManagementPage
                     _foldedTurns.Remove(_traceTurn);
                 }
             }
-            Refresh();
+            RefreshContent();
         };
         content.Add(Box("dg-trace-map", Box("dg-trace-labels", Note("输入"), Note("模型"), Note("工具")), track));
         string Label(double a, double b) => _actualDuration ? $"{a:0.###}–{b:0.###} 秒" : $"事件 {(int)a + 1}–{Math.Ceiling(b)}";

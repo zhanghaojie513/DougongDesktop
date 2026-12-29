@@ -145,7 +145,7 @@ public sealed partial class ManagementPage
                 Btn(entry.IsExpanded ? "收起输出" : "查看输出", () =>
                 {
                     if (tasks.Jobs.ToggleExpanded(job.Id)) Model.ReadOutput(job.Id);
-                    Refresh();
+                    RefreshContent();
                 }, "job-expand")
             };
             if (entry.IsExpanded) actions.Add(Btn("读取最新输出", () => Model.ReadOutput(job.Id), "job-read",
