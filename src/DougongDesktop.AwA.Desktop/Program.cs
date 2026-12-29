@@ -32,6 +32,15 @@ internal static class Program
         contextModel?.SetConnectionStatus("正在连接引擎并打开会话…");
         using var session = contextModel is null ? null : new TaskContextSession(contextModel, args[contextIndex + 1],
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[contextIndex + 2])));
+        // Finder and desktop shortcuts can start us in / or a read-only install directory.
+        if (contextModel is null && !args.Contains("--probe") &&
+            Directory.Exists(Path.Combine(AppContext.BaseDirectory, "engine")) &&
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOUGONG_WORKSPACE")))
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(home))
+                Environment.CurrentDirectory = Directory.CreateDirectory(Path.Combine(home, "Dougong")).FullName;
+        }
         var workspace = contextModel is null && !args.Contains("--probe")
             ? new ConversationWorkspace(Path.GetFullPath(Environment.GetEnvironmentVariable("DOUGONG_WORKSPACE")
                 is { Length: > 0 } path ? path : Environment.CurrentDirectory))

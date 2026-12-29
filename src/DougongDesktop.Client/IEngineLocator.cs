@@ -130,6 +130,10 @@ public sealed class FileEngineLocator : IEngineLocator
     {
         var exe = OperatingSystem.IsWindows() ? "DougongDesktop.AgentHost.exe" : "DougongDesktop.AgentHost";
 
+        // RC packages keep the engine and its runtime separate from the UI.
+        var packaged = Path.Combine(AppContext.BaseDirectory, "engine", exe);
+        if (File.Exists(packaged)) return packaged;
+
         var beside = Path.Combine(AppContext.BaseDirectory, exe);
         if (File.Exists(beside)) return beside;
 

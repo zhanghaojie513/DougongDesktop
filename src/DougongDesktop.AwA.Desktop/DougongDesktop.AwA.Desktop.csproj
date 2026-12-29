@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <ApplicationIcon>../../assets/brand/icons/dougong.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <!-- Build the local engine for FileEngineLocator without linking it into the UI. -->
