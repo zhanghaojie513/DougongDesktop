@@ -143,6 +143,8 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 
 ## 快速开始
 
+[RC 安装包、平台依赖与验收记录](docs/awaui-rc.md)
+
 ### 环境要求
 
 - **.NET SDK `11.0.100`** 或更高版本（见 [global.json](global.json)）
