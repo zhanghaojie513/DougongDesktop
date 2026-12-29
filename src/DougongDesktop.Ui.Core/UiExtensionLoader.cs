@@ -114,7 +114,7 @@ public sealed class UiExtensionLoader : IDisposable, IPackageActivation
             Assembly assembly;
             try
             {
-                assembly = context.LoadFromAssemblyPath(assemblyPath);
+                assembly = context.LoadManagedPlugin(assemblyPath);
             }
             catch (BadImageFormatException)
             {
@@ -337,6 +337,14 @@ public sealed class UiExtensionLoader : IDisposable, IPackageActivation
         private readonly AssemblyDependencyResolver _resolver = new(assemblyPath);
         private readonly string? _assemblyDir = Path.GetDirectoryName(assemblyPath);
 
+        // Windows 的文件映射会阻止覆盖或卸载，旧会话仍持有插件时也要释放安装目录。
+        public Assembly LoadManagedPlugin(string path)
+        {
+            if (!OperatingSystem.IsWindows()) return LoadFromAssemblyPath(path);
+            using var stream = File.OpenRead(path);
+            return LoadFromStream(stream);
+        }
+
         protected override Assembly? Load(AssemblyName assemblyName)
         {
             // 宿主已加载的一律共用，否则跨 ALC 类型同一性丢失
@@ -348,13 +356,13 @@ public sealed class UiExtensionLoader : IDisposable, IPackageActivation
             // NuGet 包自带的私有依赖优先在包目录内解析进独立可回收 ALC
             var resolved = _resolver.ResolveAssemblyToPath(assemblyName);
             if (resolved is not null && File.Exists(resolved))
-                return LoadFromAssemblyPath(resolved);
+                return LoadManagedPlugin(resolved);
 
             if (!string.IsNullOrEmpty(_assemblyDir) && !string.IsNullOrEmpty(assemblyName.Name))
             {
                 var sibling = Path.Combine(_assemblyDir, assemblyName.Name + ".dll");
                 if (File.Exists(sibling))
-                    return LoadFromAssemblyPath(sibling);
+                    return LoadManagedPlugin(sibling);
             }
 
             return null;
