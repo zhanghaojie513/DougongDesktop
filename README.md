@@ -45,7 +45,7 @@ Agent 运行时不应只停留在 CLI。
 
 一套桌面端同时承载两种插件体系：
 
-- **原生 `.NET / NuGet (.nupkg)` 全栈插件**：单包同时提供后端 C# AI 工具 / 提示词 / `SKILL.md` 技能，以及前端 AwA.Arc 面板与右键菜单，独立可回收 ALC 热加载；
+- **原生 `.NET / NuGet (.nupkg)` 全栈插件**：单包同时提供后端 C# AI 工具 / 提示词 / `SKILL.md` 技能，以及前端 AwA.Arc 面板与右键菜单，后端和 JIT 版前端支持 ALC 热加载，NativeAOT 前端需要预编译 UI 扩展；
 - **DSH 组合包插件**：通过内嵌 Node Cordis Sidecar 与离线 React 19 WebView，直接运行 DSH 社区插件与市场生态。
 
 </td>
@@ -76,7 +76,7 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 
 | 插件生态 | 技术栈 | 能力范围 | 热加载与隔离机制 |
 |---|---|---|---|
-| **斗拱原生 `.nupkg` 全栈插件** | C# (`net11.0`) + `DougongDesktop.Framework` + 可选 AwAUI (`DougongDesktop.AwA.Extensions`) | 后端 `IDesktopAgentExtension`（C# `IAgentTool`、`ISystemPromptSection`、随包 `skills/*/SKILL.md` 与 `/slash` 命令）+ 前端 `IAwAUiExtension`（右栏 Tab / 主区面板 / 底条 / 浮层）+ `IContextMenuContributor` | 前后端各自在独立可回收 `AssemblyLoadContext` 中热加载与卸载，支持包安装、手动重载和卸载 |
+| **斗拱原生 `.nupkg` 全栈插件** | C# (`net11.0`) + `DougongDesktop.Framework` + 可选 AwAUI (`DougongDesktop.AwA.Extensions`) | 后端 `IDesktopAgentExtension`（C# `IAgentTool`、`ISystemPromptSection`、随包 `skills/*/SKILL.md` 与 `/slash` 命令）+ 前端 `IAwAUiExtension`（右栏 Tab / 主区面板 / 底条 / 浮层）+ `IContextMenuContributor` | 后端支持动态加载。RC2 的 NativeAOT UI 仅支持随宿主编译的托管界面，开发版 JIT UI 可动态加载 DLL |
 | **DSH 组合包插件** | Node ESM + Cordis 4 + 离线 React 19 WebView | 兼容 `dsh-context`、`dsh-image-gen` 等 DSH 插件包；内置 25+ 宿主服务（`tools` / `skills` / `systemPrompt` / `sessionProjections` / `sessions` / `sessionQuery` / `attachments` / `credentials` / `connection.fetch` / `webServer` / `storageDomain` 等）与全槽位 WebView 视图 | 独立 Node Sidecar 进程隔离；插件升级/卸载自动重启 Sidecar 清理模块图，支持插件市场搜索与一键安装 |
 
 ### 3. 高完成度桌面工作台体验
@@ -104,7 +104,7 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │  DougongDesktop.AwA.Desktop               AwAUI + AwA.Arc            │
-│  桌面 UI 进程 · JIT · 会话、Dock、设置与插件管理                      │
+│  桌面 UI 进程 · RC2 NativeAOT · 会话、Dock、设置与插件管理            │
 └──────────────────┬─────────────────────────────┬─────────────────────┘
                    │                             │
                    ▼                             ▼
@@ -148,7 +148,7 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 ### 环境要求
 
 - **.NET SDK `11.0.100`** 或更高版本（见 [global.json](global.json)）
-- **macOS / Windows / Linux**（桌面端与引擎均以 JIT 运行以支持动态插件加载）
+- **macOS / Windows / Linux**（RC2 使用 NativeAOT 桌面端和自包含 JIT 引擎，开发命令默认使用 JIT）
 - **Node.js 20+ & `pnpm`**（可选，用于运行 DSH 生态插件 Sidecar 与 PTC 沙箱模式）
 
 ### 启动应用
@@ -233,7 +233,7 @@ bash scripts/check-awaui-webview-macos.sh
    - `CreatePromptSections(context)` → 注入 `ISystemPromptSection`；
    - 在 `.csproj` 中打包 `<None Include="skills/**" Pack="true" PackagePath="skills" />`，即可随包注入 `SKILL.md` 技能与 `/slash` 命令。
 2. **前端 UI 扩展（可选）**。参考[目标查看器示例](samples/SampleAwAPlugin/SampleExtension.cs)，实现 `IAwAUiExtension`，返回用 AwA.Arc 构建的面板。实现 `IContextMenuContributor` 后，可为文件、消息、会话和工作区提供右键操作。
-3. **打包与安装**。运行 `dotnet pack samples/SampleAwAPlugin -c Release`，在「插件管理 → NuGet 原生包 → 选择本地 .nupkg」中选择生成的包。确认安装后即可使用。手动替换 DLL 后点击「重新加载扩展」。插件在宿主进程中执行，请仅安装可信来源的包。
+3. **打包与安装**。运行 `dotnet pack samples/SampleAwAPlugin -c Release`，在「插件管理 → NuGet 原生包 → 选择本地 .nupkg」中选择生成的包。使用 JIT 开发宿主时，安装后即可使用，手动替换 DLL 后点击「重新加载扩展」。NativeAOT 安装版会跳过动态 UI DLL，详见[插件兼容性](docs/awaui-rc.md#插件兼容性)。插件在宿主进程中执行，请仅安装可信来源的包。
 
 > 完整的最小可编译模板与契约查询可在创造模式中调用 `skill("dsh-doc")` 与 `cordis_inspect` 直接获取。
 
