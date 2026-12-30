@@ -1562,9 +1562,25 @@ void CancelTarget(string target)
 }
 CancelTarget(longPreset + " · writer");
 Fill("preset-name", "Reviewer");
+void CheckDraft(string id, string expected) =>
+    Check(Find(e => e.Id == id) is InputElement field && field.Value == expected, $"Unexpected draft in #{id}");
+Press("admin-confirm");
+Press("admin-confirm-ok");
+Check(commands.Last() is DeleteAgentPresetCommand { Id: "writer" }, "Wrong preset deleted");
+Reply(new AgentPresetsListedEvent { Sequence = 27, RequestId = commands.Last().RequestId, Presets = [] });
+CheckDraft("preset-name", "Reviewer");
+Fill("preset-description", "审查代码");
+Press("save-preset");
+Check(commands.Last() is SaveAgentPresetCommand { Preset: { Name: "Reviewer", Description: "审查代码", SystemPrompt: "" } },
+    "Optional preset prompt or description lost");
+Reply(new AgentPresetsListedEvent { Sequence = 27, RequestId = commands.Last().RequestId, Presets = [], Error = "模拟写入失败" });
+CheckDraft("preset-description", "审查代码");
 Fill("preset-prompt", "Review changes");
 Press("save-preset");
 Check(commands.Last() is SaveAgentPresetCommand { Preset: { Name: "Reviewer", SystemPrompt: "Review changes" } }, "Preset form failed");
+Reply(new AgentPresetsListedEvent { Sequence = 27, RequestId = commands.Last().RequestId, Presets = [] });
+CheckDraft("preset-name", "");
+CheckDraft("preset-description", "");
 Press("admin-Memories");
 Reply(new MemoriesListedEvent { Sequence = 28, RequestId = commands.Last().RequestId,
     Items = [new("format", "回答风格", new string('文', 500), "workspace", "/workspace", "active", true, null, DateTimeOffset.UtcNow)] });
@@ -1573,6 +1589,17 @@ window.Resize(options.Size, 1);
 Frame();
 Fill("memory-key", "style");
 Fill("memory-value", "concise");
+Press("admin-confirm");
+Press("admin-confirm-ok");
+Check(commands.Last() is DeleteMemoryCommand { ArtifactId: "format" }, "Wrong memory disabled");
+Reply(new MemoriesListedEvent { Sequence = 28, RequestId = commands.Last().RequestId,
+    Items = [new("other", "测试格式", "markdown", "workspace", "/another-project", "enabled", false, "工作区不匹配", DateTimeOffset.UtcNow)] });
+Check(HasText("工作区不匹配") && HasText("/another-project"), "Inactive memory diagnostics missing");
+Press("admin-confirm");
+Check(Elements(Find(e => e.HasClass("dg-confirm-body"))).Any(e => e.TextContent?.Contains("/another-project") == true),
+    "Memory confirmation must identify the other workspace");
+Press("admin-confirm-cancel");
+CheckDraft("memory-key", "style");
 Press("save-memory");
 Check(commands.Last() is SaveMemoryCommand { Scope: "user", Key: "style", Value: "concise" }, "Memory form failed");
 Press("admin-back");
@@ -1790,6 +1817,17 @@ Press("add-bundle");
 const string marketIndex = "https://example.test/index.json";
 Reply(new DshMarketIndexesListedEvent { Sequence = 30, RequestId = commands.Last().RequestId,
     Indexes = [new(marketIndex, "示例索引", null, null, null, 1)] });
+Fill("index-url", marketIndex);
+Press("admin-confirm");
+Press("admin-confirm-ok");
+Check(commands.Last() is SetDshMarketIndexesCommand { Urls.Count: 0 }, "Index removal missing");
+Reply(new DshMarketIndexesListedEvent { Sequence = 30, RequestId = commands.Last().RequestId, Indexes = [] });
+CheckDraft("index-url", marketIndex);
+Press("add-index");
+Check(commands.Last() is SetDshMarketIndexesCommand update && update.Urls.SequenceEqual([marketIndex]), "Index draft was lost");
+Reply(new DshMarketIndexesListedEvent { Sequence = 30, RequestId = commands.Last().RequestId,
+    Indexes = [new(marketIndex, "示例索引", null, null, null, 1)] });
+CheckDraft("index-url", "");
 Fill("market-query", "review");
 window.Resize(new Size(640, 480), 1);
 Frame();
@@ -1894,6 +1932,14 @@ for (var round = 0; round < mcpRounds; round++)
     Fill("mcp-target", remote);
     Press("mcp-transport-stdio");
     CheckTransportDraft("stdio", "example");
+    if (round == 0)
+    {
+        Press("mcp-toggle");
+        Check(commands.Last() is SaveMcpServerCommand { Server.Id: "m" }, "Missing toggle with a pending draft");
+        Reply(list with { RequestId = commands.Last().RequestId });
+        CheckDraft("mcp-name", "文档");
+        CheckTransportDraft("stdio", "example");
+    }
     var saveRemote = round % 2 != 0;
     if (saveRemote)
     {
@@ -1907,6 +1953,15 @@ for (var round = 0; round < mcpRounds; round++)
         server.Transport == (saveRemote ? "sse" : "stdio") && server.CommandOrUrl == (saveRemote ? remote : "example"),
         $"MCP round {round + 1}: expected one matching save, got {saves.Length}");
     Reply(list with { Sequence = 34, RequestId = saves[0].RequestId });
+    CheckDraft("mcp-name", "");
+    CheckDraft("mcp-target", "");
+    if (round < 2)
+    {
+        Press(saveRemote ? "mcp-transport-stdio" : "mcp-transport-sse");
+        CheckTransportDraft(saveRemote ? "stdio" : "sse", saveRemote ? "example" : remote);
+        Press(saveRemote ? "mcp-transport-sse" : "mcp-transport-stdio");
+        CheckDraft("mcp-target", "");
+    }
 }
 Console.WriteLine($"MCP draft save PASS · {mcpRounds} rounds");
 window.Resize(options.Size, 1);

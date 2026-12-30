@@ -107,6 +107,9 @@ public sealed partial class ManagementPage : Component
     private readonly HashSet<string> _expandedBlocks = new(StringComparer.Ordinal);
     private ServerEvent? _data;
     private string? _pending;
+    private enum DraftKind { Preset, Memory, Mcp, MarketIndex }
+    private sealed record PendingDraft(string RequestId, DraftKind Kind, string? Transport = null);
+    private PendingDraft? _pendingDraft;
     private sealed record ConfirmDialogState(string Key, string Title, string Description, Action Action, bool Danger, string Css);
     private Element? _dialogOrigin;
     private ConfirmDialogState? _confirmDialog
@@ -272,6 +275,7 @@ public sealed partial class ManagementPage : Component
             _cuaRequest = null;
             _confirmDialog = null;
             _pending = null;
+            _pendingDraft = null;
             _data = null;
             Status("连接已断开，请重新连接后刷新");
         }
@@ -297,6 +301,7 @@ public sealed partial class ManagementPage : Component
                     _review = null;
                     _taskRequest = null;
                     _pending = null;
+                    _pendingDraft = null;
                     Status(Model.Connected
                         ? "当前工作区或会话已变更，未保存草稿已保留，请先复制后再返回。"
                         : "连接已断开，未保存草稿已保留，请先复制或重新连接后再操作。");
@@ -311,6 +316,7 @@ public sealed partial class ManagementPage : Component
         if (!Model.Connected && Busy && _section != Section.Packages)
         {
             _pending = _installing = null;
+            _pendingDraft = null;
             _cancellingInstall = false;
             Status("连接已断开，请重新连接后刷新");
         }
@@ -342,6 +348,7 @@ public sealed partial class ManagementPage : Component
         _data = null;
         _confirmDialog = null;
         _pending = null;
+        _pendingDraft = null;
         _fields.Clear();
         _profile = null;
         ResetEditor(null, null, null);
@@ -399,12 +406,13 @@ public sealed partial class ManagementPage : Component
         else Refresh();
     }
 
-    private void Send(ClientCommand command)
+    private void Send(ClientCommand command, DraftKind? draft = null, string? draftTransport = null)
     {
         if (Busy) return;
         _confirmDialog = null;
         if (_section == Section.ComputerUse) _cuaRequest = command;
         _pending = command.RequestId;
+        _pendingDraft = draft is { } kind ? new(command.RequestId, kind, draftTransport) : null;
         if (command is InstallDshBundleCommand) { _installing = command.RequestId; _cancellingInstall = false; }
         Progress("正在处理…");
         Model.RequestManagement(command);
@@ -474,6 +482,7 @@ public sealed partial class ManagementPage : Component
                 break;
             case DshBundleChangedEvent change:
                 _installing = _pending = null;
+                _pendingDraft = null;
                 _cancellingInstall = false;
                 if (change.Error is null) Open(Section.Installed);
                 else Status(change.Error);
@@ -484,30 +493,41 @@ public sealed partial class ManagementPage : Component
                 break;
             default: return;
         }
+        var pendingDraft = _pendingDraft;
         _installing = _pending = null;
+        _pendingDraft = null;
         _cancellingInstall = false;
         if (error is null)
         {
             if (reply is ProviderConfigEvent or BuiltInPluginsConfigEvent)
                 _formDirty = false;
-            if (reply is AgentPresetsListedEvent)
+            if (pendingDraft is { } draft && draft.RequestId == reply.RequestId)
             {
-                _fields.Remove("preset-name");
-                _fields.Remove("preset-prompt");
-            }
-            else if (reply is MemoriesListedEvent)
-            {
-                _fields.Remove("memory-key");
-                _fields.Remove("memory-value");
-            }
-            else if (reply is McpServersListedEvent)
-            {
-                _fields.Remove("mcp-name");
-                _fields.Remove("mcp-target");
-            }
-            else if (reply is DshMarketIndexesListedEvent)
-            {
-                _fields.Remove("index-url");
+                if (reply is AgentPresetsListedEvent && draft.Kind == DraftKind.Preset)
+                {
+                    _fields.Remove("preset-name");
+                    _fields.Remove("preset-description");
+                    _fields.Remove("preset-prompt");
+                }
+                else if (reply is MemoriesListedEvent && draft.Kind == DraftKind.Memory)
+                {
+                    _fields.Remove("memory-key");
+                    _fields.Remove("memory-value");
+                }
+                else if (reply is McpServersListedEvent && draft.Kind == DraftKind.Mcp)
+                {
+                    _fields.Remove("mcp-name");
+                    if (draft.Transport is { } transport)
+                    {
+                        _fields.Remove("mcp-draft-" + transport);
+                        if ((Optional("transport") ?? "stdio") == transport)
+                            _fields.Remove("mcp-target");
+                    }
+                }
+                else if (reply is DshMarketIndexesListedEvent && draft.Kind == DraftKind.MarketIndex)
+                {
+                    _fields.Remove("index-url");
+                }
             }
         }
         if (error is null && reply is not (ProviderModelsFetchedEvent or DshMarketSearchResultEvent or DshMarketDetailEvent or DshBundleInspectedEvent or DshBundleVersionsEvent))

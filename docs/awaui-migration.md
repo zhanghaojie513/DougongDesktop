@@ -61,6 +61,12 @@
 - [插件管理](../src/DougongDesktop.AwA/ManagementPage.Plugins.cs)支持 DSH 清单、诊断、索引搜索、安装前检查、安装、更新、启停、卸载、内置配置、实验开关与 MCP 连接器。
 - [NuGet 原生包](../src/DougongDesktop.AwA/ManagementPage.Packages.cs)支持市场搜索和本地包选择。两个宿主复用 `DougongDesktop.Packages`。两个宿主通过 `IPackageActivation` 分别接入 AwAUI 和 Avalonia 扩展加载与回滚。
 
+#### Avalonia 对照复检 · 管理页
+
+- P1 草稿保护。删除预设、停用记忆、启停连接器和移除市场索引会收到与新增操作相同的列表事件。按发起请求的操作区分是否清理表单，提交失败保留输入。MCP 保存成功后只清除当前提交的目标，切换传输方式仍可找回另一份草稿。
+- P2 预设与记忆。创建预设时名称必填，描述和系统提示可选。长期记忆显示引擎返回的未生效条目、所属工作区和原因，撤销项仍由引擎过滤。
+- [Headless 回归](../tests/DougongDesktop.AwA.Headless.Checks/Program.cs)通过控件输入和模拟 IPC 回复检查草稿及提交内容。追加参数 `--stress-mcp` 可交替验证 64 轮 stdio 和 SSE 保存，不连接外部服务。
+
 ### 窗口与分栏布局
 
 主工作台关闭时将普通窗口的位置、客户区尺寸和最大化状态写入 `ui.json`，沿用 `windowX`、`windowY`、`windowWidth`、`windowHeight` 和 `windowMaximized`。下次启动先校正到可见显示器的工作区，再恢复最大化。最小化状态不会作为启动状态。平台不允许程序定位窗口时保留已保存的坐标，由窗口管理器决定实际位置。组件验证页和独立参考资料窗口不写入工作台布局。
