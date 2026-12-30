@@ -27,6 +27,10 @@ $f.Show()
 [Windows.Forms.Application]::DoEvents()
 $data=New-Object Windows.Forms.DataObject
 $data.SetData('FileDrop',[string[]]@((Resolve-Path 'sample file.txt').Path))
+$f.add_MouseDown({
+    $result=$f.DoDragDrop($data,[Windows.Forms.DragDropEffects]::Copy)
+    Write-Host "Drag effect $result"
+    $f.Close()
+})
 [Mouse]::Drag((Get-Process InputProbe).MainWindowHandle)
-$f.DoDragDrop($data,[Windows.Forms.DragDropEffects]::Copy)
-$f.Close()
+[Windows.Forms.Application]::Run($f)

@@ -45,6 +45,7 @@ public sealed partial class ConversationWorkspace
         if (invalid > 0) notes.Add($"{invalid} 个项目没有可用的本地路径");
         target.AttachmentNotice = string.Join("，", notes);
         Notify();
+        if (added.Count > 0) ComposerFocusRequested?.Invoke();
         return added.Count > 0;
     }
 

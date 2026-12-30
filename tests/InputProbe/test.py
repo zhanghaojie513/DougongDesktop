@@ -21,9 +21,6 @@ for line in p.stdout:
         if win and not pick:
             sp.run(["powershell","-NoProfile","-File","tests/InputProbe/paste.ps1"])
         elif win:
-            keys='^v{ENTER}'
-            sp.run(['powershell','-NoProfile','-Command',f'Set-Clipboard -Value "{fixture}"'])
-            sp.run(['powershell','-NoProfile','-Command',f'''$w=New-Object -ComObject WScript.Shell; $w.AppActivate("{'DGSelect' if pick else 'DGProbe'}"); Start-Sleep -Milliseconds 250; $w.SendKeys("{keys}")'''])
         elif mac:
             script=('keystroke "g" using {command down, shift down}\ndelay 0.7\nkeystroke "' +str(fixture)+'"\ndelay 0.7\nkey code 36\ndelay 1\nkey code 36' if pick else 'keystroke "v" using command down')
             sp.run(['osascript','-e','tell application "System Events"\n'+script+'\nend tell'],timeout=10)
