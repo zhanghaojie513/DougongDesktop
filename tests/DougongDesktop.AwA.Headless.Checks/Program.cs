@@ -1306,6 +1306,23 @@ void Press(string css) => Click(Find(e => e.HasClass(css)));
 void Fill(string id, string value)
 {
     var input = Find(e => e.Id == id);
+    // Dialog focus restoration can reveal its trigger after the initial scroll.
+    // Re-resolve the live input and viewport before dispatching a single click.
+    var timer = System.Diagnostics.Stopwatch.StartNew();
+    while (input.GetScrollContainer() is { Element: { } owner } scroll)
+    {
+        var rect = input.GetBoundingClientRect();
+        var viewport = owner.GetBoundingClientRect();
+        var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+        if (rect.Top >= viewport.Top && rect.Bottom <= viewport.Bottom &&
+            host.Root.Input.HitTester?.HitTest(center) == input) break;
+        Check(timer.Elapsed < TimeSpan.FromSeconds(2),
+            $"Input #{id} not reachable at {rect} in {viewport}, offset={scroll.OffsetY}");
+        _ = scroll.ScrollTo(0, scroll.OffsetY + center.Y - viewport.Y - viewport.Height / 2, ScrollAnimation.Instant);
+        Thread.Sleep(5);
+        Frame();
+        input = Find(e => e.Id == id);
+    }
     Click(input);
     Check(host.Root.FocusManager.FocusedElement == input, $"Input #{id} did not receive focus");
     window.TypeKey(PhysicalKey.KeyA, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
@@ -5127,28 +5144,19 @@ void Frame()
 void Click(Element element, PointerButtons button = PointerButtons.Left)
 {
     var rect = element.GetBoundingClientRect();
-    // Closing a dialog can still reveal its trigger during layout, overriding our first scroll.
-    // Re-measure before dispatch, never replay a click or submit.
-    if (element.GetScrollContainer() is { Element: { } owner } scroll)
+    if (element.GetScrollContainer() is { Element: { } owner } scroll &&
+        (rect.Y < 0 || rect.Bottom > options.Size.Height || rect.Y < owner.GetBoundingClientRect().Y ||
+            rect.Bottom > owner.GetBoundingClientRect().Bottom))
     {
-        for (var attempt = 0; attempt < 4; attempt++)
-        {
-            var viewport = owner.GetBoundingClientRect();
-            if (rect.Top >= Math.Max(0, viewport.Top) && rect.Bottom <= Math.Min(options.Size.Height, viewport.Bottom)) break;
-            if (attempt > 0 && args.Contains("--stress-mcp") && element.Id == "mcp-name")
-                Console.WriteLine($"MCP remeasure · name center={rect.Y + rect.Height / 2}, viewport={viewport.Top}..{viewport.Bottom}");
-            _ = scroll.ScrollTo(0, scroll.OffsetY + rect.Y - viewport.Y - scroll.ViewportSize.Height / 2,
-                ScrollAnimation.Instant);
-            Frame();
-            rect = element.GetBoundingClientRect();
-            if (element is not InputElement) break;
-        }
+        _ = scroll.ScrollTo(0, scroll.OffsetY + rect.Y - owner.GetBoundingClientRect().Y - scroll.ViewportSize.Height / 2, ScrollAnimation.Instant);
+        Frame();
+        rect = element.GetBoundingClientRect();
     }
     Check(rect.Y >= 0 && rect.Bottom <= options.Size.Height, $"Click target outside viewport: {rect} (viewport {host.Root.ViewportSize})");
     var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
     if (element is InputElement)
         Check(host.Root.Input.HitTester?.HitTest(center) == element,
-            $"Input #{element.Id} not hittable at {center} in {element.GetScrollContainer()?.Element?.GetBoundingClientRect()}");
+            $"Input #{element.Id} not hittable at {center} in {element.GetScrollContainer()?.Element?.GetBoundingClientRect()}, attached={element.IsAttached}, offset={element.GetScrollContainer()?.OffsetY}");
     window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, center,
         button, button, KeyModifiers.None, TimeSpan.Zero));
     window.SendPointer(new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1, center,
