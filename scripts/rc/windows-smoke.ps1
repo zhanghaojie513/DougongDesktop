@@ -28,6 +28,26 @@ try {
     }
     if (!$socket -or !$app.Responding -or !$app.MainWindowTitle.Contains('Dougong')) { throw "No responsive workspace with IPC" }
     Write-Host "PASS installed window $($app.MainWindowTitle) and bundled AgentHost IPC"
+    # Check the full system frame, not only the client rectangle. A maximally
+    # sized client can otherwise hide Settings under the taskbar on small screens.
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WindowProbe {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+}
+'@
+    $frame = New-Object WindowProbe+Rect
+    if (![WindowProbe]::GetWindowRect($app.MainWindowHandle, [ref]$frame)) { throw "Cannot read window bounds" }
+    $work = [System.Windows.Forms.Screen]::FromHandle($app.MainWindowHandle).WorkingArea
+    Write-Host "Window $($frame.Left),$($frame.Top) through $($frame.Right),$($frame.Bottom) in $work"
+    if ($frame.Left -lt $work.Left -or $frame.Top -lt $work.Top -or $frame.Right -gt $work.Right -or $frame.Bottom -gt $work.Bottom) {
+        throw "Installed window extends outside the work area"
+    }
     if ($env:DOUGONG_RC_SCREENSHOTS) {
         Start-Sleep -Seconds 2
         $shots = New-Item -ItemType Directory -Force -Path $env:DOUGONG_RC_SCREENSHOTS
