@@ -1934,16 +1934,30 @@ Press("admin-back");
 Check(host.Root.FocusManager.FocusedElement?.Id == "session-query", "Management restored a detached palette field");
 InvokeMenu("视图/命令面板");
 Check(PaletteVisible(), "Menu did not open palette");
-window.Resize(new Size(640, 480), 1);
-Frame();
-for (int n = 0; n < 8; n++)
+void CheckDialogLayout(string name)
 {
-    var selected = Find(e => e.HasClass("palette-current"));
-    var rect = selected.GetBoundingClientRect();
-    var body = Find(e => e.Id == "palette-results").GetBoundingClientRect();
-    Check(selected.GetAttribute("aria-selected") == "true" && rect.Top >= body.Top - 1 && rect.Bottom <= body.Bottom + 1 &&
-        body.Bottom <= 480 && rect.Height >= 28, "Palette selection clipped on a short display");
-    Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+    var dialog = Find(e => e.HasClass("dg-dialog"));
+    var rect = dialog.GetBoundingClientRect();
+    Check(rect.Left >= 0 && rect.Top >= 0 && rect.Right <= window.ClientSize.Width + 1 &&
+        rect.Bottom <= window.ClientSize.Height + 1, $"{name} outside the window: {rect}");
+    var scroll = dialog.GetScrollContainer();
+    Check(scroll?.Element != dialog || scroll.MaxOffset.X <= 1,
+        $"{name} scrolls horizontally: {scroll?.ContentSize} in {scroll?.ViewportSize}");
+}
+foreach (var scale in new[] { 1, 1.25, 1.5, 2 })
+{
+    window.Resize(new Size(640, 480), scale);
+    Frame();
+    CheckDialogLayout("Command palette");
+    for (int n = 0; n < 2; n++)
+    {
+        var selected = Find(e => e.HasClass("palette-current"));
+        var rect = selected.GetBoundingClientRect();
+        var body = Find(e => e.Id == "palette-results").GetBoundingClientRect();
+        Check(selected.GetAttribute("aria-selected") == "true" && rect.Top >= body.Top - 1 && rect.Bottom <= body.Bottom + 1 &&
+            body.Bottom <= 480 && rect.Height >= 28, "Palette selection clipped on a short display");
+        Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+    }
 }
 window.Resize(options.Size, 1);
 Frame();
@@ -2031,6 +2045,7 @@ Shortcut(PhysicalKey.Enter, KeyModifiers.None);
 Check(commands.Last() is OpenSessionCommand { SessionId: "first" }, "Enter did not open focused result");
 Reply(OpenReply((OpenSessionCommand)commands.Last(), "第一会话", "/workspace", 44));
 Shortcut(PhysicalKey.KeyG, primary | KeyModifiers.Alt);
+CheckDialogLayout("Rename");
 var nameField = Find(e => e.Id == "session-title").GetBoundingClientRect();
 Check(HasText("重命名会话") && nameField.Width >= 280 && nameField.Left > 0 && nameField.Right < options.Size.Width,
     "Current session rename must use a full-width modal input");

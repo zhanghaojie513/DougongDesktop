@@ -56,7 +56,7 @@ internal static class Program
         using var builder = AwAppBuilder.Create()
             .UseAppId("com.dougong.desktop.awaui")
             .UsePlatformWebView()
-            .UseGpuRenderer(!args.Contains("--software"))
+            .UseGpuRenderer(PlatformWebView.PreferGpu(args))
             .ConfigureHost((host, context) =>
             {
                 app.ConfigureHost(
@@ -123,8 +123,8 @@ var demoDiff=new WorkspaceFileDiff("src/Project.cs",WorkspaceFileChangeKind.Modi
                                         var res=await ctl.EvaluateScriptAsync("({title:document.title,body:document.body.innerText,width:innerWidth,height:innerHeight,visibility:document.visibilityState})");
                                         File.WriteAllText(Environment.GetEnvironmentVariable("METRICS")!,res.JsonResult);
                                         if (OperatingSystem.IsWindows()) {
-                                            await Task.Delay(3500);
-                                            await ctl.SuspendToSnapshotAsync();
+                                            using var pic=await ctl.CaptureSnapshotAsync();
+                                            if(pic!=null) File.WriteAllBytes(Environment.GetEnvironmentVariable("METRICS")!+$".{pic.Width}.{pic.Height}.rgba",pic.ToRgbaUnpremultiplied());
                                         }
                                     }
                                 }));

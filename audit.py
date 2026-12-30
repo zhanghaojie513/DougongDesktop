@@ -37,9 +37,17 @@ def snap(pid,dpi=96):
  _,hwnd,r=max(wins,key=lambda v:v[0])
  print('DPI',u.GetDpiForWindow(hwnd),r.right-r.left,r.bottom-r.top,flush=True)
  if dpi!=96:
-  rec=w.RECT(0,0,round((r.right-r.left)*dpi/96),round((r.bottom-r.top)*dpi/96))
+  rec=w.RECT(0,0,round(656*dpi/96),round(519*dpi/96))
   u.SendMessageW(hwnd,0x02e0,dpi*65537,ctypes.byref(rec))
   time.sleep(2)
+ if dpi==96:
+  try:
+   p=w.POINT()
+   u.ClientToScreen(hwnd,ctypes.byref(p))
+   t=w.RECT()
+   u.GetClientRect(hwnd,ctypes.byref(t))
+   ImageGrab.grab(bbox=(p.x,p.y,p.x+t.right,p.y+t.bottom)).save(out/(str(pid)+'-screen.png'))
+  except Exception as e: print(e)
  return ImageGrab.grab(window=hwnd)
 def run(old,scene,theme,width,height,scale=1,mode=""):
  name=('old' if old else 'arc')+f'-{scene}-{theme}-{width}-{scale}'
@@ -52,13 +60,15 @@ def run(old,scene,theme,width,height,scale=1,mode=""):
  with open(out/(name+'.log'),'wb') as f:
   proc=sp.Popen([exe]+(['--software'] if mode=='soft' else []),cwd=cwd,env=env,stderr=f,stdout=f)
   try:
-   time.sleep(11 if scene=='browser' and not old else 5)
+   time.sleep(14 if scene=='browser' and not old else 7)
    if proc.poll()!=None: raise RuntimeError(proc.returncode)
    img=snap(proc.pid).convert('RGB')
    if win and not old and scene=='browser':
-    time.sleep(5)
-    snap(proc.pid).save(out/(name+'-snapshot.png'))
-   if win and not old and scene=='OpenPalette':
+    for path in out.glob('*.rgba'):
+     sx,sy=map(int,path.name.split('.')[-3:-1])
+     Image.frombytes('RGBA',(sx,sy),path.read_bytes()).save(out/'webview.png')
+     path.unlink()
+   if win and not old and scene=='StartRename':
     for dpi in [120,144,192]:
      snap(proc.pid,dpi).save(out/(name+f'-dpi{dpi}.png'))
    if not win:
@@ -70,12 +80,12 @@ def run(old,scene,theme,width,height,scale=1,mode=""):
   finally:
    proc.kill()
    proc.wait()
-for old in [False,True]:
- run(old,'browser','light',1024,680,1,'' if win or old else 'soft')
+for old in [False]:
+ run(old,'browser','light',1024,680,1)
  run(old,'OpenPalette','dark',1024,680)
  run(old,'StartRename','light',640,480)
 if not win:
- run(False,'browser','dark',1024,680,1.5,'soft')
- run(False,'browser','light',1024,680,1,'gtk')
+ run(False,'browser','dark',1024,680,1.5)
+ run(False,'browser','light',1024,680,1.25)
  run(False,'OpenPalette','light',640,480,2)
- run(True,'OpenPalette','light',640,480,2)
+

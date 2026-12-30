@@ -32,8 +32,8 @@ const browser = createServer((req, res) => {
     res.writeHead(302, { Location: '/ready' })
     return res.end()
   }
-  res.setHeader('Content-Type', 'text/html')
-  res.end('<title>' + (req.url === '/ready' ? 'Dock Ready' : 'Dock Next') + '</title>')
+  res.setHeader('Content-Type', 'text/html; charset=utf-8')
+  res.end('<title>' + (req.url === '/ready' ? 'Dock Ready' : 'Dock Next') + '</title><main>正文渲染测试 ABC 123</main>')
 })
 browser.listen(0, '127.0.0.1')
 await once(browser, 'listening')

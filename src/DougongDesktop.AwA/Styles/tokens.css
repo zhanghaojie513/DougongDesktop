@@ -27,6 +27,7 @@
   --dg-foreground: var(--arc-foreground);
   --dg-muted: var(--arc-text-muted);
   --dg-border: var(--arc-border);
+  scrollbar-color: var(--dg-muted) var(--dg-background);
 }
 
 /* DshTokens.DswSpecificBubble and DswAliasStateBusinessPrimary. */
