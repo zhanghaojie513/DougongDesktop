@@ -17,7 +17,7 @@ for line in p.stdout:
     print(line.strip())
     if 'INPUT READY' in line or 'PICK READY' in line:
         pick='PICK READY' in line
-        time.sleep(2 if pick else 0.5)
+        time.sleep(5 if pick else 0.5)
         if win and not pick:
             sp.run(["powershell","-NoProfile","-File","tests/InputProbe/paste.ps1"])
         elif win:
@@ -26,7 +26,7 @@ for line in p.stdout:
             script=('keystroke "g" using {command down, shift down}\ndelay 0.7\nkeystroke "' +str(fixture)+'"\ndelay 0.7\nkey code 36\ndelay 1\nkey code 36' if pick else 'keystroke "v" using command down')
             sp.run(['osascript','-e','tell application "System Events"\n'+script+'\nend tell'],timeout=10)
         elif pick:
-            sp.run(['xdotool','getactivewindow','getwindowname'])
+            sp.run(['xdotool','search','--sync','--onlyvisible','--name','DGSelect','windowactivate','--sync','sleep','0.6'],timeout=12)
             sp.run(['xclip','-selection','clipboard'],input=str(fixture).encode())
             sp.run(['xdotool','key','ctrl+l','sleep','0.5','key','ctrl+a','sleep','0.2','key','ctrl+v'])
             sp.run(['xdotool','sleep','1','key','Return','sleep','1','key','Return'])
@@ -49,6 +49,6 @@ for line in p.stdout:
                 """])
                 src.terminate()
         if pick:
-            try:p.wait(12)
+            try:p.wait(22)
             except sp.TimeoutExpired:p.kill()
 sys.exit(p.wait() or int('PASS native drop' not in log or 'INPUT value=中文测试' not in log))

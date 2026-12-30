@@ -1,11 +1,30 @@
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$el=[System.Windows.Automation.AutomationElement]
-$tree=[System.Windows.Automation.TreeScope]
-$cond=New-Object System.Windows.Automation.PropertyCondition($el::NameProperty,'DGSelect')
-$d=$el::RootElement.FindFirst($tree::Children,$cond)
-$byid=New-Object System.Windows.Automation.PropertyCondition($el::AutomationIdProperty,'1148')
-$edit=$d.FindFirst($tree::Descendants,$byid)
-$edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue((Resolve-Path 'sample file.txt').Path)
-Start-Sleep -Milliseconds 500
-$btn=$d.FindFirst($tree::Descendants,(New-Object System.Windows.Automation.PropertyCondition($el::AutomationIdProperty,'1')))
-$btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class NativeDialog {
+  public delegate bool Visitor(IntPtr hwnd, IntPtr param);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w,Visitor v,IntPtr p);
+  [DllImport("user32.dll")] static extern IntPtr FindWindow(string c,string title);
+  [DllImport("user32.dll")] static extern int GetClassName(IntPtr w,StringBuilder s,int len);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h,uint msg,IntPtr w,string text);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
+  public static void Select(string file){
+    var w=FindWindow("#32770","DGSelect");
+    if(w==IntPtr.Zero) throw new Exception("no picker");
+    EnumChildWindows(w,(h,p)=>{
+      var s=new StringBuilder(100);
+      GetClassName(h,s,100);
+      if(s.ToString()=="Edit"){
+        Console.WriteLine("Selected fixture via edit");
+        SendMessage(h,12,IntPtr.Zero,file);
+        System.Threading.Thread.Sleep(600);
+        PostMessage(w,273,(IntPtr)1,IntPtr.Zero);
+        return false;
+      }
+      return true;
+    },IntPtr.Zero);
+  }
+}
+'@
+[NativeDialog]::Select((Resolve-Path 'sample file.txt').Path)
