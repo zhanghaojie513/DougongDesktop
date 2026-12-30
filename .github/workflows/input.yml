@@ -25,8 +25,9 @@ jobs:
       - run: dotnet publish tests/InputProbe -c Release --self-contained false -o probe
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq
+          sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources update -qq
           sudo apt-get install -y libxkbcommon-x11-0 libgtk-3-0t64 xvfb xauth dbus-x11 openbox xdotool xclip python3-gi gir1.2-gtk-3.0 ibus ibus-libpinyin zenity fonts-noto-cjk
-          dbus-run-session -- xvfb-run -a bash -c 'openbox & export XMODIFIERS=@im=ibus GTK_IM_MODULE=ibus LC_ALL=C.UTF-8; ibus-daemon --daemonize --xim --replace; sleep 3; ibus list-engine |grep -i pinyin; python3 -u tests/InputProbe/ime.py'
+          dbus-run-session -- xvfb-run -a bash -c 'openbox & python3 -u tests/InputProbe/test.py'
+          dbus-run-session -- xvfb-run -a bash -c 'openbox & export XMODIFIERS=@im=ibus GTK_IM_MODULE=ibus LC_ALL=C.UTF-8; ibus-daemon --daemonize --xim --replace; sleep 3; ibus list-engine |grep -i pinyin; IME=1 python3 -u tests/InputProbe/ime.py'
       - if: runner.os != 'Linux'
-        run: python -u tests/InputProbe/ime.py
+        run: python -u tests/InputProbe/test.py

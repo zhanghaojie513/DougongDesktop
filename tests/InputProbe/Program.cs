@@ -42,7 +42,7 @@ class Probe : Application
                 var entry=Desc(host.Root.RootElement).OfType<InputElement>().First();
                 entry.Focus();
                 Console.WriteLine("INPUT READY");
-                Task.Delay(9500).ContinueWith(_=>dispatcher.Post(Pick)).GetAwaiter();
+                Task.Delay(12000).ContinueWith(_=>dispatcher.Post(Pick)).GetAwaiter();
             } catch(Exception ex){Fail(ex);}
         }
         async void Pick()
@@ -50,8 +50,15 @@ class Probe : Application
             try {
                 var entry=Desc(host.Root.RootElement).OfType<InputElement>().First();
                 Console.WriteLine($"INPUT value={entry.Value}");
+                if (Environment.GetEnvironmentVariable("IME")=="1"){((DesktopApplicationLifetime)Lifetime!).Shutdown(0);return;}
+                var fs=host.Root.Platform.Files!;
+                Console.WriteLine("PICK READY supported="+fs.IsSupported);
+                var files=await fs.OpenFilesAsync(new(){Title="DGSelect", AllowMultiple=true});
+                if(files.Count==0) throw new Exception("No selection");
+                Console.WriteLine("PICK "+files[0].Path);
+                if(!File.ReadAllText(files[0].Path).Equals("fixture"))throw new Exception("picker mismatch");
+                Console.WriteLine("PASS native picker");
                 dispatcher.Post(()=>((DesktopApplicationLifetime)Lifetime!).Shutdown(0));
-                await Task.CompletedTask;
             } catch(Exception ex){Fail(ex);}
         }
         void Fail(Exception e){Console.WriteLine(e); dispatcher.Post(()=>((DesktopApplicationLifetime)Lifetime!).Shutdown(1));}
