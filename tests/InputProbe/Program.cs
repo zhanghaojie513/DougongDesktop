@@ -18,7 +18,13 @@ class Probe : Application
     }
     class Surface:Component
     {
-        protected override Node Build()=> new AwA.Arc.Input{Id="entry",Placeholder="中文输入测试"};
+        static void Accept(DragEvent e) {
+            Console.WriteLine($"DRAG {e.Type}, files={e.Data.Files.Count} URIs={e.Data.Uris.Count}");
+            e.Effect=DragDropEffects.Copy;
+            if (e.Type=="drop" && (e.Data.Files.Any(f=>f.Path.EndsWith("sample file.txt"))||e.Data.Uris.Any(u=>u.LocalPath.EndsWith("sample file.txt"))))
+                Console.WriteLine("PASS native drop");
+        }
+        protected override Node Build()=> new Div{Class="w-full h-full",OnDragEnter=Accept,OnDragOver=Accept,OnDrop=Accept, Children=[new AwA.Arc.Input{Id="entry",Placeholder="中文输入测试"}]};
     }
     void RunProbe(UIHost host)
     {
@@ -36,7 +42,7 @@ class Probe : Application
                 var entry=Desc(host.Root.RootElement).OfType<InputElement>().First();
                 entry.Focus();
                 Console.WriteLine("INPUT READY");
-                Task.Delay(4500).ContinueWith(_=>dispatcher.Post(Pick)).GetAwaiter();
+                Task.Delay(12000).ContinueWith(_=>dispatcher.Post(Pick)).GetAwaiter();
             } catch(Exception ex){Fail(ex);}
         }
         async void Pick()
