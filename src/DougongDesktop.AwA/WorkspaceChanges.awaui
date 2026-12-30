@@ -34,7 +34,7 @@
                 </Button>
             }
         </div>
-        <WorkspaceDiffView @key="diff.Path" File="@diff" />
+        <WorkspaceDiffView @key="diff.Path" File="@diff" Options="@OptionsFor(diff)" />
     }
     else if (Current?.Changes is { HasChanges: true } changes)
     {
@@ -112,6 +112,7 @@
 </style>
 @code {
     public Action<DiskAction, string, bool> FileAction { get; set; } = null!;
+    public Func<WorkspaceFileDiff, WorkspaceDiffView.ViewOptions> OptionsFor { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;
     private readonly State<int> _version = new(0);
     private ConversationSession? Current { get { _ = _version.Value; return Model.Current; } }

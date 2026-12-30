@@ -242,9 +242,11 @@ public sealed partial class ManagementPage
                 TaskIconBtn(DesktopIcons.FileText, "修订与来源", () => Decision("history", item), "decision-history", disabled: !CanProject)
             };
             if (item.State == "candidate")
-                actions.Add(Confirm("approve-" + item.DecisionId, "审核并启用", () => Decision("approve", item), !CanProject));
+                actions.Add(Confirm("approve-" + item.DecisionId, "审核并启用", () => Decision("approve", item), !CanProject,
+                    subject: $"{item.Content.Title} · {item.DecisionId}@{item.Revision}"));
             if (item.State != "revoked")
-                actions.Add(Confirm("revoke-" + item.DecisionId, "停用决策", () => Decision("revoke", item), !CanProject, danger: true));
+                actions.Add(Confirm("revoke-" + item.DecisionId, "停用决策", () => Decision("revoke", item), !CanProject, danger: true,
+                    subject: $"{item.Content.Title} · {item.DecisionId}@{item.Revision}"));
             content.Add(DecisionCard(item, [.. actions]));
         }
     }

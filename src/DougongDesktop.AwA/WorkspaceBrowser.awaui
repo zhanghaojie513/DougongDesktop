@@ -41,23 +41,32 @@
         else if (Phase == LoadPhase.Empty)
         {
             <div class="browser-empty-wrap">
-                <EmptyState Class="px-4 py-6 rounded-[8px]"
-                            Icon="@DesktopIcons.Globe"
-                            Title="内置浏览器"
-                            Description="输入 HTTP/HTTPS 地址或点击下方快捷入口，在右栏直接预览网页。"
-                            Actions="@PresetActions" />
+                <div class="browser-empty-body">
+                    <div class="browser-welcome">
+                        <Icon Document="@DesktopIcons.Globe" Size="@DesktopIcons.ActionSize" />
+                        <text>内置浏览器</text>
+                    </div>
+                    <div class="browser-links" role="navigation" aria-label="快捷入口">
+                        @foreach (var preset in PresetActions)
+                        {
+                            @preset
+                        }
+                    </div>
+                </div>
             </div>
         }
         else
         {
             <div class="browser-empty-wrap">
-                <EmptyState Class="px-4 py-6 rounded-[8px]"
-                            Icon="@DesktopIcons.Globe"
-                            Title="@(Phase == LoadPhase.Failed ? "无法预览当前页面" : "预览已停止")"
-                            Description="@(_target?.AbsoluteUri ?? "可重新加载当前地址，或在系统浏览器中查看。")"
-                            ActionLabel="@(Phase == LoadPhase.Failed ? "重试加载" : "重新打开")"
-                            OnAction="ReloadOrStop"
-                            Actions="@PresetActions" />
+                <div class="browser-empty-body">
+                    <EmptyState Class="px-2 py-2 rounded-[8px]"
+                                Icon="@DesktopIcons.Globe"
+                                Title="@(Phase == LoadPhase.Failed ? "无法预览当前页面" : "预览已停止")"
+                                Description="@(_target?.AbsoluteUri ?? "可重新加载当前地址，或在系统浏览器中查看。")"
+                                ActionLabel="@(Phase == LoadPhase.Failed ? "重试加载" : "重新打开")"
+                                OnAction="ReloadOrStop"
+                                Actions="@PresetActions" />
+                </div>
             </div>
         }
     </div>
@@ -109,7 +118,11 @@
     .browser-address-wrap { flex: 1; min-width: 0; display: flex; align-items: center; }
     .browser-alert-wrap { padding: var(--dg-space-2) var(--dg-space-3) 0; flex-shrink: 0; min-width: 0; background-color: var(--dg-background); }
     .browser-viewport { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background-color: var(--dg-background); }
-    .browser-empty-wrap { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; align-items: center; justify-content: center; padding: var(--dg-space-4); }
+    .browser-empty-wrap { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; padding: var(--dg-space-2); }
+    .browser-welcome, .browser-links { display: flex; align-items: center; justify-content: center; gap: var(--dg-space-1); }
+    .browser-welcome { font-weight: 600; margin-bottom: var(--dg-space-2); }
+    .browser-links { flex-wrap: wrap; }
+    .browser-empty-body { margin: auto 0; flex-shrink: 0; width: 100%; min-width: 0; }
     .browser-presets-drawer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); border-top: 1px solid var(--dg-border); background-color: var(--dg-surface); flex-shrink: 0; min-width: 0; }
     .browser-statusbar { display: flex; align-items: center; gap: var(--dg-space-2); padding: var(--dg-space-1) var(--dg-space-3); min-height: var(--dg-control-height); border-top: 1px solid var(--dg-border); background-color: var(--dg-subtle); flex-shrink: 0; min-width: 0; }
     .browser-page-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--arc-type-xs); color: var(--dg-foreground); }

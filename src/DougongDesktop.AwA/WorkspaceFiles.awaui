@@ -73,7 +73,7 @@
                         @if (!Preview)
                         {
                             <Button Class="dock-find" Variant="ButtonVariant.Ghost" @onclick="ShowFind" title="@FindShortcutHint" aria-label="在文件中查找"><Icon Document="@DesktopIcons.Search" Size="@DesktopIcons.ActionSize" /></Button>
-                            <Button Class="dock-wrap" Variant="@(_wrap.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-pressed="@(_wrap.Value ? "true" : "false")" @onclick="ToggleWrap" title="@(_wrap.Value ? "取消自动换行" : "开启自动换行")" aria-label="@(_wrap.Value ? "取消自动换行" : "开启自动换行")">换行</Button>
+                            <Button Class="dock-wrap" Variant="@(Options.Wrap.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-pressed="@(Options.Wrap.Value ? "true" : "false")" @onclick="ToggleWrap" title="@(Options.Wrap.Value ? "取消自动换行" : "开启自动换行")" aria-label="@(Options.Wrap.Value ? "取消自动换行" : "开启自动换行")">换行</Button>
                         }
                         @if (file.Truncated == null && file.Error == null)
                         {
@@ -151,10 +151,10 @@
                 else
                 {
                     <div class="editor-host">
-                        <CodeEditor @key="file.Path" Class="dock-file-editor" Borderless="true" InlineStyle="height:100%;width:100%;" Text="@Model.FileDraft"
+                        <CodeEditor @key="file.Path" Class="dock-file-editor min-h-0" Borderless="true" InlineStyle="height:100%;min-height:0;width:100%;" Text="@Model.FileDraft"
                                     LanguageId="@(DocumentPreviewClassifier.EditorLanguageForPath(file.Path) ?? "plaintext")"
                                     ShowMinimap="@_wide.Value" StickyScroll="true" StickyScrollMaxLineCount="4"
-                                    WordWrap="@_wrap.Value" IsReadOnly="@(!Editing || Model.Saving || file.Truncated != null)" OnReady="Ready" OnTextChanged="Edit" />
+                                    WordWrap="@Options.Wrap.Value" IsReadOnly="@(!Editing || Model.Saving || file.Truncated != null)" OnReady="Ready" OnTextChanged="Edit" />
                     </div>
                 }
             }
@@ -225,7 +225,10 @@
     }
     else
     {
-        <EmptyState Title="@(Model.Connected ? "正在读取目录…" : "连接引擎后查看文件")" />
+        <div class="directory-status" role="status">
+            <Icon Document="@DesktopIcons.Folder" Size="@DesktopIcons.NavigationSize" />
+            <text>@(Model.Connected ? "正在读取目录…" : "连接引擎后查看文件")</text>
+        </div>
     }
     @if (File is null && FileStatus is { } status)
     {
@@ -235,6 +238,7 @@
 
 <style>
     .panel { height: 100%; min-height: 0; padding: var(--dg-space-3); display: flex; flex-direction: column; gap: var(--dg-space-3); overflow: hidden; }
+    .directory-status { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; gap: var(--dg-space-2); color: var(--dg-muted); font-size: var(--arc-type-xs); }
     .body-scroll { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--dg-space-3); }
     .actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); padding-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); }
     .file-view { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--dg-space-1); }
@@ -247,7 +251,7 @@
     .file-badge { white-space: nowrap; }
     .file-toolbar { justify-content: space-between; gap: var(--dg-space-1); border-bottom: 0; padding-bottom: 0; }
     .file-toolbar [aria-pressed="true"] { background-color: var(--dg-bubble); color: var(--dg-selected); }
-    .toolbar-group { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); min-width: 0; }
+    .toolbar-group { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0; }
     .file-location { border-bottom: 0; padding-bottom: 0; }
     .compact-alert { padding: var(--dg-space-3); border-radius: var(--dg-radius-control); }
     .discard-actions { border-bottom: 0; padding-bottom: 0; padding-top: var(--dg-space-1); }
@@ -272,7 +276,6 @@
     .folder { color: var(--dg-selected); }
     .document, .size { color: var(--dg-muted); }
     .size { font-size: var(--arc-type-xs); white-space: nowrap; }
-    .dock-file-editor { flex: 1; min-height: 0; width: 100%; }
     .location { flex-wrap: nowrap; }
     .target { flex: 1; min-width: 100px; }
 </style>
@@ -285,7 +288,14 @@
         Metadata: new Dictionary<string, string> { ["workspace"] = Model.Workspace });
     public ConversationWorkspace Model { get; set; } = null!;
     private readonly State<int> _version = new(0);
-    private readonly State<bool> _editing = new(false);
+    public sealed class ViewOptions
+    {
+        internal FileReadEvent? Document;
+        internal readonly State<bool> Editing = new(false);
+        internal readonly State<bool> Source = new(false);
+        internal readonly State<bool> Wrap = new(false);
+    }
+    public ViewOptions Options { get; set; } = new();
     private FileReadEvent? _imageFile;
     private AwAUI.UI.Image? _image;
     private string? _imageError;
@@ -304,7 +314,7 @@
         }
     }
     private bool CanSave { get { _ = _version.Value; return Model.Connected && Model.CanSave; } }
-    private bool Editing => _editing.Value;
+    private bool Editing => Options.Editing.Value;
     private AwAUI.UI.Image? Image => _image;
     private static string SaveShortcutHint => ArcPlatformShortcuts.IsApplePlatform ? "保存文件 (⌘S)" : "保存文件 (Ctrl+S)";
     private static string FindShortcutHint => ArcPlatformShortcuts.IsApplePlatform ? "在文件中查找 (⌘F)" : "在文件中查找 (Ctrl+F)";
@@ -418,15 +428,23 @@
             _filter.Value = "";
         }
         if (!Model.CanSave) CancelClose();
-        if (Model.File is null || _imageFile?.Path != Model.File.Path) _editing.Value = Model.CanSave;
+        if (!ReferenceEquals(Options.Document, Model.File))
+        {
+            if (Options.Document?.Path != Model.File?.Path || _imageFile == null)
+            {
+                Options.Editing.Value = Model.CanSave;
+                Options.Source.Value = Model.Location != null || Model.CanSave;
+            }
+            Options.Document = Model.File;
+        }
         if (!ReferenceEquals(_imageFile, Model.File))
         {
             CancelClose();
             if (Model.File?.Path != _imageFile?.Path)
             {
                 _notice.Value = null;
-                _source.Value = Model.Location != null || Model.CanSave;
-                _editor = null;
+                // A remounted editor can report Ready before this pane receives OnMount.
+                if (_imageFile != null) _editor = null;
                 _shown = null;
                 if (Model.File == null && _imageFile != null)
                 {
@@ -460,7 +478,7 @@
         _version.Value = _version.Peek() + 1;
         if (Model.Location != null && !ReferenceEquals(_shown, Model.Location))
         {
-            _source.Value = true;
+            Options.Source.Value = true;
             Root?.RequestAfterLayout(Reveal);
         }
     }
@@ -507,22 +525,20 @@
         CancelClose();
         Model.FileDraft = value;
     }
-    private readonly State<bool> _source = new(false);
-    private readonly State<bool> _wrap = new(false);
     private readonly State<bool> _exporting = new(false);
     private readonly State<string?> _notice = new((string?)null);
-    private bool Preview => File is { } file && IsMarkdown(file.Path) && !_source.Value && !Editing;
+    private bool Preview => File is { } file && IsMarkdown(file.Path) && !Options.Source.Value && !Editing;
     private void ToggleEditing()
     {
-        _source.Value = true;
-        _editing.Value = !Editing;
+        Options.Source.Value = true;
+        Options.Editing.Value = !Editing;
     }
     private void ToggleSource()
     {
-        _source.Value = Preview;
-        _editing.Value = false;
+        Options.Source.Value = Preview;
+        Options.Editing.Value = false;
     }
-    private void ToggleWrap() => _wrap.Value = !_wrap.Peek();
+    private void ToggleWrap() => Options.Wrap.Value = !Options.Wrap.Peek();
     private void ShowFind() => _editor?.ShowFind();
 
     private async void CopyAll()

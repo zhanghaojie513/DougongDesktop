@@ -106,8 +106,8 @@
     </div>
 </div>
 <style>
-    .job-bar-wrap { width: 100%; max-width: var(--dg-composer-width); align-self: center; padding: var(--dg-space-1) var(--dg-space-2); min-width: 0; flex-shrink: 0; }
-    .job-bar { display: flex; flex-direction: column; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-4); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); min-width: 0; }
+    .job-bar-wrap { width: 100%; max-width: var(--dg-composer-width); align-self: center; padding: 0 var(--dg-space-5); min-width: 0; flex-shrink: 0; }
+    .job-bar { display: flex; flex-direction: column; gap: var(--dg-space-1); padding: var(--dg-card-padding); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); min-width: 0; }
     .job-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-1); min-width: 0; }
     .job-summary { font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-foreground); }
     .job-toggle-hint { font-size: var(--arc-type-xs); color: var(--dg-muted); }

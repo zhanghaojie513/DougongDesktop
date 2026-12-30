@@ -12,6 +12,9 @@ public sealed partial class WorkspaceDock : Component
     private readonly Dictionary<string, WorkspaceTerminals> _terminals = new(DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer);
     public Action<DiskAction, string, bool> FileAction { get; set; } = null!;
     public WorkspaceDesktop Desktop { get; set; } = null!;
+    // DockLayout remounts panes when splitting. Keep the active document's view choices.
+    private readonly WorkspaceFiles.ViewOptions _fileView = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorkspaceFileDiff, WorkspaceDiffView.ViewOptions> _diffViews = new();
     private readonly State<int> _revision = new(0);
 
     public ConversationWorkspace Model { get; set; } = null!;
@@ -106,8 +109,12 @@ public sealed partial class WorkspaceDock : Component
         {
             DockPane[] panes =
             [
-                Pane("files", "文件", () => new WorkspaceFiles { Model = Model, FileAction = FileAction, Extensions = Extensions }),
-                Pane("changes", "改动", () => new WorkspaceChanges { Model = Model, FileAction = FileAction }),
+                Pane("files", "文件", () => new WorkspaceFiles { Model = Model, Options = _fileView, FileAction = FileAction, Extensions = Extensions }),
+                Pane("changes", "改动", () => new WorkspaceChanges
+                {
+                    Model = Model, FileAction = FileAction,
+                    OptionsFor = diff => _diffViews.GetValue(diff, static _ => new()),
+                }),
                 Pane("plan", "计划", () => new WorkspacePlan { Model = Model }),
                 Pane("context", "参考资料", () => session is null
                     ? new Text("打开会话后查看参考资料")

@@ -1,5 +1,6 @@
 using AwA.Arc;
 using AwAUI.UI;
+using AwAUI.Platform;
 using DougongDesktop.Presentation;
 using Button = AwA.Arc.Button;
 using Input = AwA.Arc.Input;
@@ -12,6 +13,75 @@ public sealed partial class ManagementPage : Component
     public ConversationWorkspace Model { get; set; } = null!;
     public DesktopPreferences Preferences { get; set; } = null!;
     private bool _revealSection;
+    private readonly Ref<Element> _activeLink = new();
+    private readonly Ref<Element> _navigationLinks = new();
+    private UIHost? _navigationHost;
+
+    private readonly Ref<Element> _confirmBody = new();
+
+    private void NavigateManagement(KeyEvent e)
+    {
+        if (e.DefaultPrevented || e.Modifiers != KeyModifiers.None) return;
+        if (_confirmDialog != null)
+        {
+            if (e.PhysicalKey is not (PhysicalKey.PageUp or PhysicalKey.PageDown or PhysicalKey.Home or PhysicalKey.End) ||
+                _confirmBody.Current?.ScrollController is not { } scroll || scroll.MaxOffset.Y <= 0) return;
+            var page = Math.Max(1, scroll.ViewportSize.Height - 24);
+            var offset = e.PhysicalKey switch
+            {
+                PhysicalKey.Home => 0,
+                PhysicalKey.End => scroll.MaxOffset.Y,
+                PhysicalKey.PageUp => scroll.OffsetY - page,
+                _ => scroll.OffsetY + page
+            };
+            e.PreventDefault();
+            e.StopPropagation();
+            _ = scroll.ScrollTo(0, Math.Clamp(offset, 0, scroll.MaxOffset.Y), ScrollAnimation.Instant);
+            return;
+        }
+        if (_discardPrompt != null || e.PhysicalKey is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown or PhysicalKey.Home or PhysicalKey.End) ||
+            _navigationLinks.Current is not { } links || Root?.FocusManager.FocusedElement is not { } focused) return;
+        var rows = links.Children.Where(child => child.IsFocusable).ToArray();
+        var index = Array.IndexOf(rows, focused);
+        if (index < 0) return;
+        var next = e.PhysicalKey switch
+        {
+            PhysicalKey.Home => 0,
+            PhysicalKey.End => rows.Length - 1,
+            PhysicalKey.ArrowUp => Math.Max(0, index - 1),
+            _ => Math.Min(rows.Length - 1, index + 1)
+        };
+        e.PreventDefault();
+        e.StopPropagation();
+        if (Root.FocusManager.Focus(rows[next], FocusOrigin.Keyboard)) RevealLink(rows[next]);
+    }
+    private double _navigationHeight;
+
+    private void CheckNavigationHeight(UIHost host)
+    {
+        var height = host.Root.ViewportSize.Height;
+        if (_navigationHeight == height) return;
+        _navigationHeight = height;
+        if (Root?.FocusManager.FocusedElement is { } focused && _navigationLinks.Current?.Children.Contains(focused) == true)
+            RevealLink(focused);
+        else RevealActiveLink();
+    }
+
+    private void RevealActiveLink()
+    {
+        if (IsMounted && _activeLink.Current is { } item) RevealLink(item);
+    }
+
+    private static void RevealLink(Element item)
+    {
+        if (!item.IsAttached ||
+            item.GetScrollContainer() is not { Element: { } owner } scroll) return;
+        var row = item.GetBoundingClientRect();
+        var bounds = owner.GetBoundingClientRect();
+        if (row.Top < bounds.Top || row.Bottom > bounds.Bottom)
+            _ = scroll.ScrollTo(0, scroll.OffsetY + row.Top - bounds.Top -
+                (bounds.Height - row.Height) / 2, ScrollAnimation.Instant);
+    }
     private readonly Ref<Element> _backButton = new();
     public DougongDesktop.App.Services.WorkspaceDesktop Desktop { get; set; } = null!;
     public string? SettingsRoute { get; set; }
@@ -38,7 +108,30 @@ public sealed partial class ManagementPage : Component
     private ServerEvent? _data;
     private string? _pending;
     private sealed record ConfirmDialogState(string Key, string Title, string Description, Action Action, bool Danger, string Css);
-    private ConfirmDialogState? _confirmDialog;
+    private Element? _dialogOrigin;
+    private ConfirmDialogState? _confirmDialog
+    {
+        get;
+        set
+        {
+            if (value != null && field == null) _dialogOrigin = Root?.FocusManager.FocusedElement;
+            field = value;
+        }
+    }
+
+    private void RestoreDialogFocus()
+    {
+        var origin = _dialogOrigin;
+        _dialogOrigin = null;
+        var section = _section;
+        Root?.RequestAfterLayout(() =>
+        {
+            if (!IsMounted || _section != section || _confirmDialog != null || _discardPrompt != null) return;
+            if (origin is { IsAttached: true, IsFocusable: true } && origin.Focus()) return;
+            _activeLink.Current?.Focus();
+        });
+    }
+
     private bool _formDirty;
     private bool _cancellingInstall;
     private Action? _pendingNavigation;
@@ -64,6 +157,7 @@ public sealed partial class ManagementPage : Component
             proceed();
             return;
         }
+        _dialogOrigin = Root?.FocusManager.FocusedElement;
         _pendingNavigation = proceed;
         _discardPrompt = prompt;
         Refresh();
@@ -71,6 +165,7 @@ public sealed partial class ManagementPage : Component
 
     private void ConfirmDiscardNavigation()
     {
+        _dialogOrigin = null;
         var action = _pendingNavigation;
         _pendingNavigation = null;
         _discardPrompt = null;
@@ -87,6 +182,7 @@ public sealed partial class ManagementPage : Component
         _pendingNavigation = null;
         _discardPrompt = null;
         Refresh();
+        RestoreDialogFocus();
     }
     private static string Id() => Guid.NewGuid().ToString("N");
     private void Refresh() => _version.Value = _version.Peek() + 1;
@@ -95,6 +191,21 @@ public sealed partial class ManagementPage : Component
         if (_sectionHost is { IsMounted: true } host) host.Refresh();
         else Refresh();
     }
+    // Reveal the start of the result, even when its card is taller than the viewport.
+    private void RevealResult(Ref<Element> result, double precedingSpace = 8)
+    {
+        var section = _section;
+        Root?.RequestAfterLayout(() =>
+        {
+            if (!IsMounted || _section != section || result.Current is not { IsAttached: true } element ||
+                element.GetScrollContainer() is not { Element: { } owner } scroll) return;
+            var viewport = owner.GetBoundingClientRect();
+            var row = element.GetBoundingClientRect();
+            if (row.Top < viewport.Top || row.Top + Math.Min(200, viewport.Height) > viewport.Bottom)
+                _ = scroll.ScrollTo(0, scroll.OffsetY + row.Top - viewport.Top - precedingSpace, ScrollAnimation.Instant);
+        });
+    }
+
     private void Progress(string message)
     {
         Notices.Dismiss("management");
@@ -113,6 +224,9 @@ public sealed partial class ManagementPage : Component
     protected override void OnMount()
     {
         Root?.RequestAfterLayout(() => { if (IsMounted) _backButton.Current?.Focus(); });
+        Root!.Input.PreviewKeyDown += NavigateManagement;
+        _navigationHost = Root.Host;
+        if (_navigationHost != null) _navigationHost.FrameCompleted += CheckNavigationHeight;
         BindTrace?.Invoke(this);
         Extensions.DirectoryChanged += DirectoryChanged;
         Model.ManagementReply += Receive;
@@ -139,6 +253,9 @@ public sealed partial class ManagementPage : Component
     {
         Notices.Dismiss("management");
         StopPolling();
+        if (Root != null) Root.Input.PreviewKeyDown -= NavigateManagement;
+        if (_navigationHost != null) _navigationHost.FrameCompleted -= CheckNavigationHeight;
+        _navigationHost = null;
         BindTrace?.Invoke(null);
         Extensions.DirectoryChanged -= DirectoryChanged;
         Model.ManagementReply -= Receive;
@@ -231,6 +348,7 @@ public sealed partial class ManagementPage : Component
         _inspection = null;
         _installing = null;
         _results = null;
+        _returnPlugin = null;
         _selection = null;
         _detail = null;
         _versions = null;
@@ -338,6 +456,7 @@ public sealed partial class ManagementPage : Component
             case DshMarketSearchResultEvent result:
                 error = result.Error;
                 _results = result;
+                _returnPlugin = null;
                 break;
             case DshMarketDetailEvent detail when _selection is { } target:
                 error = detail.Name != target.Plugin.Name || detail.Version != target.Version.Version
@@ -395,6 +514,7 @@ public sealed partial class ManagementPage : Component
             _data = reply;
         Status(error ?? (reply is ProviderConfigEvent { Saved: true } or BuiltInPluginsConfigEvent { Saved: true }
             ? "已保存" : ""));
+        if (error == null && reply is DshMarketSearchResultEvent) RevealResult(_marketResults);
     }
 
     protected override Node Build()
@@ -437,23 +557,18 @@ public sealed partial class ManagementPage : Component
                     if (target == _section) return;
                     GuardUnsaved("切换页面将放弃当前未保存的修改。", () => Open(target));
                 }, $"admin-{target}", target == _section, nav: true);
-                if (target == _section && _revealSection)
+                if (target == _section)
                 {
-                    _revealSection = false;
-                    var active = new Ref<Element>();
-                    link.Ref = active;
-                    Root?.RequestAfterLayout(() =>
+                    link.Ref = _activeLink;
+                    if (_revealSection)
                     {
-                        if (!IsMounted || target != _section || active.Current is not { } item ||
-                            item.GetScrollContainer() is not { Element: { } owner } scroll) return;
-                        var row = item.GetBoundingClientRect();
-                        var bounds = owner.GetBoundingClientRect();
-                        if (row.Top < bounds.Top || row.Bottom > bounds.Bottom)
-                            _ = scroll.ScrollTo(0, scroll.OffsetY + row.Top - bounds.Top -
-                                (bounds.Height - row.Height) / 2, ScrollAnimation.Instant);
-                    });
+                        _revealSection = false;
+                        Root?.RequestAfterLayout(RevealActiveLink);
+                    }
                 }
-                link.Children = [Glyph(SectionIcon(target)), new Text(Titles[(int)target])];
+                link.Children = [Glyph(SectionIcon(target)), Box("dg-admin-nav-label", new Text(Titles[(int)target]))];
+                link.Rest ??= new AttributeDictionary();
+                link.Rest["aria-label"] = Titles[(int)target];
                 nav.Add(link);
             }
         }
@@ -464,6 +579,7 @@ public sealed partial class ManagementPage : Component
         Group("运行监控", Section.Harness, Section.Fleet, Section.Trajectory, Section.Sessions);
         Group("协作与自动化", Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Automation);
         var links = Box("dg-admin-links", [..nav]);
+        links.Ref = _navigationLinks;
         var navBar = Box("dg-admin-nav", back, links);
         navBar.Role = Role.Navigation;
         navBar.AriaLabel = "设置与管理导航";
@@ -473,11 +589,10 @@ public sealed partial class ManagementPage : Component
         };
         if (_progress.Length > 0)
         {
-            var progressLabel = Note(_progress);
-            progressLabel.Attributes["aria-live"] = "polite";
-            mainChildren.Add(Box("dg-admin-progress-wrap",
-                new Progress { Indeterminate = true, Class = "dg-admin-progress", Label = _progress },
-                progressLabel));
+            var progress = Box("dg-admin-progress-wrap",
+                new Progress { Indeterminate = true, Class = "dg-admin-progress", Label = _progress });
+            progress.Attributes["aria-live"] = "polite";
+            mainChildren.Add(progress);
         }
         mainChildren.Add(new ManagementSectionHost
         {
@@ -507,7 +622,11 @@ public sealed partial class ManagementPage : Component
                                     Children =
                                     [
                                         new DialogTitle { Children = [new Text("确认" + confirm.Title)] },
-                                        new DialogDescription { Children = [new Text(confirm.Description)] }
+                                        new Div
+                                        {
+                                            Class = "dg-confirm-body", Ref = _confirmBody,
+                                            Children = [new DialogDescription { Children = [new Text(confirm.Description)] }]
+                                        }
                                     ]
                                 },
                                 new DialogFooter
@@ -595,7 +714,17 @@ public sealed partial class ManagementPage : Component
             }, "admin-cancel-install", disabled: _cancellingInstall, loading: _cancellingInstall));
         // A new section starts at the top. Keep scroll position on in-section updates.
         var scroll = Box("dg-admin-scroll", Box("dg-admin-stack", [..content]));
-        scroll.Key = _section.ToString();
+        // Only nested plots and text fields should pan horizontally.
+        if (_section is Section.Fleet or Section.Trajectory or Section.Handoffs)
+            scroll.Style = "overflow-x:hidden;";
+        // Editing replaces the list. A scrolled list offset would hide the form actions.
+        scroll.Key = _section switch
+        {
+            Section.Market when _selection != null => "market-detail",
+            Section.Automation when _editingTask != null => "schedule-editor",
+            Section.Decisions when _decision != null => "decision-editor",
+            _ => _section.ToString()
+        };
         return scroll;
     }
 
@@ -680,12 +809,14 @@ public sealed partial class ManagementPage : Component
         if (_confirmDialog is null) return;
         _confirmDialog = null;
         Refresh();
+        RestoreDialogFocus();
     }
 
     private void ExecuteConfirm()
     {
         if (_confirmDialog is not { } pending) return;
         _confirmDialog = null;
+        _dialogOrigin = null;
         pending.Action();
         Refresh();
     }
@@ -760,7 +891,12 @@ public sealed partial class ManagementPage : Component
     private static Div Note(string text) => Box("dg-admin-note", new Text(text));
     private static Card Block(string title, params Node[] children) => new()
     {
-        Children = [new CardHeader { Children = [new CardTitle { Children = [new Text(title)] }] },
+        Children = [new CardHeader { Children = [new CardTitle
+            {
+                Class = title.Length > 64 ? "dg-long-title" : null,
+                Rest = title.Length > 64 ? new AttributeDictionary { ["title"] = title } : null,
+                Children = [new Text(title)]
+            }] },
             new CardContent { Children = [Box("dg-admin-stack", children)] }]
     };
 
@@ -797,11 +933,15 @@ public sealed partial class ManagementPage : Component
         };
     }
 
-    private Node Confirm(string key, string title, Action action, bool disabled = false, string css = "admin-confirm", bool danger = false)
+    private Node Confirm(string key, string title, Action action, bool disabled = false, string css = "admin-confirm", bool danger = false, string? subject = null, string? description = null)
     {
-        var description = danger
-            ? $"此操作将执行「{title}」，确认后立即生效。"
-            : $"确认要执行「{title}」吗？";
+        if (description == null)
+        {
+            description = string.IsNullOrWhiteSpace(subject)
+                ? $"确认要执行「{title}」吗？"
+                : $"将对「{subject}」执行此操作。";
+            if (danger) description += "确认后立即生效。";
+        }
         return Btn(title, () =>
         {
             _confirmDialog = new ConfirmDialogState(key, title, description, action, danger, css);

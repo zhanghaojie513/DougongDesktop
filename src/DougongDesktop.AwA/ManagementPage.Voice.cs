@@ -38,7 +38,14 @@ public sealed partial class ManagementPage
             content.Add(Note(Model.VoiceConfigPending ? "正在读取语音配置…" : Model.Connected ? "暂未获取到语音状态，请点击刷新。" : "引擎未连接，重新连接后可刷新。"));
             return;
         }
-        content.Add(Note($"当前引擎 · {state.Provider} · {(state.Ready ? "已就绪" : "未就绪")} · 麦克风 {Permission(state.MicPermission)} · 系统语音 {Permission(state.SpeechPermission)}"));
+        var engine = state.Provider switch
+        {
+            "apple-speech" => "Apple Speech",
+            "sensevoice-local" => "本地 SenseVoice",
+            "cloud-whisper" => "云端 Whisper",
+            _ => state.Provider
+        };
+        content.Add(Note($"当前引擎 · {engine} · {(state.Ready ? "已就绪" : "未就绪")} · 麦克风 {Permission(state.MicPermission)} · 系统语音 {Permission(state.SpeechPermission)}"));
         Node Option(string field, string id, string label, string? suffix = null) => SelectedBtn(label, () =>
         {
             _fields[field] = id;
@@ -52,32 +59,34 @@ public sealed partial class ManagementPage
         content.Add(Row(Option("voice-language", "auto", "自动"), Option("voice-language", "zh", "中文"),
             Option("voice-language", "en", "英语"), Option("voice-language", "ja", "日语"),
             Option("voice-language", "ko", "韩语"), Option("voice-language", "yue", "粤语")));
-        if (Get("voice-provider") == "cloud-whisper")
+        var cloud = Get("voice-provider") == "cloud-whisper";
+        if (cloud)
         {
             content.Add(Note("转写会将录音上传至下方服务，请确认服务地址可信。"));
             content.Add(Field("voice-endpoint", "Whisper 转写地址", disabled: locked));
             content.Add(Field("voice-model", "云端模型", disabled: locked));
             content.Add(Field("voice-key", state.HasCloudApiKey ? "API 密钥（已保存，留空保留）" : "API 密钥", secret: true, disabled: locked));
-            if (state.HasCloudApiKey)
-                content.Add(Confirm("voice-clear", "清除已保存密钥", () => SaveVoice(true), locked, danger: true));
         }
-        content.Add(Btn("保存语音配置", () => SaveVoice(false), "voice-save", true, locked));
-        content.Add(Heading("SenseVoice 离线模型"));
+        var save = Btn("保存语音配置", () => SaveVoice(false), "voice-save", true, locked);
+        content.Add(cloud && state.HasCloudApiKey
+            ? Row(save, Confirm("voice-clear", "清除已保存密钥", () => SaveVoice(true), locked,
+                css: "voice-clear-key", danger: true, subject: "云端 Whisper 的 API 密钥"))
+            : save);
+        var prepare = Model.PreparingVoice
+            ? Btn(Model.CancellingVoice ? "正在取消…" : "取消准备", Model.CancelVoicePrepare,
+                "voice-cancel-prepare", disabled: Model.CancellingVoice || !state.Preparing || !Model.Connected)
+            : Btn(state.SenseVoiceModelsCached ? "重新校验模型" : "下载并准备模型",
+                () => Model.PrepareVoice(Get("voice-origin")), "voice-prepare", disabled: locked);
+        content.Add(Row(Heading("SenseVoice 离线模型"), prepare));
+        if (Model.PreparingVoice)
+            content.Add(new Progress { Value = state.Preparing ? state.PrepareProgress : 0, Max = 1,
+                Class = "voice-progress", ShowLabel = true, Label = "模型准备进度" });
+        if (state.PrepareMessage != null) content.Add(Note(state.PrepareMessage));
         content.Add(Note("离线转写还需要在 DSH 环境中安装 sherpa-onnx-node。"));
         content.Add(Note(state.SenseVoiceModelsCached ? "本地文件已通过校验。" : "约 240 MB，下载后校验模型与 VAD 文件。"));
         content.Add(Row(Option("voice-origin", "auto", "自动选源"),
             Option("voice-origin", "https://hf-mirror.com", "HF Mirror", "mirror"),
             Option("voice-origin", "https://huggingface.co", "Hugging Face", "huggingface")));
-        if (Model.PreparingVoice)
-        {
-            content.Add(new Progress { Value = state.Preparing ? state.PrepareProgress : 0, Max = 1,
-                Class = "voice-progress", ShowLabel = true, Label = "模型准备进度" });
-            content.Add(Btn(Model.CancellingVoice ? "正在取消…" : "取消准备", Model.CancelVoicePrepare,
-                "voice-cancel-prepare", disabled: Model.CancellingVoice || !state.Preparing || !Model.Connected));
-        }
-        else content.Add(Btn(state.SenseVoiceModelsCached ? "重新校验模型" : "下载并准备模型",
-            () => Model.PrepareVoice(Get("voice-origin")), "voice-prepare", disabled: locked));
-        if (state.PrepareMessage != null) content.Add(Note(state.PrepareMessage));
     }
 
     private void SaveVoice(bool clear)

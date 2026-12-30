@@ -6,6 +6,9 @@ namespace DougongDesktop.AwAFrontend;
 public sealed partial class ManagementPage
 {
     private sealed record MarketSelection(string Index, DshMarketPluginInfo Plugin, DshMarketVersionInfo Version);
+    private readonly Ref<Element> _marketResults = new();
+    private readonly Ref<Element> _marketActions = new();
+    private string? _returnPlugin;
     private MarketSelection? _selection;
     private DshMarketDetailEvent? _detail;
 
@@ -22,12 +25,14 @@ public sealed partial class ManagementPage
         });
     }
 
-    private void BackToMarket()
+    private void BackToMarket(bool reveal = true)
     {
         _pending = null;
+        _returnPlugin = reveal ? _selection?.Plugin.Name : null;
         _selection = null;
         _detail = null;
         Status("");
+        if (reveal) RevealResult(_marketActions, 140);
     }
 
     private void MarketDetail(List<Node> content, MarketSelection selection)
@@ -36,11 +41,11 @@ public sealed partial class ManagementPage
         var version = selection.Version;
 
         content.Add(Row(
-            IconBtn(DesktopIcons.ArrowLeft, "返回搜索结果", BackToMarket, "market-back", ghost: true),
+            IconBtn(DesktopIcons.ArrowLeft, "返回搜索结果", () => BackToMarket(), "market-back", ghost: true),
             IconBtn(DesktopIcons.RefreshCw, "重新加载详情", () => ReadDetail(selection, true), "market-reload", disabled: Busy || !Model.Connected),
             IconBtn(DesktopIcons.CirclePlus, "检查安装", () =>
             {
-                BackToMarket();
+                BackToMarket(false);
                 Inspect(version.Install.Spec, version.Install.Registry);
             }, "market-inspect", primary: true, disabled: !version.Compatible || Busy || !Model.Connected)));
 

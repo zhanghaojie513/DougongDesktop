@@ -7,7 +7,7 @@
             <text>此操作可能无法撤销</text>
         </div>
     }
-    <ScrollArea Class="arguments" MaxHeight="@(ExpandArgs ? "180px" : "76px")" ShowFadeMask="true" FadeSizePx="12">
+    <ScrollArea Class="arguments" MaxHeight="@(ExpandArgs ? "var(--dg-card-body-limit)" : "76px")" ShowFadeMask="true" FadeSizePx="12">
         <text class="summary">@Request.Summary</text>
         <text class="summary arguments-text">@Request.ArgumentsJson</text>
     </ScrollArea>
@@ -23,12 +23,12 @@
     </div>
 </div>
 <style>
-    .approval-card { display: flex; flex-direction: column; gap: var(--dg-space-2); padding: var(--dg-space-4); border: 1px solid var(--arc-warning); border-radius: var(--dg-radius-control); background-color: var(--arc-warning-subtle); font-size: var(--arc-type-xs); }
+    .approval-card { min-height: 0; display: flex; flex-direction: column; gap: var(--dg-space-2); min-width: 0; padding: var(--dg-card-padding); border: 1px solid var(--arc-warning); border-radius: var(--dg-radius-control); background-color: var(--arc-warning-subtle); font-size: var(--arc-type-xs); }
     .risk { display: flex; align-items: center; gap: var(--dg-space-1); color: var(--arc-danger); }
-    .arguments { width: 100%; }
+    .arguments { width: 100%; min-height: 44px; flex: 0 1 auto; }
     .summary { overflow-wrap: anywhere; color: var(--dg-muted); }
     .arguments-text { font-family: var(--dg-font-mono); white-space: pre-wrap; color: var(--dg-foreground); }
-    .approval-actions { display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
+    .approval-actions { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
 </style>
 @code {
     public ApprovalRequest Request { get; set; } = null!;

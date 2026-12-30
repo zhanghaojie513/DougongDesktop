@@ -12,6 +12,8 @@
   --dg-radius-control: 8px;
   --dg-radius-message: 20px;
   --dg-radius-composer: 20px;
+  --dg-card-body-limit: 168px;
+  --dg-card-padding: var(--dg-space-2) var(--dg-space-3);
   --dg-reading-width: 680px;
   --dg-user-width: min(82%, calc(var(--dg-column-width) * 0.702));
   --dg-column-width: clamp(var(--dg-reading-width), 64%, 920px);
@@ -38,7 +40,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 
 .dg-admin { display: flex; width: 100%; height: 100%; background-color: var(--dg-background); color: var(--dg-foreground); }
 .dg-admin-nav { display: flex; flex-direction: column; gap: var(--dg-space-2); width: clamp(168px, 22vw, 218px); padding: var(--dg-space-4) var(--dg-space-3); background-color: var(--dg-subtle); border-right: 1px solid var(--dg-border); min-height: 0; }
-.dg-admin-links { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: var(--dg-space-1); }
+.dg-admin-links { flex: 1; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: var(--dg-space-1); }
 .dg-admin-nav button { justify-content: flex-start; flex-shrink: 0; }
 .dg-admin-nav-group { font-weight: 600; font-size: var(--arc-type-sm); color: var(--dg-muted); margin-top: var(--dg-space-3); padding-left: var(--dg-space-2); }
 .dg-admin-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-3); padding-bottom: var(--dg-space-3); border-bottom: 1px solid var(--dg-border); }
@@ -188,12 +190,19 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
     padding: 0 var(--dg-space-4); height: var(--dg-nav-height); min-height: var(--dg-action-height);
     border-radius: var(--dg-radius-control); font-size: var(--dg-body-size);
 }
-.dg-admin-nav [data-slot="arc-button"] { height: 32px; gap: var(--dg-space-3); }
+.dg-admin-nav [data-slot="arc-button"] { height: 32px; gap: var(--dg-space-2); padding: 0 var(--dg-space-1); width: 100%; min-width: 0; }
+.dg-admin-nav [data-slot="arc-button"] > :first-child { width: 100%; min-width: 0; justify-content: flex-start; overflow: hidden; }
+.dg-admin-nav-label { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; text-align: left; }
 .dg-admin-nav .dg-admin-nav-group { height: var(--dg-control-height); min-height: var(--dg-control-height); padding: 0 var(--dg-space-1); font-size: var(--arc-type-xs); }
 .dg-admin-nav [aria-current="page"], .dg-admin [aria-pressed="true"], .dg-dialog .palette-current {
     color: var(--dg-selected); background-color: var(--dg-bubble); border-color: transparent; box-shadow: none;
 }
 .dg-admin .dg-admin-stack { min-width: 0; }
+.dg-admin [data-slot="arc-card-title"] { min-width: 0; overflow-wrap: anywhere; }
+.dg-admin .dg-long-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dg-dialog [data-slot="arc-dialog-title"],
+.dg-dialog [data-slot="arc-dialog-description"] { min-width: 0; overflow-wrap: anywhere; }
+.dg-confirm-body { min-width: 0; max-height: 36vh; overflow-y: auto; }
 .dg-admin [data-slot="arc-card"], .dg-admin .dg-admin-item { border-radius: var(--dg-space-4); box-shadow: none; }
 .dg-admin [data-slot="arc-card-header"] { padding: var(--dg-space-5) var(--dg-space-5) var(--dg-space-2); }
 .dg-admin [data-slot="arc-card-content"] { padding: var(--dg-space-3) var(--dg-space-5) var(--dg-space-5); }
@@ -225,3 +234,21 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
     background-color: var(--dg-subtle); color: var(--dg-muted); border: 1px solid var(--dg-border);
 }
 .dg-plugin-accent { background-color: var(--dg-bubble); color: var(--dg-selected); }
+.review-agent-plan [data-slot="arc-agent-plan-list"] { max-height: min(var(--dg-card-body-limit), 21vh); overflow-y: auto; }
+
+/* Arc buttons render outside the component's scoped selectors. */
+#dock-files .file-toolbar [data-slot="arc-button"],
+#dock-changes .diff-controls .diff-btn,
+#dock-changes .diff-actions .changes-btn,
+#dock-terminal .terminal-actions .terminal-action {
+    height: var(--dg-control-height); min-height: var(--dg-control-height);
+    min-width: var(--dg-control-height); padding: 0 var(--dg-space-1);
+    gap: var(--dg-space-1); font-size: var(--arc-type-xs); border-radius: var(--dg-radius-control);
+}
+#dock-changes .diff-controls .diff-btn-icon,
+#dock-changes .diff-actions .changes-btn-icon {
+    width: var(--dg-control-height); padding: 0;
+}
+#dock-changes .diff-controls .diff-btn[aria-pressed="true"] {
+    background-color: var(--dg-bubble); color: var(--dg-selected); border-color: transparent;
+}

@@ -42,7 +42,7 @@ jobs:
       - name: Install and test Linux
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y ./artifacts/rc3/*.deb
+          sudo apt-get install -y ./artifacts/rc4/*.deb
           timeout 120 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" bash scripts/rc/linux-smoke.sh
           sudo apt-get remove -y dougong-desktop
           test ! -f /opt/dougong-desktop/DougongDesktop.AwA.Desktop
@@ -68,5 +68,5 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: DougongDesktop-${{ matrix.os }}
-          path: artifacts/rc3/*
+          path: artifacts/rc4/*
           if-no-files-found: error

@@ -110,21 +110,23 @@ public sealed partial class DshContextView
             }
         }
 
-        var remainder = system > 0 ? system : Math.Max(0, used - messages);
-        var total = Math.Max(1, messages + remainder);
+        var remainder = Math.Max(0, used - messages - system);
+        var total = Math.Max(1, messages + system + remainder);
         var parts = new (string Name, long Count, string ColorVar)[]
         {
-            (system > 0 ? "系统与工具定义" : "其他未归类", remainder, "var(--arc-border-strong)"),
+            ("系统与工具定义", system, "var(--arc-border-strong)"),
             ("用户", user, "var(--dg-selected)"),
             ("助手", assistant, "var(--arc-success)"),
             ("推理", reasoning, "var(--arc-warning)"),
-            ("工具调用", tools, "var(--arc-series-4)")
+            ("工具调用", tools, "var(--arc-series-4)"),
+            ("其他未归类", remainder, "var(--dg-muted)")
         };
 
         var barSegments = new List<Node>();
         var legendItems = new List<Node>();
         foreach (var (name, count, colorVar) in parts)
         {
+            if (count == 0 && name == "其他未归类") continue;
             if (count > 0)
             {
                 barSegments.Add(new Div
@@ -168,7 +170,7 @@ public sealed partial class DshContextView
                 new Div
                 {
                     Style = "font-size:var(--arc-type-xs);color:var(--dg-muted);overflow-wrap:anywhere;min-width:0;",
-                    Children = [new Text("构成估算 · 按会话文本长度统计，可能与模型用量不同")]
+                    Children = [new Text("构成估算 · 消息按文本长度估算，未归类部分为上下文占用与已知项的差额")]
                 }
             ]
         });

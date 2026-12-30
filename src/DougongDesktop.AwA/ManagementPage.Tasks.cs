@@ -146,6 +146,9 @@ public sealed partial class ManagementPage
         }
     }
 
+    private readonly Ref<Element> _jobActions = new();
+    private string? _revealedJob;
+
     private void Jobs(List<Node> content)
     {
         var tasks = Model.Current!.Tasks;
@@ -261,8 +264,11 @@ public sealed partial class ManagementPage
                 entry.IsExpanded ? "收起输出" : "查看输出",
                 () =>
                 {
-                    if (tasks.Jobs.ToggleExpanded(job.Id)) Model.ReadOutput(job.Id);
+                    var expanded = tasks.Jobs.ToggleExpanded(job.Id);
+                    _revealedJob = expanded ? job.Id : null;
+                    if (expanded) Model.ReadOutput(job.Id);
                     RefreshContent();
+                    if (expanded) RevealResult(_jobActions, precedingSpace: 144);
                 },
                 "job-expand",
                 ariaExpanded: entry.IsExpanded)
@@ -280,9 +286,11 @@ public sealed partial class ManagementPage
         if (running)
         {
             actions.Add(Confirm("stop-" + job.Id, "停止任务", () => Model.StopJob(job.Id),
-                !Model.Connected || tasks.JobRequest != null, danger: true));
+                !Model.Connected || tasks.JobRequest != null, danger: true, subject: $"后台任务 {job.Id}"));
         }
 
+        var actionRow = Row([.. actions]);
+        if (entry.IsExpanded && _revealedJob == job.Id) actionRow.Ref = _jobActions;
         var rows = new List<Node>
         {
             new Div
@@ -295,7 +303,7 @@ public sealed partial class ManagementPage
                     Note($"发起方 {job.Owner} · {job.StartedAt:MM-dd HH:mm}")
                 ]
             },
-            Row([.. actions])
+            actionRow
         };
 
         if (!string.IsNullOrWhiteSpace(job.Diagnostic))

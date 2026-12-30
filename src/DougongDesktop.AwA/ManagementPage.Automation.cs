@@ -100,9 +100,9 @@ public sealed partial class ManagementPage
                 Btn(task.Enabled ? "暂停" : "启用", () => SaveSchedule(task with { Enabled = !task.Enabled }),
                     "schedule-toggle", disabled: !CanProject),
                 Confirm("run/" + task.Id, "立即执行", () => RequestProject(new RunScheduledTaskCommand
-                    { RequestId = Id(), Id = task.Id }), !CanProject || running),
+                    { RequestId = Id(), Id = task.Id }), !CanProject || running, subject: task.Name),
                 Confirm("remove/" + task.Id, "删除任务", () => RequestProject(new DeleteScheduledTaskCommand
-                    { RequestId = Id(), Id = task.Id }), !CanProject || running, danger: true)
+                    { RequestId = Id(), Id = task.Id }), !CanProject || running, danger: true, subject: task.Name)
             };
             if (task.LastRunSessionId is { Length: > 0 } id)
                 actions.Add(Btn("打开执行会话", () => { Close?.Invoke(); Model.Open(id); },

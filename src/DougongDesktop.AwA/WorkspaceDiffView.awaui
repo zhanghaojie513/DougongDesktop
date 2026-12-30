@@ -3,6 +3,10 @@
     <div class="diff-header">
         <Badge Class="diff-kind" Variant="@KindBadgeVariant">@KindLabel</Badge>
         <text class="file-name" title="@File.Path">@File.Path</text>
+        @if (HasSnapshots && !Options.Patch.Value && _hunkCount.Value is { } hunks)
+        {
+            <text class="diff-hunks">@(hunks > 0 ? $"{hunks} 处" : "无差异")</text>
+        }
         <div class="diff-stats" aria-label="@StatsAriaLabel">
             @if (HasLineStats)
             {
@@ -29,15 +33,15 @@
             @if (HasSnapshots)
             {
                 <Button Class="diff-btn diff-layout" Size="ControlSize.Small"
-                        Variant="@(_paired.Value && !_patch.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
-                        aria-pressed="@(_paired.Value && !_patch.Value ? "true" : "false")"
-                        title="@(_paired.Value ? "切换为行内对比" : "切换为并排对比")"
-                        aria-label="@(_paired.Value ? "切换为行内对比" : "切换为并排对比")"
+                        Variant="@(Options.Paired.Value && !Options.Patch.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                        aria-pressed="@(Options.Paired.Value && !Options.Patch.Value ? "true" : "false")"
+                        title="@(Options.Paired.Value ? "切换为行内对比" : "切换为并排对比")"
+                        aria-label="@(Options.Paired.Value ? "切换为行内对比" : "切换为并排对比")"
                         @onclick="ToggleLayout">
-                    <Icon Document="@(_paired.Value ? DesktopIcons.List : DesktopIcons.PanelRight)" Size="@DesktopIcons.HintSize" />
-                    <text>@(_paired.Value ? "行内" : "并排")</text>
+                    <Icon Document="@(Options.Paired.Value ? DesktopIcons.List : DesktopIcons.PanelRight)" Size="@DesktopIcons.HintSize" />
+                    <text>@(Options.Paired.Value ? "行内" : "并排")</text>
                 </Button>
-                @if (!_patch.Value)
+                @if (!Options.Patch.Value)
                 {
                     <Button Class="diff-btn diff-btn-icon diff-previous" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
                             title="上一处改动 (Shift+F7)" aria-label="上一处改动" @onclick="Previous">
@@ -48,25 +52,25 @@
                         <Icon Document="@DesktopIcons.ArrowDown" Size="@DesktopIcons.HintSize" />
                     </Button>
                     <Button Class="diff-btn diff-collapse" Size="ControlSize.Small"
-                            Variant="@(_collapse.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
-                            aria-pressed="@(_collapse.Value ? "true" : "false")"
-                            title="@(_collapse.Value ? "展开所有未改动行" : "折叠未改动行")"
-                            aria-label="@(_collapse.Value ? "展开所有未改动行" : "折叠未改动行")"
+                            Variant="@(Options.Collapse.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                            aria-pressed="@(Options.Collapse.Value ? "true" : "false")"
+                            title="@(Options.Collapse.Value ? "展开所有未改动行" : "折叠未改动行")"
+                            aria-label="@(Options.Collapse.Value ? "展开所有未改动行" : "折叠未改动行")"
                             @onclick="ToggleCollapse">
-                        <Icon Document="@(_collapse.Value ? DesktopIcons.Maximize2 : DesktopIcons.Minimize2)" Size="@DesktopIcons.HintSize" />
-                        <text>@(_collapse.Value ? "展开" : "折叠")</text>
+                        <Icon Document="@(Options.Collapse.Value ? DesktopIcons.Maximize2 : DesktopIcons.Minimize2)" Size="@DesktopIcons.HintSize" />
+                        <text>@(Options.Collapse.Value ? "展开" : "折叠")</text>
                     </Button>
                 }
                 @if (HasUnifiedDiff)
                 {
                     <Button Class="diff-btn diff-patch" Size="ControlSize.Small"
-                            Variant="@(_patch.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
-                            aria-pressed="@(_patch.Value ? "true" : "false")"
-                            title="@(_patch.Value ? "返回差异对比" : "查看统一补丁")"
-                            aria-label="@(_patch.Value ? "返回差异对比" : "查看统一补丁")"
+                            Variant="@(Options.Patch.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                            aria-pressed="@(Options.Patch.Value ? "true" : "false")"
+                            title="@(Options.Patch.Value ? "返回差异对比" : "查看统一补丁")"
+                            aria-label="@(Options.Patch.Value ? "返回差异对比" : "查看统一补丁")"
                             @onclick="TogglePatch">
-                        <Icon Document="@(_patch.Value ? DesktopIcons.FileCode : DesktopIcons.FileText)" Size="@DesktopIcons.HintSize" />
-                        <text>@(_patch.Value ? "对比" : "补丁")</text>
+                        <Icon Document="@(Options.Patch.Value ? DesktopIcons.FileCode : DesktopIcons.FileText)" Size="@DesktopIcons.HintSize" />
+                        <text>@(Options.Patch.Value ? "对比" : "补丁")</text>
                     </Button>
                 }
             }
@@ -81,21 +85,17 @@
                     <Icon Document="@DesktopIcons.Copy" Size="@DesktopIcons.HintSize" />
                 </Button>
             }
-            @if (HasSnapshots && !_patch.Value && _hunkCount.Value is { } hunks)
-            {
-                <text class="diff-hunks">@(hunks > 0 ? $"{hunks} 处" : "无差异")</text>
-            }
         </div>
         @if (_notice.Value is { } notice)
         {
             <text role="status" aria-live="polite" class="diff-notice">@notice</text>
         }
-        @if (HasSnapshots && !_patch.Value)
+        @if (HasSnapshots && !Options.Patch.Value)
         {
             <div class="diff-host" role="region" aria-label="@($"{File.Path} 差异对比")">
                 <DiffEditor Class="dock-diff-editor min-h-0" OriginalText="@(File.BeforeText ?? string.Empty)" ModifiedText="@(File.AfterText ?? string.Empty)"
-                            LanguageId="@Language" IsReadOnly="true" IgnoreTrimWhitespace="false" RenderSideBySide="@_paired.Value"
-                            HideUnchangedRegions="@_collapse.Value" OnReady="Ready" OnDiffComputed="Computed" InlineStyle="height:100%;width:100%;" />
+                            LanguageId="@Language" IsReadOnly="true" IgnoreTrimWhitespace="false" RenderSideBySide="@Options.Paired.Value"
+                            HideUnchangedRegions="@Options.Collapse.Value" OnReady="Ready" OnDiffComputed="Computed" InlineStyle="height:100%;width:100%;" />
             </div>
         }
         else
@@ -121,9 +121,6 @@
     .stat-meta { color: var(--dg-muted); }
     .diff-alert { padding: var(--dg-space-2) var(--dg-space-3); gap: var(--dg-space-2); border-radius: var(--dg-radius-control); box-shadow: none; flex-shrink: 0; }
     .diff-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); padding-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); min-width: 0; flex-shrink: 0; }
-    .diff-controls .diff-btn { height: var(--dg-control-height); min-height: var(--dg-control-height); padding: 0 var(--dg-space-2); border-radius: var(--dg-radius-control); font-size: var(--arc-type-xs); gap: var(--dg-space-1); }
-    .diff-controls .diff-btn-icon { width: var(--dg-control-height); padding: 0; }
-    .diff-controls .diff-btn[aria-pressed="true"] { background-color: var(--dg-bubble); color: var(--dg-selected); border-color: transparent; }
     .diff-mode-hint { flex: 1; min-width: 0; font-size: var(--arc-type-xs); color: var(--dg-muted); }
     .diff-hunks { margin-left: auto; flex-shrink: 0; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-muted); }
     .diff-notice { font-size: var(--arc-type-xs); color: var(--dg-muted); overflow-wrap: anywhere; flex-shrink: 0; }
@@ -135,9 +132,13 @@
 @code {
     public WorkspaceFileDiff File { get; set; } = null!;
     private DiffEditor? _editor;
-    private readonly State<bool> _paired = new(false);
-    private readonly State<bool> _collapse = new(true);
-    private readonly State<bool> _patch = new(false);
+    public sealed class ViewOptions
+    {
+        internal readonly State<bool> Paired = new(false);
+        internal readonly State<bool> Collapse = new(true);
+        internal readonly State<bool> Patch = new(false);
+    }
+    public ViewOptions Options { get; set; } = new();
     private readonly State<int?> _hunkCount = new((int?)null);
     private readonly State<string?> _notice = new((string?)null);
 
@@ -189,12 +190,12 @@
     }
     private void Previous() => _editor?.GoToPreviousDiff();
     private void Next() => _editor?.GoToNextDiff();
-    private void ToggleCollapse() => _collapse.Value = !_collapse.Peek();
-    private void TogglePatch() => _patch.Value = !_patch.Peek();
+    private void ToggleCollapse() => Options.Collapse.Value = !Options.Collapse.Peek();
+    private void TogglePatch() => Options.Patch.Value = !Options.Patch.Peek();
     private void ToggleLayout()
     {
-        _paired.Value = !_paired.Peek();
-        _patch.Value = false;
+        Options.Paired.Value = !Options.Paired.Peek();
+        Options.Patch.Value = false;
     }
 
     private async void CopyPatch()

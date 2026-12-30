@@ -51,13 +51,17 @@ public sealed partial class ManagementPage
         return _candidates.Count == 0 ? "没有可用的模型" : null;
     }
 
+    private readonly Ref<Element> _modelForm = new();
+
     private void ModelList(List<Node> content)
     {
         var rows = new List<Node> { Note("修改列表后，点击「保存并应用」使配置生效。") };
         if (EditingModel)
         {
             ModelForm(rows, _draftModel!);
-            content.Add(Block(_editIndex == _models.Count ? "添加模型" : "编辑模型", [..rows]));
+            var editor = Box("model-form", Block(_editIndex == _models.Count ? "添加模型" : "编辑模型", [..rows]));
+            editor.Ref = _modelForm;
+            content.Add(editor);
             return;
         }
         var tools = new List<Node> { Btn("添加模型", () => EditModel(_models.Count), "model-add", disabled: Busy) };
@@ -90,7 +94,8 @@ public sealed partial class ManagementPage
                         _models.RemoveAt(index);
                         if (active) _fields["provider-model"] = _models.FirstOrDefault()?.Id ?? "";
                         CatalogChanged();
-                    }, css: $"model-remove-{i}", danger: true)));
+                    }, css: $"model-remove-{i}", danger: true,
+                    description: $"从列表移除「{m.Id}」。点击「保存并应用」后生效。")));
             item.Key = m.Id;
             rows.Add(item);
         }
@@ -142,6 +147,7 @@ public sealed partial class ManagementPage
         _fields["model-output"] = m.MaxOutputTokens.ToString(CultureInfo.InvariantCulture);
         _confirmDialog = null;
         Status("");
+        RevealResult(_modelForm);
     }
 
     private void ModelForm(List<Node> fields, ProviderModelEntry m)

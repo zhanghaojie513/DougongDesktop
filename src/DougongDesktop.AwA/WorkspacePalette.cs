@@ -82,10 +82,21 @@ public sealed partial class WorkspacePalette : Component
     {
         if (_closed || e.DefaultPrevented || e.Modifiers != KeyModifiers.None) return;
         if (Root?.FocusManager.FocusedElement is InputElement { IsComposing: true }) return;
-        if (e.PhysicalKey is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown)) return;
+        if (e.PhysicalKey is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown or PhysicalKey.PageUp or PhysicalKey.PageDown)) return;
         var count = Matches().Length;
         if (count > 0)
-            Select((Math.Min(_index.Peek(), count - 1) + count + (e.PhysicalKey == PhysicalKey.ArrowUp ? -1 : 1)) % count);
+        {
+            var current = Math.Min(_index.Peek(), count - 1);
+            var first = current / PageSize * PageSize;
+            var next = e.PhysicalKey switch
+            {
+                PhysicalKey.PageUp => first > 0 ? first - PageSize : current,
+                PhysicalKey.PageDown => first + PageSize < count ? first + PageSize : current,
+                PhysicalKey.ArrowUp => (current + count - 1) % count,
+                _ => (current + 1) % count
+            };
+            if (next != current) Select(next);
+        }
         _input.Current?.Focus();
         e.PreventDefault();
         e.StopPropagation();

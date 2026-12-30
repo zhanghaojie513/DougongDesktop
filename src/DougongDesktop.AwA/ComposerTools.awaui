@@ -27,7 +27,7 @@
         <div class="choices">
             <div class="row">
                 <text class="hint">@Caption</text>
-                <Button Class="tools-close" Variant="ButtonVariant.Ghost" @onclick="Close">收起</Button>
+                <Button Class="tools-close h-7 min-h-7 px-2 text-xs" Variant="ButtonVariant.Ghost" @onclick="Close">收起</Button>
             </div>
             @if (Menu == "agents")
             {
@@ -115,17 +115,17 @@
             }
             @if (Menu == "compact")
             {
-                <Input Id="compact-instruction" aria-label="压缩重点（可选）" Placeholder="例如，保留接口契约和未完成事项" Value="@FocusText" ValueChanged="EditFocus" OnSubmit="_ => StartCompact()" />
+                <Input Class="h-7 min-h-7 text-xs" Id="compact-instruction" aria-label="压缩重点（可选）" Placeholder="例如，保留接口契约和未完成事项" Value="@FocusText" ValueChanged="EditFocus" OnSubmit="_ => StartCompact()" />
                 <div class="row">
-                    <Button Class="compact-start" Disabled="@(!Model.CanCompose)" @onclick="StartCompact">开始压缩</Button>
-                    <text class="hint">留空使用默认摘要，也可发送 /compact 加保留重点。</text>
+                    <Button Class="compact-start h-7 min-h-7 px-2 text-xs" Disabled="@(!Model.CanCompose)" @onclick="StartCompact">开始压缩</Button>
+                    <text class="hint compact-help">留空使用默认摘要，也可发送 /compact 加保留重点。</text>
                 </div>
             }
             @if (Menu == "goal")
             {
-                <Input Id="composer-objective" aria-label="输入会话目标" Placeholder="输入会话目标" Value="@Objective" ValueChanged="EditObjective" OnSubmit="_ => SaveGoal()" />
+                <Input Class="h-7 min-h-7 text-xs" Id="composer-objective" aria-label="输入会话目标" Placeholder="输入会话目标" Value="@Objective" ValueChanged="EditObjective" OnSubmit="_ => SaveGoal()" />
                 <div class="row">
-                    <Button Class="goal-save" Disabled="@(!GoalReady || string.IsNullOrWhiteSpace(Objective))" @onclick="SaveGoal">保存目标</Button>
+                    <Button Class="goal-save h-7 min-h-7 px-2 text-xs" Disabled="@(!GoalReady || string.IsNullOrWhiteSpace(Objective))" @onclick="SaveGoal">保存目标</Button>
                     @if (Goal.CanPause)
                     {
                         <Button Class="goal-pause" Variant="ButtonVariant.Secondary" Disabled="@(!GoalReady)" @onclick="() => Change(GoalCommandAction.Pause)">暂停</Button>
@@ -165,8 +165,9 @@
 </div>
 <style>
     .tools { display: flex; flex-direction: column; gap: var(--dg-space-1); min-width: 0; }
-    .choices { display: flex; flex-direction: column; gap: var(--dg-space-2); max-height: 168px; overflow-y: auto; padding: var(--dg-space-3); background-color: var(--dg-surface); border: 1px solid var(--dg-border); border-radius: var(--arc-radius-surface); }
+    .choices { display: flex; flex-direction: column; gap: var(--dg-space-2); max-height: clamp(112px, calc(50vh - 112px), var(--dg-card-body-limit)); overflow-y: auto; padding: var(--dg-space-2); background-color: var(--dg-surface); border: 1px solid var(--dg-border); border-radius: var(--arc-radius-surface); }
     .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-1); }
+    .compact-help { flex: 1; min-width: 0; }
     .composer-bar { justify-content: space-between; }
     .model-name, .permission-name { max-width: 108px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .hint { font-size: var(--arc-type-xs); color: var(--dg-muted); overflow-wrap: anywhere; }

@@ -5,6 +5,7 @@ namespace DougongDesktop.AwAFrontend;
 
 public sealed partial class ManagementPage
 {
+    private readonly Ref<Element> _handoffDetail = new();
     private HandoffEntryInfo? _handoff;
     private HandoffInspectionInfo? _review;
     private bool _accepted;
@@ -55,7 +56,13 @@ public sealed partial class ManagementPage
             _fields["handoff-notrun"] = string.Join('\n', c.Checks.Where(x => x.Status == "notrun").Select(x => x.Command));
             _fields["handoff-decisions"] = string.Join('\n', c.Decisions.Select(x => $"{x.DecisionId}@{x.Revision}"));
         }
-        Status(selected?.State == "draft" ? "草稿已生成，请核对来源和下一步。" : "");
+        Status(command.Operation switch
+        {
+            "prepare" when selected?.State == "draft" => "草稿已生成，请核对来源和下一步。",
+            "save-draft" when selected?.State == "draft" => "交接草稿已保存。",
+            _ => ""
+        });
+        if (selected != null && command.Operation is "load" or "prepare") RevealResult(_handoffDetail);
     }
 
     private string[] Lines(string key) => Get(key).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -249,7 +256,7 @@ public sealed partial class ManagementPage
         if (isDraft)
         {
             detailActions.Add(TaskIconBtn(DesktopIcons.Save, "保存草稿", () => SaveHandoff(false), "handoff-save", disabled: !CanProject));
-            detailActions.Add(Confirm("commit", "提交交接", () => SaveHandoff(true), !CanProject));
+            detailActions.Add(Confirm("commit", "提交交接", () => SaveHandoff(true), !CanProject, subject: $"{item.HandoffId}@{item.Revision}"));
         }
         detailActions.Add(TaskIconBtn(
             DesktopIcons.X,
@@ -262,6 +269,7 @@ public sealed partial class ManagementPage
                 _formDirty = false;
                 RefreshContent();
             }),
+            "handoff-close",
             ghost: true,
             disabled: Busy));
 
@@ -317,7 +325,7 @@ public sealed partial class ManagementPage
                 detailBody.Add(TaskLabeledList("关联决策", c.Decisions.Select(d => $"{d.DecisionId}@{d.Revision}").ToArray(), mono: true));
         }
 
-        content.Add(TaskCard(
+        var detail = Box("handoff-detail", TaskCard(
             $"{item.HandoffId}@{item.Revision}",
             DesktopIcons.FileText,
             string.IsNullOrWhiteSpace(c.Goal) ? null : c.Goal,
@@ -328,6 +336,8 @@ public sealed partial class ManagementPage
             ],
             accentIcon: !isDraft,
             body: [.. detailBody]));
+        detail.Ref = _handoffDetail;
+        content.Add(detail);
 
         var executedChecks = c.Checks.Where(x => x.Status != "notrun").ToArray();
         if (executedChecks.Length > 0 || c.Sources.Count > 0)

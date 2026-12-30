@@ -311,6 +311,9 @@ void CheckHome()
     Frame();
     Check(Math.Abs(LeftWidth() - 280) < 2 && CenterWidth() > 635 &&
         Find(e => e.HasClass("open-settings")).GetBoundingClientRect().Bottom <= 480, "Drawer failed " + Widths());
+    Press("toggle-query");
+    CheckActionBounds(640, 480, "open-settings", "session-filter", "drawer-close");
+    Press("toggle-query");
     Press("drawer-close");
     Press("workspace-toggle-dock");
     Frame();
@@ -391,6 +394,42 @@ void CheckHome()
         }), $"Clipped composer actions at {width}: {inputBox}");
         if (width == 1024) Press("workspace-toggle-dock");
     }
+    window.Resize(new Size(1024, 480), 1);
+    Frame();
+    Frame();
+    model.Apply(new SessionListedEvent { Sequence = 4, Sessions =
+        [new("visual", "阅读项目说明", monitorProfile, time, 1, false),
+         new("recent", "另一会话", monitorProfile, time.AddMinutes(2), 1, false)] });
+    Frame();
+    Press("toggle-query");
+    Frame();
+    var selectedRow = Find(e => e.HasClass("session-button") && e.GetAttribute("aria-current") == "page").GetBoundingClientRect();
+    var listBounds = Find(e => e.HasClass("session-list")).GetBoundingClientRect();
+    Check(selectedRow.Top >= listBounds.Top - 1 && selectedRow.Bottom <= listBounds.Bottom + 1,
+        $"Search clipped active row {selectedRow} in {listBounds}");
+    Press("workspace-toggle-dock");
+    Press("dock-split");
+    Frame();
+    var surface = Find(e => e.HasClass("terminal-surface")).GetBoundingClientRect();
+    foreach (var part in new[] { "terminal-idle-heading", "terminal-idle-path", "terminal-idle-hint" })
+    {
+        var bounds = Find(e => e.HasClass(part)).GetBoundingClientRect();
+        Check(bounds.Top >= surface.Top - 1 && bounds.Bottom <= surface.Bottom + 1,
+            $"Split terminal clipped {part} {bounds} in {surface}");
+    }
+    Press("composer-compact");
+    CheckHistorySpace();
+    CheckActionBounds(1024, 480, "compact-start", "tools-close", "composer-model", "conversation-latest", "dock-start-terminal");
+    Press("session-rename");
+    CheckActionBounds(1024, 480, "session-save");
+    window.TypeKey(PhysicalKey.Escape, KeyModifiers.None);
+    Frame();
+    Check(!Elements(host.Root.RootElement).Any(e => e.Id == "session-title") &&
+        Find(e => e.Id == "compact-instruction").IsAttached, "Escape dismissed the underlying composer menu");
+    Press("tools-close");
+    Press("dock-split");
+    Press("workspace-toggle-dock");
+    Press("toggle-query");
     window.Resize(options.Size, 1);
     Frame();
     Frame();
@@ -401,6 +440,15 @@ void CheckHome()
     host.Root.Unmount();
 }
 CheckHome();
+void CheckHistorySpace()
+{
+    var transcript = Find(e => e.HasClass("transcript")).GetBoundingClientRect();
+    var history = Find(e => e.HasClass("history-frame")).GetBoundingClientRect();
+    var composer = Find(e => e.HasClass("composer")).GetBoundingClientRect();
+    Check(history.Height >= transcript.Height * .28 - 1 && history.Bottom <= composer.Top + 1 &&
+        composer.Bottom <= transcript.Bottom + 1, $"Cards displaced history {history} or composer {composer} in {transcript}");
+}
+
 void CheckDecisionCards()
 {
     var clock = new ManualUIClock();
@@ -455,6 +503,14 @@ void CheckDecisionCards()
     void Pick(string css, string text) => Click(Find(e => e.HasClass(css) && e.TextContent?.Contains(text) == true));
     window.Resize(new Size(640, 480), 1);
     Frame();
+    var withChanges = new WorkspaceChangedEvent { Sequence = 4, SessionId = session.Id, HasChanges = true,
+        Diff = "修改", Files = [new("README.md", WorkspaceFileChangeKind.Modified, 1, 2, UnifiedDiff: "+hello")] };
+    model.Apply(withChanges);
+    Frame();
+    CheckHistorySpace();
+    CheckActionBounds(640, 480, "delivery-dismiss", "question-send", "question-cancel", "conversation-stop");
+    Press("delivery-dismiss");
+    CheckHistorySpace();
     CheckActionBounds(640, 480, "question-option", "question-send", "question-cancel");
     Pick("question-option", "远程");
     Pick("question-option", "本机");
@@ -542,11 +598,26 @@ void CheckDecisionCards()
     Check(sent.Last() is RespondApprovalCommand { Response.Decision: ApprovalDecision.Deny },
         "Escape on approval did not deny just this invocation");
     model.Delivered(sent.Last());
-    var longArgs = "{" + new string(' ', 240) + "\"path\":\"review.md\"}";
+    model.Apply(withChanges with { Sequence = 5 });
+    var longArgs = "{" + string.Concat(Enumerable.Repeat("\n  ", 36)) + "\"path\":\"review.md\"}";
     model.Apply(approval with { Request = approval.Request with
         { RequestId = "review", ArgumentsJson = longArgs, ExpiresAt = start.AddMinutes(1) } });
     Frame();
     Press("approval-expand-args");
+    window.Resize(new Size(640, 480), 1);
+    Frame();
+    CheckHistorySpace();
+    CheckActionBounds(640, 480, "approval-expand-args", "allow-once", "allow-session", "deny-once", "deny-stop");
+    var argsText = Find(e => e.HasClass("arguments-text"));
+    var argsScroll = argsText.GetScrollContainer()!;
+    Check(argsScroll.MaxOffset.Y > 0, "Long arguments did not scroll");
+    _ = argsScroll.ScrollTo(0, argsScroll.MaxOffset.Y, ScrollAnimation.Instant);
+    Frame();
+    Check(argsText.GetBoundingClientRect().Bottom <= Find(e => e.HasClass("arguments")).GetBoundingClientRect().Bottom + 1,
+        "Last argument not reachable");
+    CheckActionBounds(640, 480, "allow-once", "deny-stop");
+    window.Resize(options.Size, 1);
+    Frame();
     Check(HasText("review.md") && HasText("收起参数"), "Approval lost the end of the original arguments");
     Press("approval-expand-args");
     var first = Find(e => e.HasClass("allow-once")).GetBoundingClientRect();
@@ -571,7 +642,20 @@ void CheckDecisionCards()
     model.Delivered(sent.Last());
     Frame();
     Check(session.Draft == "保留草稿" && model.CanWriteDraft && session.DecisionCount == 0, "Draft not restored after response");
-    model.Apply(question with { Request = question.Request with { RequestId = "detached" } });
+    model.Apply(question with { Request = question.Request with { RequestId = "detached",
+        Questions = Enumerable.Range(1, 12).Select(i => new UserQuestionPrompt($"q{i}", $"目标 {i}", $"选择目标 {i}",
+            [new("本机"), new("远程")], AllowCustom: true)).ToArray() } });
+    window.Resize(new Size(640, 480), 1);
+    Frame();
+    CheckHistorySpace();
+    CheckActionBounds(640, 480, "delivery-dismiss", "question-send", "question-cancel", "conversation-stop");
+    var tabs = Find(e => e.HasClass("question-tabs")).ScrollController!;
+    Check(tabs.MaxOffset.Y > 0, "Expected multiple question rows in the compact window");
+    _ = tabs.ScrollTo(0, tabs.MaxOffset.Y, ScrollAnimation.Instant);
+    Frame();
+    Pick("question-tab", "目标 12");
+    Check(HasText("选择目标 12"), "Last question not reachable");
+    window.Resize(options.Size, 1);
     model.ConfigureConnection(false, "连接已断开");
     Frame();
     Check(!HasText("深度求索中，用时") && session.DecisionCount == 0 && !HasText("选择目标"), "Disconnected request survived engine cancellation");
@@ -757,9 +841,9 @@ window.Resize(options.Size, 1);
 Frame();
 Frame();
 Check(ReferenceEquals(wideEditor, FileEditor()) && FileEditor().ShowMinimap, "Resize replaced editor or lost minimap");
-CheckCompactDock("dock-files", "dock-file-editor", "dock-close-file", "dock-find", "dock-wrap", "dock-save-as");
 Press("dock-wrap");
-Check(FileEditor().WordWrap, "Word wrap was not applied");
+CheckCompactDock("dock-files", "dock-file-editor", "dock-close-file", "dock-find", "dock-wrap", "dock-save-as");
+Check(FileEditor() is { WordWrap: true, IsReadOnly: true }, "Split lost wrap or read-only source mode");
 Press("dock-wrap");
 Check(!FileEditor().WordWrap, "Word wrap stayed on");
 Press("dock-find");
@@ -1041,8 +1125,16 @@ Check(HasText("本回合交付 4 个文件（+2 / -2）") && HasText("只显示�
 window.Resize(new Size(640, 480), 1);
 Frame();
 CheckActionBounds(640, 480, "delivery-dismiss", "delivery-toggle");
+DeliveryAction("changes.txt", "toggle");
+Frame();
+CheckHistorySpace();
+var patchBounds = Find(e => e.HasClass("delivery-patch")).GetBoundingClientRect();
+var extrasBounds = Find(e => e.HasClass("session-extras")).GetBoundingClientRect();
+Check(patchBounds.Top >= extrasBounds.Top - 1 && patchBounds.Bottom <= extrasBounds.Bottom + 1,
+    $"Expanded patch {patchBounds} hidden in {extrasBounds}");
 window.Resize(options.Size, 1);
 Frame();
+DeliveryAction("changes.txt", "toggle");
 DeliveryAction("logic.cs", "toggle");
 Check(HasText("-old") && HasText("+new") && HasText("@@ -1 +1 @@") && workspace.Current!.Diff == null,
     "Inline delivery patch missing or opened Dock");
@@ -1096,7 +1188,11 @@ Press("diff-copy");
 Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult() == "@@ -1 +1 @@\n-old\n+new",
     "Copy patch changed the unified diff");
 Press("diff-patch");
+Press("dock-split");
 Check(HasText("-old") && HasText("+new") && Find(e => e.HasClass("patch-header")).IsAttached, "Patch view lost hunks");
+Press("dock-split");
+Press("diff-patch");
+Check(MountedDiff() is { RenderSideBySide: true, HideUnchangedRegions: false }, "Split lost Diff layout or folding");
 Press("diff-back");
 OpenChange("archive.bin");
 Check(HasText("二进制文件") && !Elements(host.Root.RootElement).Any(e => e.HasClass("preview-diff") ||
@@ -1267,7 +1363,12 @@ void CheckProviderEditor()
     Check(HasText("获取到的模型（2）"), "Fetch did not deduplicate model IDs");
     Press("candidate-0");
     Press("candidate-1");
+    window.Resize(new Size(640, 480), 1);
+    Frame();
     Press("model-edit-0");
+    CheckResultVisible("model-form", headerOnly: true);
+    window.Resize(options.Size, 1);
+    Frame();
     Fill("model-id", "BETA");
     Press("model-apply");
     Check(HasText("模型 ID 已存在"), "Duplicate model allowed");
@@ -1287,6 +1388,7 @@ void CheckProviderEditor()
     Fill("model-id", "gamma");
     Press("model-apply");
     Press("model-remove-0");
+    Check(HasText("从列表移除「beta」") && HasText("保存并应用」后生效"), "Removal omitted model ID or save step");
     Press("admin-confirm-ok");
     Press("model-default-1");
     Press("provider-save");
@@ -1340,6 +1442,7 @@ Check(new DesktopPreferences(sandbox.Settings).Reduced && ArcThemeManager.Peek()
 var notifications = platform.HeadlessNotifications;
 notifications.Permission = NotificationPermission.NotDetermined;
 Press("admin-Notifications");
+CheckNarrowActions("notifications", "notification-test", "notification-request");
 Check(HasText("尚未申请通知权限"), "Opening settings prompted for permission");
 notifications.RequestedPermissionResult = NotificationPermission.Denied;
 Press("notification-request");
@@ -1350,7 +1453,7 @@ var initialCount = notifications.History.Count;
 Press("notification-test");
 Check(notifications.History.Count == initialCount + 1 && HasText("已发送测试通知"), "Test notification failed");
 Click(Find(e => e.Id == "notifications-enabled"));
-Check(new DesktopPreferences(sandbox.Settings) is { NotificationsEnabled: false, Reduced: true }, "Notification preference lost");
+Check(HasText("启用系统通知后可发送测试通知") && new DesktopPreferences(sandbox.Settings) is { NotificationsEnabled: false, Reduced: true }, "Notification preference lost");
 window.SendActivated(false);
 var approvalNotice = new ApprovalRequestedEvent { Sequence = 25,
     Request = new("approve", "notice", "turn", "invoke", "tool", "private details", "{}", "once", DateTimeOffset.UtcNow.AddMinutes(1), false) };
@@ -1381,20 +1484,74 @@ notifications.Permission = NotificationPermission.Granted;
 window.SendActivated(true);
 Press("admin-Permissions");
 Reply(new PermissionPresetListedEvent { Sequence = 26, RequestId = commands.Last().RequestId,
-    State = new("default", "默认", [new("readonly", "只读", null, true)]) });
+    State = new("default", "默认", [new("default", "默认", null, true), new("blocked", "禁用", null, false), new("readonly", "只读", null, true)]) });
+Check(HasText("当前策略") && HasText("不可选") && Elements(host.Root.RootElement).Count(e => e.HasClass("admin-confirm")) == 1,
+    "Current and unavailable permission policies must not offer switching");
 Press("admin-confirm");
+Check(HasText("从「默认」切换到「只读」"), "Permission confirmation omitted the transition");
 Check(commands.Last() is ListPermissionPresetsCommand, "Permission change skipped confirmation");
 Press("admin-confirm-ok");
 Check(commands.Last() is SwitchPermissionPresetCommand { Key: "readonly" }, "Wrong permission target");
 var permissionId = commands.Last().RequestId;
 Press("admin-Presets");
-Reply(new AgentPresetsListedEvent { Sequence = 27, RequestId = commands.Last().RequestId, Presets = [] });
+var longPreset = "写作助手" + new string('A', 340);
+Reply(new AgentPresetsListedEvent { Sequence = 27, RequestId = commands.Last().RequestId,
+    Presets = [new("writer", longPreset, "整理说明", "Write")] });
+window.Resize(new Size(640, 480), 1);
+Frame();
+var presetLink = Find(e => e.HasClass("admin-Presets"));
+Check(presetLink.Focus(), "Preset navigation not focusable");
+var navCommandCount = commands.Count;
+Shortcut(PhysicalKey.End, KeyModifiers.None);
+CheckAdminNavigation("Automation");
+Check(host.Root.FocusManager.FocusedElement?.HasClass("admin-Automation") == true, "End did not focus last section");
+Shortcut(PhysicalKey.ArrowUp, KeyModifiers.None);
+Check(host.Root.FocusManager.FocusedElement?.HasClass("admin-Agents") == true, "Up missed agents");
+Shortcut(PhysicalKey.Home, KeyModifiers.None);
+Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+CheckAdminNavigation("Appearance");
+Check(host.Root.FocusManager.FocusedElement?.HasClass("admin-Appearance") == true && commands.Count == navCommandCount,
+    "Keyboard navigation should move focus without loading a new section");
+var longTitle = Find(e => e.GetAttribute("data-slot") == "arc-card-title" && e.TextContent == longPreset);
+Check(longTitle.GetBoundingClientRect().Height <= 80, "Long card heading consumed the page");
+void CancelTarget(string target)
+{
+    var count = commands.Count;
+    var trigger = Find(e => e.HasClass("admin-confirm"));
+    Click(trigger);
+    Check(HasText(target), $"Confirmation missing {target}");
+    CheckDialogLayout(target);
+    if (target.StartsWith("写作助手", StringComparison.Ordinal))
+    {
+        CheckActionBounds(640, 480, "admin-confirm-cancel", "admin-confirm-ok");
+        var description = Find(e => e.HasClass("dg-confirm-body"));
+        Check(description.ScrollController is { } sc && sc.MaxOffset.Y > 0 && sc.MaxOffset.X <= 1, $"Long confirmation must wrap and scroll {description.ScrollController?.MaxOffset}");
+        var bodyScroll = description.ScrollController!;
+        var background = Find(e => e.HasClass("dg-admin-scroll")).ScrollController!;
+        var before = background.OffsetY;
+        Shortcut(PhysicalKey.PageDown, KeyModifiers.None);
+        Check(bodyScroll.OffsetY > 0 && background.OffsetY == before, "Confirmation paging scrolled the wrong surface");
+        Shortcut(PhysicalKey.End, KeyModifiers.None);
+        Check(Math.Abs(bodyScroll.OffsetY - bodyScroll.MaxOffset.Y) < 1, "Cannot reach the confirmation suffix");
+        Shortcut(PhysicalKey.Home, KeyModifiers.None);
+        Check(bodyScroll.OffsetY == 0, "Cannot return to confirmation start");
+        Shortcut(PhysicalKey.Escape, KeyModifiers.None);
+    }
+    else Press("admin-confirm-cancel");
+    Check(host.Root.FocusManager.FocusedElement == trigger, $"Confirmation did not restore {target} focus");
+    Check(commands.Count == count, $"Cancelling {target} sent a command");
+}
+CancelTarget(longPreset + " · writer");
 Fill("preset-name", "Reviewer");
 Fill("preset-prompt", "Review changes");
 Press("save-preset");
 Check(commands.Last() is SaveAgentPresetCommand { Preset: { Name: "Reviewer", SystemPrompt: "Review changes" } }, "Preset form failed");
 Press("admin-Memories");
-Reply(new MemoriesListedEvent { Sequence = 28, RequestId = commands.Last().RequestId, Items = [] });
+Reply(new MemoriesListedEvent { Sequence = 28, RequestId = commands.Last().RequestId,
+    Items = [new("format", "回答风格", new string('文', 500), "workspace", "/workspace", "active", true, null, DateTimeOffset.UtcNow)] });
+CancelTarget("回答风格 · 工作区");
+window.Resize(options.Size, 1);
+Frame();
 Fill("memory-key", "style");
 Fill("memory-value", "concise");
 Press("save-memory");
@@ -1416,6 +1573,16 @@ var bundle = new DshBundleInfo("sample", "1.0", "测试组合包", null, null, n
 Reply(new DshBundlesListedEvent { Sequence = 27, RequestId = listBundles.RequestId, Environment = environment, Bundles = [bundle] });
 Check(HasText("测试组合包") && HasText("插件运行环境") &&
     Find(e => e.HasClass("admin-Installed")).GetAttribute("aria-current") == "page", "DSH list or selected plugin route missing");
+void CheckAdminNavigation(string route)
+{
+    var nav = Find(e => e.HasClass("dg-admin-links"));
+    var clip = nav.GetBoundingClientRect();
+    var active = Find(e => e.HasClass("admin-" + route)).GetBoundingClientRect();
+    Check(active.Top >= clip.Top - 1 && active.Bottom <= clip.Bottom + 1 &&
+        active.Left >= clip.Left - 1 && active.Right <= clip.Right + 1 && nav.ScrollController?.MaxOffset.X <= 1,
+        $"Navigation clipped {route}: {active} in {clip} max={nav.ScrollController?.MaxOffset} content={nav.ScrollController?.ContentSize} view={nav.ScrollController?.ViewportSize}");
+}
+CheckAdminNavigation("Installed");
 var installedLink = Find(e => e.HasClass("admin-Installed")).GetBoundingClientRect();
 Check(installedLink.Top >= Find(e => e.HasClass("admin-back")).GetBoundingClientRect().Bottom &&
     installedLink.Bottom <= 480 && Find(e => e.HasClass("add-bundle")).GetBoundingClientRect().Bottom <= 480,
@@ -1425,6 +1592,17 @@ Frame();
 bool HasSlot(string slot, string? session = null) => Elements(host.Root.RootElement).SelectMany(Owners).OfType<DshSlotView>()
     .Any(view => view.CurrentUrl?.Contains($"bundle=sample&slot={slot}&theme=dark") == true &&
         (session is null || view.CurrentUrl.Contains("sessionId=" + session)));
+Press("admin-confirm");
+window.Resize(new Size(640, 480), 1);
+Frame();
+Frame();
+CheckDialogLayout("Uninstall plugin");
+CheckActionBounds(640, 480, "admin-confirm-cancel", "admin-confirm-ok");
+Check(HasText("测试组合包（sample）"), "Uninstall confirmation lost its target");
+Press("admin-confirm-cancel");
+window.Resize(options.Size, 1);
+Frame();
+Check(!commands.OfType<RemoveDshBundleCommand>().Any() && HasText("插件运行环境"), "Cancel uninstalled plugin");
 Press("client-config");
 Check(HasSlot("plugins.bundle.config"), "Missing plugin configuration");
 Press("admin-back");
@@ -1549,6 +1727,7 @@ Reply(liveUsage);
 var liveRequest = commands.Last().RequestId;
 Reply(liveUsage with { EstimatedContextTokens = 130 });
 Check(SnapshotCount() == beforeUsage + 1 && HasText("上下文占用约 130 tok") && HasText("累计用量 100 tok") && HasText("系统与工具定义 · 12 tok") &&
+    HasText("其他未归类") && HasText($"{12d / 130:P0}") &&
     HasText("3 轮 · 7 步 · 90 tokens"), "Live context or snapshot coalescing failed");
 Reply(routeReply with { RequestId = liveRequest });
 Check(SnapshotCount() == beforeUsage + 2, "Latest usage did not request a trailing snapshot");
@@ -1593,6 +1772,8 @@ const string marketIndex = "https://example.test/index.json";
 Reply(new DshMarketIndexesListedEvent { Sequence = 30, RequestId = commands.Last().RequestId,
     Indexes = [new(marketIndex, "示例索引", null, null, null, 1)] });
 Fill("market-query", "review");
+window.Resize(new Size(640, 480), 1);
+Frame();
 Press("search-index");
 Check(commands.Last() is SearchDshMarketCommand { IndexUrl: marketIndex, Text: "review" }, "Wrong market query");
 var reviewVersion = new DshMarketVersionInfo("1.1.0", 1790000000, new("npm"), ">=0.2.0", true, null,
@@ -1602,12 +1783,18 @@ var reviewPlugin = new DshMarketPluginInfo("dsh-plugin-review", "代码评审", 
         reviewVersion with { Version = "2.0.0", Compatible = false, CompatibilityReason = "需要新版宿主" }]);
 Reply(new DshMarketSearchResultEvent { Sequence = 30, RequestId = commands.Last().RequestId, IndexUrl = marketIndex,
     Total = 1, Plugins = [reviewPlugin] });
+CheckResultVisible("market-detail");
 Press("market-detail");
+CheckResultVisible("market-back");
+CheckResultVisible("market-inspect");
 Check(commands.Last() is ReadDshMarketDetailCommand { Name: "dsh-plugin-review", Version: "1.1.0",
     IndexUrl: marketIndex, Language: "zh", Refresh: false }, "Wrong market detail identity");
 var readme = new DshMarketDetailEvent { Sequence = 30, RequestId = commands.Last().RequestId,
     Name = reviewPlugin.Name, Version = "1.1.0", Status = "ok", Origin = "repository", Markdown = "# 评审插件说明" };
 Press("market-back");
+CheckResultVisible("market-detail");
+window.Resize(options.Size, 1);
+Frame();
 Reply(readme);
 Check(HasText("找到 1 个插件") && !HasText("仓库 README"), "Late detail replaced search results");
 Press("market-detail");
@@ -1661,6 +1848,21 @@ Reply(new CommandFailedEvent { Sequence = 32, RequestId = commands.Last().Reques
 Check(HasText("安装失败"), "Plugin install failure missing");
 Press("admin-Mcp");
 Reply(new McpServersListedEvent { Sequence = 33, RequestId = commands.Last().RequestId, Servers = [new("m", "测试连接器", "stdio", "example")] });
+window.Resize(new Size(640, 480), 1);
+Frame();
+CheckResultVisible("mcp-add");
+CancelTarget("测试连接器 · m");
+Fill("mcp-name", "文档");
+Fill("mcp-target", "example");
+Press("mcp-transport-stdio");
+Press("mcp-transport-sse");
+Fill("mcp-target", "https://example.test");
+Press("mcp-transport-stdio");
+Press("mcp-add");
+Check(commands.Last() is SaveMcpServerCommand { Server.CommandOrUrl: "example" }, "Transport switch lost or mixed MCP drafts");
+Reply(new McpServersListedEvent { Sequence = 34, RequestId = commands.Last().RequestId, Servers = [new("m", "测试连接器", "stdio", "example")] });
+window.Resize(options.Size, 1);
+Frame();
 Press("mcp-toggle");
 Check(commands.Last() is SaveMcpServerCommand { Server: { Id: "m", Enabled: false } }, "Connector toggle failed");
 Press("admin-BuiltIns");
@@ -1781,9 +1983,28 @@ Frame();
 Press("admin-back");
 Check(HasText("右键选择文件"), "Missing bottom panel");
 Check(HasText("查看器已就绪"), "Sidebar panel missing");
+window.Resize(new Size(1024, 480), 1);
+Frame();
+Press("toggle-query");
+Frame();
+var extensionSidebarBounds = Find(e => e.Id == "workspace-sidebar").GetBoundingClientRect();
+var addonBounds = Find(e => e.HasClass("sidebar-addons")).GetBoundingClientRect();
+foreach (var item in Elements(host.Root.RootElement).Where(e => e.HasClass("extension-launch") ||
+    e.HasClass("sidebar-nav-item") || e.HasClass("open-settings")))
+{
+    var bounds = item.GetBoundingClientRect();
+    Check(bounds.Height >= 24 && bounds.Width >= 40 && bounds.Left >= extensionSidebarBounds.Left &&
+        bounds.Right <= extensionSidebarBounds.Right + 1 && bounds.Bottom <= 480 &&
+        (!item.HasClass("extension-launch") || bounds.Bottom <= addonBounds.Bottom + 1),
+        $"Sidebar action clipped with search and extensions: {bounds} in {extensionSidebarBounds} / {addonBounds}");
+}
 Click(Find(e => e.HasClass("extension-launch") && e.TextContent?.Contains("查看浮层") == true));
 Check(Find(e => e.HasClass("extension-overlay")).IsAttached, "Overlay not mounted");
-Press("extension-close");
+Click(Find(e => e.GetAttribute("data-slot") == "arc-dialog-close"));
+Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("extension-overlay")), "Overlay did not close");
+Press("toggle-query");
+window.Resize(options.Size, 1);
+Frame();
 Press("extension-launch");
 Check(HasText("目标查看器"), "Missing main panel");
 Press("extension-close");
@@ -1949,6 +2170,11 @@ foreach (var scale in new[] { 1, 1.25, 1.5, 2 })
     window.Resize(new Size(640, 480), scale);
     Frame();
     CheckDialogLayout("Command palette");
+    var pageStart = Find(e => e.HasClass("palette-row")).TextContent;
+    Shortcut(PhysicalKey.PageDown, KeyModifiers.None);
+    Check(Find(e => e.HasClass("palette-current")).TextContent != pageStart, "PageDown stayed on the first page");
+    Shortcut(PhysicalKey.PageUp, KeyModifiers.None);
+    Check(Find(e => e.HasClass("palette-current")).TextContent == pageStart, "PageUp did not return to the first command");
     for (int n = 0; n < 2; n++)
     {
         var selected = Find(e => e.HasClass("palette-current"));
@@ -2032,6 +2258,17 @@ Reply(new SessionsSearchedEvent { Sequence = 43, RequestId = stale.RequestId, Qu
 Check(workspace.Searching && !HasText("过期片段"), "Stale search result replaced active query");
 Reply(new SessionsSearchedEvent { Sequence = 44, RequestId = fresh.RequestId, Query = fresh.Query, Hits = [new("first", "当前片段")] });
 Check(HasText("当前片段") && !HasText("第二会话"), "Body search did not filter session list");
+window.Resize(new Size(1024, 480), 1);
+Frame();
+Frame();
+var hitBounds = Find(e => e.HasClass("session-snippet")).GetBoundingClientRect();
+var listBounds = Find(e => e.HasClass("session-list")).GetBoundingClientRect();
+Check(listBounds.Height >= 68 && hitBounds.Top >= listBounds.Top && hitBounds.Bottom <= listBounds.Bottom + 1 &&
+    Find(e => e.HasClass("open-settings")).GetBoundingClientRect().Bottom <= 480 &&
+    Find(e => e.HasClass("session-clear")).GetBoundingClientRect().Left >= Find(e => e.Id == "session-query").GetBoundingClientRect().Right - 1,
+    $"Search snippet, clear button or footer clipped: {hitBounds} in {listBounds}");
+window.Resize(options.Size, 1);
+Frame();
 Click(Find(e => e.Id == "session-query"));
 Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
 Check(host.Root.FocusManager.FocusedElement?.HasClass("session-button") == true, "Search did not focus a matching session");
@@ -2102,6 +2339,15 @@ Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "改名成功", "/
 Press("session-archive");
 Press("session-filter");
 Check(HasText("仅已归档") && HasText("改名成功"), "Archive filter did not select archived sessions");
+window.Resize(new Size(1024, 480), 1);
+Frame();
+Frame();
+Check(Find(e => e.HasClass("session-restore")).GetBoundingClientRect().Bottom <=
+    Find(e => e.HasClass("session-list")).GetBoundingClientRect().Bottom + 1 &&
+    Find(e => e.HasClass("open-settings")).GetBoundingClientRect().Bottom <= 480,
+    "Archive recovery or settings clipped while undo is available");
+window.Resize(options.Size, 1);
+Frame();
 ChooseContext(Find(e => e.HasClass("archived-title")), "取消归档");
 Press("session-filter");
 Press("session-filter");
@@ -2428,6 +2674,10 @@ Check(commands.Last() is UpdateBuiltInPluginsConfigCommand flags && flags.Experi
 var voiceEnabled = builtIns with { ExperimentalFlags = new Dictionary<string,bool> { ["voice-input"] = true, ["cot-translation"] = true } };
 Reply(new BuiltInPluginsConfigEvent { Sequence = 101, RequestId = commands.Last().RequestId, Saved = true, Config = voiceEnabled });
 Press("voice-provider-cloud-whisper");
+CheckNarrowActions("voice", "voice-save", "voice-clear-key", "voice-provider-cloud-whisper");
+Press("voice-clear-key");
+Check(HasText("云端 Whisper 的 API 密钥"), "Voice credential confirmation did not identify service");
+Press("admin-confirm-cancel");
 Press("voice-language-zh");
 Press("voice-save");
 Check(commands.Last() is UpdateVoiceConfigCommand { Provider: "cloud-whisper", Language: "zh", CloudModel: "whisper-1",
@@ -2441,6 +2691,9 @@ Check(commands.Last() is UpdateVoiceConfigCommand { Provider: "sensevoice-local"
     CloudApiKey: null, CloudEndpoint: null }, "Local save modified cloud settings");
 voiceState = voiceState with { Sequence = 103, Provider = "sensevoice-local", ModelOrigin = "https://hf-mirror.com", Ready = false };
 Reply(voiceState with { RequestId = commands.Last().RequestId });
+window.Resize(new Size(640, 480), 1);
+Frame();
+CheckResultVisible("voice-prepare");
 Press("voice-prepare");
 Check(commands.Last() is PrepareVoiceModelCommand { ModelOrigin: "https://hf-mirror.com" }, "Preparation lost model origin");
 var progress = voiceState with { Sequence = 104, RequestId = commands.Last().RequestId, Preparing = true,
@@ -2450,7 +2703,10 @@ Reply(progress with { Sequence = 105, PrepareProgress = .45 });
 Reply(progress);
 Check(HasText("正在下载模型") && Find(e => e.GetAttribute("aria-label") == "模型准备进度").GetAttribute("aria-valuenow") == "0.45",
     "Voice progress regressed or did not update");
+CheckResultVisible("voice-cancel-prepare");
 Press("voice-cancel-prepare");
+window.Resize(options.Size, 1);
+Frame();
 Check(commands.Last() is CancelVoicePrepareCommand && workspace.CancellingVoice, "Cancel command missing");
 Reply(progress with { Sequence = 106, RequestId = commands.Last().RequestId });
 Check(workspace.PreparingVoice && workspace.CancellingVoice, "Cancel acknowledgement ended preparation early");
@@ -2559,19 +2815,25 @@ Check(HasText("屏幕录制 · 已允许"), "CUA refresh failed");
 var beforeInvalid = commands.Count;
 Fill("cua-id", "bad id");
 Press("cua-grant");
-Press("admin-confirm-ok");
+Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("admin-confirm-ok")), "Invalid app prompted for a grant");
 Check(commands.Count == beforeInvalid && HasText("请输入有效的 Bundle ID"), "Invalid bundle identifier submitted");
+window.Resize(new Size(640, 480), 1);
+Frame();
 Press("cua-list");
 Check(commands.Last() is GetCuaStatusCommand { IncludeRunningApps: true }, "Missing explicit running app query");
 Reply(cua with { RequestId = commands.Last().RequestId, RunningApps = [new("com.example.notes", "Notes")] });
+CheckResultVisible("cua-select");
 Press("cua-select");
+CheckResultVisible("cua-grant");
+window.Resize(options.Size, 1);
+Frame();
 var beforeGrant = commands.Count;
 Press("cua-grant");
 Check(host.Root.Overlay.Layers.Any(l => Elements(l).Any(n => n.Role == Role.Dialog && n.TextContent?.Contains("确认长期授权") == true)), "CUA grant did not open confirmation Dialog");
 Press("admin-confirm-cancel");
 Fill("cua-name", "Notebook");
 Press("cua-grant");
-Check(commands.Count == beforeGrant && HasText("确认长期授权"), "App edit reused an earlier confirmation");
+Check(commands.Count == beforeGrant && HasText("确认长期授权") && HasText("Notebook · com.example.notes") && HasText("所有会话生效"), "App edit reused an earlier confirmation");
 Press("admin-confirm-ok");
 Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: true, BundleId: "com.example.notes", AppName: "Notebook" }
     && HasText("暂无已授权应用"), "Invalid or optimistic grant");
@@ -2583,7 +2845,7 @@ var cuaGranted = cua with { RequestId = commands.Last().RequestId, AuthorizedApp
 Reply(cuaGranted);
 Check(HasText("Notebook · com.example.notes · 长期"), "Grant missing");
 Press("cua-revoke");
-Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: true }, "Revoke bypassed confirmation");
+Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: true } && HasText("将对「Notebook · com.example.notes」"), "Revoke confirmation omitted target");
 Press("admin-confirm-ok");
 Check(commands.Last() is SetCuaAppAuthorizationCommand { Authorized: false, BundleId: "com.example.notes" }, "Wrong revoke target");
 Reply(cua with { RequestId = commands.Last().RequestId });
@@ -2677,8 +2939,15 @@ Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled
 Press("schedule-toggle");
 Check(commands.Last() is SaveScheduledTaskCommand { Task: { Id: "daily", Enabled: false } }, "Pause failed");
 scheduled = scheduled with { Enabled = false };
-Reply(schedules with { RequestId = commands.Last().RequestId, Tasks = [scheduled] });
-Press("schedule-edit");
+Reply(schedules with { RequestId = commands.Last().RequestId, Tasks =
+    [scheduled with { Id = "first-task" }, scheduled with { Id = "another-task" }, scheduled] });
+window.Resize(new Size(640, 480), 1);
+Frame();
+Click(Elements(host.Root.RootElement).Last(e => e.HasClass("schedule-edit")));
+CheckResultVisible("schedule-save");
+CheckResultVisible("schedule-close");
+window.Resize(options.Size, 1);
+Frame();
 Fill("schedule-name", "Updated");
 scheduled = scheduled with { LastStatus = "已完成", LastRunAt = now, LastRunSessionId = "imp-1" };
 Reply(schedules with { RequestId = null, Tasks = [scheduled] });
@@ -2724,6 +2993,17 @@ Press("open-tasks");
 Check(commands.Last() is TaskHandoffCommand { Operation: "list", Workspace: "/second" }, "Unexpected handoff scope");
 var handoffs = new TaskHandoffsEvent { Sequence = 72, RequestId = commands.Last().RequestId, Workspace = "/second", Items = [] };
 Reply(handoffs);
+window.Resize(new Size(1280, 820), 1);
+Frame();
+foreach (var scale in new[] { 1, 1.5, 2 })
+{
+    window.Resize(new Size(640, 480), scale);
+    Frame();
+    Frame();
+    CheckAdminNavigation("Handoffs");
+}
+window.Resize(options.Size, 1);
+Frame();
 CheckNarrowActions("handoff", "handoff-prepare");
 Press("handoff-prepare");
 Check(commands.Last() is TaskHandoffCommand { Operation: "prepare", SourceSessionId: "second" }, "Wrong handoff source");
@@ -2731,7 +3011,19 @@ var evidence = new HandoffSourceInfo("turn-1", "checks passed", now);
 var prepared = new HandoffEntryInfo("handoff-1", 1, "/second", "draft",
     new("second", "goal", ["criteria"], "progress", [new("check", "passed", evidence)], [], [], "next",
         [new("d1", 2)], [evidence], ["test.cs"]), "abcd", "main", now, [], now);
+window.Resize(new Size(640, 480), 1);
+Frame();
 Reply(handoffs with { RequestId = commands.Last().RequestId, Selected = prepared, Items = [prepared] });
+CheckResultVisible("handoff-save");
+Press("handoff-close");
+Press("handoff-load");
+Check(commands.Last() is TaskHandoffCommand { Operation: "load", HandoffId: "handoff-1", Revision: 1 },
+    "Reopening a draft must request its exact revision");
+Reply(handoffs with { RequestId = commands.Last().RequestId, Selected = prepared, Items = [prepared] });
+CheckResultVisible("handoff-save");
+Check(!HasText("草稿已生成"), "Loading an existing handoff announced a newly generated draft");
+window.Resize(options.Size, 1);
+Frame();
 Fill("handoff-goal", "updated");
 Press("handoff-save");
 Check(commands.Last() is TaskHandoffCommand { Operation: "save-draft", Revision: 1,
@@ -2740,6 +3032,9 @@ Check(commands.Last() is TaskHandoffCommand { Operation: "save-draft", Revision:
 var updatedDraft = prepared with { Revision = 2, Content = ((TaskHandoffCommand)commands.Last()).Content! };
 Reply(handoffs with { RequestId = commands.Last().RequestId, Selected = updatedDraft, Items = [updatedDraft] });
 Press("admin-confirm");
+CheckDialogLayout("Commit handoff");
+Check(HasText("handoff-1@2") && commands.Last() is TaskHandoffCommand { Operation: "save-draft" },
+    "Commit prompt missing revision or committed before confirmation");
 Press("admin-confirm-ok");
 Check(commands.Last() is TaskHandoffCommand { Operation: "commit", Revision: 2 }, "Commit ignored draft revision");
 var committed = updatedDraft with { Revision = 3, State = "committed" };
@@ -2763,15 +3058,21 @@ Check(commands.Last() is ProjectMemoryCommand { Operation: "save", ExpectedRevis
 var candidateCommand = (ProjectMemoryCommand)commands.Last();
 var candidate = new ProjectDecisionInfo(candidateCommand.DecisionId!, 1, "/second", candidateCommand.Draft!, "candidate", now, null, null);
 Reply(memoryList with { RequestId = candidateCommand.RequestId, Items = [candidate] });
+window.Resize(new Size(640, 480), 1);
+Frame();
 Press("decision-history");
 Check(commands.Last() is ProjectMemoryCommand { Operation: "history" }, "Decision history missing");
 Reply(memoryList with { RequestId = commands.Last().RequestId, History = [candidate], Items = [candidate] });
+CheckResultVisible("decision-save");
+window.Resize(options.Size, 1);
+Frame();
 Press("decision-save");
 Check(commands.Last() is ProjectMemoryCommand { Operation: "save", ExpectedRevision: 1 }, "Revision not checked");
 Reply(memoryList with { RequestId = commands.Last().RequestId, Error = "修订冲突" });
 Check(HasText("修订冲突"), "Revision conflict not surfaced");
 Press("decision-close");
 Press("admin-confirm");
+Check(HasText($"Title · {candidate.DecisionId}@1"), "Decision confirmation omitted the revision");
 Press("admin-confirm-ok");
 Check(commands.Last() is ProjectMemoryCommand { Operation: "approve", ExpectedRevision: 1 }, "Approval revision missing");
 Reply(memoryList with { RequestId = commands.Last().RequestId, Items = [candidate with { State = "enabled", Revision = 2 }] });
@@ -2784,7 +3085,13 @@ Check(commands.Last() is ListJobsCommand { SessionId: "second" }, "Wrong jobs sc
 var jobInfo = new BackgroundJobInfo("job", "owner", "build", BackgroundJobState.Running, now, NextCursor: 3);
 var jobsReply = new JobsListedEvent { Sequence = 74, RequestId = commands.Last().RequestId, SessionId = "second", Jobs = [jobInfo] };
 Reply(jobsReply);
+window.Resize(new Size(640, 480), 1);
+Frame();
 Press("job-expand");
+CheckResultVisible("job-read");
+CheckResultVisible("dg-task-output-body");
+window.Resize(options.Size, 1);
+Frame();
 Check(commands.Last() is ReadJobOutputCommand { JobId: "job", Cursor: 0 }, "First output cursor missing");
 Reply(new CommandFailedEvent { Sequence = 75, RequestId = commands.Last().RequestId,
     Reason = CommandFailureReason.Invalid, Message = "会话不存在" });
@@ -2800,7 +3107,7 @@ Reply(outputReply with { RequestId = commands.Last().RequestId, Job = jobInfo wi
 Reply(outputReply);
 Check(HasText("abcdef") && workspace.Current!.Tasks.Jobs.Find("job")?.Output == "abcdef", "Duplicated job output");
 Press("admin-confirm");
-Check(commands.Last() is ReadJobOutputCommand, "Stopped without confirmation");
+Check(commands.Last() is ReadJobOutputCommand && HasText("后台任务 job"), "Stop confirmation missing or ambiguous");
 Press("admin-confirm-ok");
 Check(commands.Last() is StopJobCommand { SessionId: "second", JobId: "job" }, "Stop job missing");
 Reply(jobsReply with { RequestId = commands.Last().RequestId, Jobs = [jobInfo with { State = BackgroundJobState.Finished, NextCursor = 6 }] });
@@ -2959,10 +3266,17 @@ Check(workspace.Current!.Id == "fork-message" && workspace.Current.Draft == "", 
 workspace.Open("continued");
 Reply(OpenReply(commands.OfType<OpenSessionCommand>().Last(), "继续任务", "/second", 82));
 workspace.Current!.Draft = "我的草稿";
-var draftPlan = new PlanItem { Id = "steps", At = now, Steps = [new("核对需求", "pending", "high")] };
+var draftPlan = new PlanItem { Id = "steps", At = now, Steps = [new("核对需求", "pending", "high"), .. Enumerable.Range(2, 19).Select(i => new PlanStep($"步骤 {i}", "pending", "high"))] };
 AddReviewItem(draftPlan);
 var nativePlan = Elements(host.Root.RootElement).SelectMany(Owners).OfType<AwA.Arc.Special.Ai.AgentPlan>().First();
-nativePlan.RenameStep(nativePlan.CurrentSteps.Single().Id, "核对接口");
+window.Resize(new Size(640, 480), 1);
+Frame();
+var stepList = Find(e => e.GetAttribute("data-slot") == "arc-agent-plan-list");
+Check(stepList.GetBoundingClientRect().Height <= 102 && stepList.ScrollController?.MaxOffset.Y > 0 &&
+    Find(e => e.HasClass("review-agent-plan")).GetBoundingClientRect().Height < 260, "Long draft filled the history");
+window.Resize(options.Size, 1);
+Frame();
+nativePlan.RenameStep(nativePlan.CurrentSteps.First().Id, "核对接口");
 Frame();
 var approveElement = Find(e => e.GetAttribute("data-slot") == "arc-agent-plan-approve");
 Check(approveElement.GetBoundingClientRect().Right <= Find(e => e.Id == "workspace-center").GetBoundingClientRect().Right,
@@ -2974,7 +3288,7 @@ workspace.TransportFailed(commands.Last(), "提交计划失败");
 Frame();
 Check(workspace.Current.Draft == "我的草稿" && HasText("提交计划失败"), "Review failure replaced draft");
 Check(Elements(host.Root.RootElement).SelectMany(Owners).OfType<AwA.Arc.Special.Ai.AgentPlan>().First()
-    .CurrentSteps.Single().Title == "核对接口", "Failed approval lost edits");
+    .CurrentSteps.First().Title == "核对接口", "Failed approval lost edits");
 var planTool = new ToolCallItem { Id = "markdown-plan", At = now, ToolName = "exit_plan_mode", InvocationId = "exit",
     Status = ToolCallStatus.Succeeded, ArgumentsJson = """{"plan":"过期输入"}""", ResultText = """{"ok":true,"plan":"# 正式方案"}""" };
 AddReviewItem(planTool);
@@ -3791,13 +4105,18 @@ void CheckTrajectory()
     Press("trace-fold-calls");
     Check(CountTrace("trace-event") == 2, "Parent collapse left nested subagent");
     Press("trace-fold-calls");
+    window.Resize(new Size(640, 480), 1);
+    Frame();
     Press("trace-failed");
+    CheckResultVisible("trace-event");
     Press("trace-event");
     var closeDetail = Find(e => e.HasClass("trace-close")).GetBoundingClientRect();
     var traceViewport = Find(e => e.HasClass("dg-admin-scroll")).GetBoundingClientRect();
     Check(closeDetail.Top >= traceViewport.Top - 1 && closeDetail.Bottom <= traceViewport.Bottom + 1,
         $"Selected event details not brought into view: {closeDetail} in {traceViewport}");
     Check(HasText("trace-needle") && HasText("访问失败") && HasText("main.cs"), "Trace inspector omitted arguments, output or diagnostic");
+    window.Resize(options.Size, 1);
+    Frame();
     Press("trace-close");
     Press("trace-agents");
     Check(HasText("轨迹审查"), "Subagent filter missed handoff");
@@ -3907,10 +4226,16 @@ void CheckFleet()
     Press("fleet-close");
     Fill("fleet-query", "WORKER-B");
     Check(!HasMember("校验成员") && HasMember("构建成员"), "Member id filter failed");
+    window.Resize(new Size(640, 480), 1);
+    Frame();
     Member("构建成员");
+    CheckResultVisible("fleet-action");
+    window.Resize(options.Size, 1);
+    Frame();
     Check(HasText("来源回合 fleet-b") && HasText("跨轮活动 · 1 条"), "Member detail was not scoped");
     Press("fleet-action");
-    Check(restoredCommands.Last() is ListSubagentsCommand, "Cancel skipped confirmation");
+    Check(restoredCommands.Last() is ListSubagentsCommand && HasText("构建成员 · worker-b"),
+        "Cancel skipped confirmation or omitted the selected member");
     Press("admin-confirm-ok");
     Check(restoredCommands.Last() is CancelSubagentCommand { SessionId: "fleet-session", SubagentId: "worker-b" },
         "Wrong fleet cancellation");
@@ -4135,7 +4460,7 @@ void CheckAuditRegressions()
     Press("workspace-toggle-sidebar");
     Frame();
 
-    // 6. WorkspacePalette ignores ArrowDown during IME composition.
+    // 6. WorkspacePalette ignores navigation keys during IME composition.
     Shortcut(PhysicalKey.KeyK, primary);
     Check(PaletteVisible(), "Command palette did not open");
     var beforeIme = Find(e => e.HasClass("palette-current")).TextContent;
@@ -4143,6 +4468,7 @@ void CheckAuditRegressions()
     window.HeadlessTextInput.Compose("shezhi");
     Frame();
     Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+    Shortcut(PhysicalKey.PageDown, KeyModifiers.None);
     Check(Find(e => e.HasClass("palette-current")).TextContent == beforeIme,
         "WorkspacePalette moved selection while IME was composing");
     window.HeadlessTextInput.CancelComposition();
@@ -4219,6 +4545,7 @@ void CheckAuditRegressions()
     Shortcut(PhysicalKey.Escape, KeyModifiers.None);
     Check(Find(e => e.HasClass("admin-back")).IsAttached && HasText("未保存的修改"),
         "Dirty ManagementPage lost dirty guard after a failed save");
+    CheckDialogLayout("Unsaved configuration");
     Press("admin-keep-editing");
     Check(!HasText("未保存的修改") && Find(e => e.Id == "provider-url").IsAttached,
         "Keep editing did not dismiss discard prompt");
@@ -4699,9 +5026,43 @@ void CheckCompactDock(string id, string? content, params string[] actions)
         Check(body.Height >= 200 && body.Bottom <= 481 && body.Width >= panel.Width - 40,
             $"{id} did not reserve enough reading space at {body} in {panel}");
     }
+    if (id != "dock-terminal")
+    {
+        Press("dock-split");
+        Frame();
+        var pane = Find(e => e.Id == id);
+        var split = pane.GetBoundingClientRect();
+        Check(split.Height < panel.Height && split.Height > 150, $"Missing split for {id}: {split}");
+        if (content != null)
+        {
+            var viewport = Elements(pane).First(e => e.HasClass(content)).GetBoundingClientRect();
+            Check(viewport.Height >= 72 && viewport.Top >= split.Top && viewport.Bottom <= split.Bottom + 1,
+                $"Split toolbar displaced {id} content: {viewport} in {split}");
+        }
+        else
+        {
+            var presets = Elements(pane).Where(e => e.HasClass("browser-preset")).ToArray();
+            var status = Find(e => e.HasClass("browser-statusbar")).GetBoundingClientRect();
+            Check(presets.Length == 3 && presets.All(e => e.GetBoundingClientRect().Bottom <= status.Top),
+                $"Split browser presets clipped by status bar at {status}");
+        }
+        Press("dock-split");
+        Frame();
+    }
     window.Resize(options.Size, 1);
     Frame();
     Frame();
+}
+
+void CheckResultVisible(string css, bool headerOnly = false)
+{
+    Frame();
+    var viewport = Find(e => e.HasClass("dg-admin-scroll")).GetBoundingClientRect();
+    var rect = Find(e => e.HasClass(css)).GetBoundingClientRect();
+    Check(rect.Height >= 20 && rect.Top >= viewport.Top - 1 &&
+        (headerOnly ? rect.Top + 96 : rect.Bottom) <= viewport.Bottom + 1 &&
+        rect.Left >= viewport.Left - 1 && rect.Right <= viewport.Right + 1,
+        $"{css} not visible after selection: {rect} in {viewport}");
 }
 
 void CheckNarrowActions(string surface, params string[] actions)

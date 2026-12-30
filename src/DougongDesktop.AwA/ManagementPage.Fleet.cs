@@ -18,17 +18,14 @@ public sealed partial class ManagementPage
     private string _memberFilter = "";
     private (string Turn, string Event)? _activity;
     private int _activityLimit;
+    private readonly Ref<Element> _memberDetail = new();
     private readonly Ref<Element> _activityDetail = new();
 
     private void ShowActivity((string Turn, string Event)? key)
     {
         _activity = key;
         RefreshContent();
-        if (key != null) Root?.RequestAfterLayout(() =>
-        {
-            if (IsMounted && _activity == key && _activityDetail.Current is { } detail)
-                _ = detail.GetScrollContainer()?.ScrollIntoView(detail);
-        });
+        if (key != null) RevealResult(_activityDetail);
     }
 
     private void ResetFleet()
@@ -163,7 +160,12 @@ public sealed partial class ManagementPage
         Node FilterButton(string id, string name) => SelectedBtn(name, () => Filter(_memberQuery, id),
             "fleet-filter-" + (id.Length == 0 ? "all" : id), _memberFilter == id);
 
-        void Pick(string? id) { SelectMember(effectiveMemberId == id ? null : id); RefreshContent(); }
+        void Pick(string? id)
+        {
+            SelectMember(effectiveMemberId == id ? null : id);
+            RefreshContent();
+            if (_memberId is not null and not Lead) RevealResult(_memberDetail);
+        }
 
         var memberButtons = new List<Node>
         {
@@ -304,7 +306,8 @@ public sealed partial class ManagementPage
                 lines.Add(Row(
                     Confirm((active ? "cancel-" : "take-") + member.Id, active ? "取消运行" : "领取结果",
                         () => { if (active) Model.CancelAgent(member.Id); else Model.TakeResult(member.Id); },
-                        !Model.Connected || Model.Opening || tasks.AgentRequest != null, "fleet-action", danger: active),
+                        !Model.Connected || Model.Opening || tasks.AgentRequest != null, "fleet-action", danger: active,
+                        subject: string.IsNullOrWhiteSpace(member.Label) ? member.Id : $"{member.Label} · {member.Id}"),
                     Note(active ? "取消后将停止该子智能体当前执行。" : "领取结果后将从共享注册表移除条目，并在当前会话保留回报。")));
             }
             else
@@ -312,12 +315,14 @@ public sealed partial class ManagementPage
                 lines.Add(Note("当前注册表中已无此任务，仅展示历史记录。"));
             }
 
-            content.Add(FleetCard(
+            var detail = Box("fleet-detail", FleetCard(
                 MemberName(member),
                 DesktopIcons.Brain,
                 badges: detailBadges,
                 accentIcon: member.State == SubagentRunState.Running && isRegistered,
                 body: [.. lines]));
+            detail.Ref = _memberDetail;
+            content.Add(detail);
         }
 
         FleetActivity(content, turns, visible, effectiveMemberId);
@@ -494,13 +499,9 @@ public sealed partial class ManagementPage
                     IsLive = turn.Status == TurnStatus.Running,
                     OnSpanSelected = span =>
                     {
-                        if (span == null) _activity = null;
-                        else
-                        {
-                            if (!events.Any(e => e.Turn.TurnId == turn.TurnId && e.Row.Id == span.Id)) ResetFleet();
-                            _activity = (turn.TurnId, span.Id);
-                        }
-                        RefreshContent();
+                        if (span != null && !events.Any(e => e.Turn.TurnId == turn.TurnId && e.Row.Id == span.Id))
+                            ResetFleet();
+                        ShowActivity(span == null ? null : (turn.TurnId, span.Id));
                     }
                 }
             ]

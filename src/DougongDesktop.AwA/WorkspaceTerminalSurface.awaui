@@ -44,10 +44,10 @@
         @if (Terminal.Generation == 0 && !Running && Error is null)
         {
             <div class="terminal-idle" aria-hidden="true">
-                <div class="terminal-idle-icon">
+                <div class="terminal-idle-heading">
                     <Icon Document="@DesktopIcons.Terminal" Size="@DesktopIcons.NavigationSize" />
+                    <text class="terminal-idle-title">工作区终端</text>
                 </div>
-                <text class="terminal-idle-title">工作区终端</text>
                 <text class="terminal-idle-path" title="@Terminal.DirectoryPath">@Terminal.DisplayDirectory</text>
                 <text class="terminal-idle-hint">点击上方「启动终端」启动交互式 Shell</text>
             </div>
@@ -79,13 +79,12 @@
     .terminal-status-error { color: var(--arc-danger); }
     .terminal-size { font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-muted); white-space: nowrap; flex-shrink: 0; }
     .terminal-actions { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--dg-space-1); flex-shrink: 0; }
-    #dock-terminal .terminal-action { height: var(--dg-control-height); min-height: var(--dg-control-height); padding: 0 var(--dg-space-2); border-radius: var(--dg-radius-control); font-size: var(--arc-type-xs); gap: var(--dg-space-1); }
-    .terminal-alert { padding: var(--dg-space-2) var(--dg-space-3) 0; flex-shrink: 0; background-color: var(--dg-background); }
+    .terminal-alert { max-height: 50%; overflow-y: auto; padding: var(--dg-space-2) var(--dg-space-3) 0; flex-shrink: 0; background-color: var(--dg-background); }
     .terminal-surface { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background-color: var(--dg-background); }
-    .terminal-idle { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--dg-space-2); padding: var(--dg-space-5); text-align: center; background-color: var(--dg-background); pointer-events: none; }
-    .terminal-idle-icon { display: inline-flex; align-items: center; justify-content: center; width: var(--dg-nav-height); height: var(--dg-nav-height); border-radius: var(--dg-radius-control); border: 1px solid var(--dg-border); background-color: var(--dg-subtle); color: var(--arc-text-secondary); }
+    .terminal-idle { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--dg-space-1); padding: 0 var(--dg-space-3); text-align: center; background-color: var(--dg-background); pointer-events: none; }
+    .terminal-idle-heading { display: inline-flex; align-items: center; gap: var(--dg-space-2); color: var(--arc-text-secondary); }
     .terminal-idle-title { font-size: var(--dg-body-size); font-weight: 600; color: var(--dg-foreground); }
-    .terminal-idle-path { max-width: 100%; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--arc-text-secondary); overflow-wrap: anywhere; }
+    .terminal-idle-path { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--arc-text-secondary); overflow-wrap: anywhere; }
     .terminal-idle-hint { font-size: var(--arc-type-xs); color: var(--dg-muted); overflow-wrap: anywhere; }
     .terminal-dialog-note { font-size: var(--dg-body-size); color: var(--arc-text-secondary); overflow-wrap: anywhere; }
 </style>

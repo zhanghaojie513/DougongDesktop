@@ -95,21 +95,25 @@ public sealed partial class ManagementPage
                 content.Add(Note("全局默认权限 · " + permissions.State.CurrentName));
                 foreach (var option in permissions.State.Options)
                 {
+                    var current = option.Key == permissions.State.CurrentKey;
                     var card = Block(option.Name, Note(option.Description ?? ""),
+                        Row(current ? BadgePill("当前策略", BadgeVariant.Success) :
+                            !option.Selectable ? BadgePill("不可选") :
                         Confirm(option.Key, "切换到" + option.Name, () =>
-                            Send(new SwitchPermissionPresetCommand { RequestId = Id(), Key = option.Key }), !option.Selectable || option.Key == permissions.State.CurrentKey));
+                            Send(new SwitchPermissionPresetCommand { RequestId = Id(), Key = option.Key }),
+                            description: $"全局默认权限将从「{permissions.State.CurrentName}」切换到「{option.Name}」。")));
                     card.Key = option.Key;
                     content.Add(card);
                 }
                 break;
             case AgentPresetsListedEvent presets:
                 content.Add(Block("新建预设", Field("preset-name", "名称"), Field("preset-prompt", "系统提示", multiline: true),
-                    Btn("保存预设", () =>
+                    Row(Btn("保存预设", () =>
                     {
                         if (Get("preset-name") == "" || Get("preset-prompt") == "") { Status("请填写名称和系统提示"); return; }
                         Send(new SaveAgentPresetCommand { RequestId = Id(),
                             Preset = new(Id(), Get("preset-name"), "", Get("preset-prompt")) });
-                    }, "save-preset", true, Busy)));
+                    }, "save-preset", true, Busy))));
                 if (presets.Presets.Count == 0) content.Add(Note("暂无智能体预设"));
                 foreach (var preset in presets.Presets)
                 {
@@ -117,7 +121,9 @@ public sealed partial class ManagementPage
                     var actions = new List<Node> { Btn(active ? "取消激活" : "激活", () =>
                         Send(new ActivateAgentPresetCommand { RequestId = Id(), Id = active ? null : preset.Id }), disabled: Busy) };
                     if (!preset.IsBuiltIn) actions.Add(Confirm(preset.Id, "删除", () =>
-                        Send(new DeleteAgentPresetCommand { RequestId = Id(), Id = preset.Id }), danger: true));
+                        Send(new DeleteAgentPresetCommand { RequestId = Id(), Id = preset.Id }), danger: true, subject: $"{preset.Name} · {preset.Id}"));
+                    actions.Insert(0, BadgePill(preset.IsBuiltIn ? "内置" : "自定义"));
+                    if (active) actions.Insert(0, BadgePill("当前使用", BadgeVariant.Success));
                     var card = Block(preset.Name, Note(preset.Description), Row([.. actions]));
                     card.Key = preset.Id;
                     content.Add(card);
@@ -131,8 +137,11 @@ public sealed partial class ManagementPage
                 if (activeMemories.Length == 0) content.Add(Note("暂无生效的偏好记忆"));
                 foreach (var item in activeMemories)
                 {
-                    var card = Block(item.Key, Note(item.Scope), new Text(item.Value), Confirm(item.ArtifactId, "停用", () =>
-                        Send(new DeleteMemoryCommand { RequestId = Id(), ArtifactId = item.ArtifactId, Workspace = Model.Workspace }), danger: true));
+                    var scope = item.Scope switch { "user" => "个人", "workspace" => "工作区", _ => item.Scope };
+                    var card = Block(item.Key, ExpandableTextBlock("memory/" + item.ArtifactId, item.Value, "128px"),
+                        Row(BadgePill(scope), Confirm(item.ArtifactId, "停用", () =>
+                        Send(new DeleteMemoryCommand { RequestId = Id(), ArtifactId = item.ArtifactId, Workspace = Model.Workspace }),
+                            danger: true, subject: $"{item.Key} · {scope}")));
                     card.Key = item.ArtifactId;
                     content.Add(card);
                 }
@@ -194,7 +203,7 @@ public sealed partial class ManagementPage
             { } label when label.StartsWith("环境变量", StringComparison.Ordinal) => "环境变量",
             _ => "未配置"
         };
-        content.Add(Row(Note(current), Note("密钥来源 · " + sourceLabel)));
+        content.Add(Note(current));
         if (config.ContextWindowTokens > 0 || config.MaxOutputTokens > 0)
             content.Add(Note($"当前模型 · 上下文 {config.ContextWindowTokens} · 最大输出 {config.MaxOutputTokens} tokens"));
         var choices = new List<Node>();
@@ -214,7 +223,7 @@ public sealed partial class ManagementPage
         content.Add(Row([.. choices]));
         Node Protocol(string name, string value) => SelectedBtn(name, () => { _fields["protocol"] = value; _formDirty = true; Refresh(); },
             "protocol-" + value, Get("protocol") == value, Busy);
-        var fields = new List<Node>();
+        var fields = new List<Node> { Note("密钥来源 · " + sourceLabel) };
         if (_custom) fields.Add(Field("provider-name", "显示名称"));
         fields.Add(Row(Protocol("OpenAI", "openai"), Protocol("Anthropic", "anthropic"), Protocol("Responses", "responses")));
         fields.Add(Field("provider-url", "服务地址"));
@@ -227,12 +236,13 @@ public sealed partial class ManagementPage
                 Protocol = Get("protocol"), BaseUrl = Get("provider-url"), ApiKey = Optional("provider-key") }), "provider-fetch", disabled: Busy || EditingModel) };
         if (selected is not null)
         {
-            actions.Add(Confirm("clear", "清除密钥", () => SaveProvider(true), EditingModel, danger: true));
+            actions.Add(Confirm("clear", "清除密钥", () => SaveProvider(true), EditingModel, danger: true, subject: selected.ProviderId));
             actions.Add(Confirm("delete", "删除档案", () => Send(new DeleteProviderProfileCommand
-                { RequestId = Id(), ProviderId = selected.ProviderId }), EditingModel, danger: true));
+                { RequestId = Id(), ProviderId = selected.ProviderId }), EditingModel, danger: true, subject: selected.ProviderId));
         }
         fields.Add(Row([..actions]));
-        content.Add(Block(_custom ? "自定义服务" : Get("provider-name") is { Length: > 0 } name ? name : "模型服务", [..fields]));
+        var heading = selected?.DisplayName ?? selected?.ProviderId ?? (_custom ? "自定义服务" : Get("provider-name"));
+        content.Add(Block(string.IsNullOrWhiteSpace(heading) ? "模型服务" : heading, [..fields]));
         ModelList(content);
         if (config.BuiltInProviders is { Count: > 0 } builtIns)
             content.Add(Block("其他内置服务", Row([..builtIns.Where(x => profiles.All(p => p.ProviderId != x.ProviderId))

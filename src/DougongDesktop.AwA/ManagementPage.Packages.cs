@@ -26,7 +26,7 @@ public sealed partial class ManagementPage
         foreach (var entry in _entries)
         {
             var card = Block($"{entry.PackageId}   {entry.Version}", Note(entry.Description), Note(entry.LocalPackagePath ?? entry.SourceUrl),
-                Confirm("install/" + entry.PackageId, "安装", () => InstallPackage(entry, directory)));
+                Confirm("install/" + entry.PackageId, "安装", () => InstallPackage(entry, directory), subject: entry.PackageId));
             card.Key = "entry:" + entry.PackageId;
             content.Add(card);
         }
@@ -49,7 +49,7 @@ public sealed partial class ManagementPage
         {
             var card = Block($"{package.PackageId}   {package.Version}", Note(package.InstallDirectory),
                 Confirm("remove/" + package.PackageId, "卸载", () =>
-                    RemovePackage(directory, package.PackageId), danger: true));
+                    RemovePackage(directory, package.PackageId), danger: true, subject: package.PackageId));
             card.Key = "pkg:" + package.PackageId;
             content.Add(card);
         }

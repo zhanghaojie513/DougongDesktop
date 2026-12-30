@@ -171,7 +171,7 @@ public sealed partial class ManagementPage
             }, "client-config"));
         }
         actions.Add(Confirm(bundle.Name, "卸载", () => Send(new RemoveDshBundleCommand
-            { RequestId = Id(), Name = bundle.Name }), danger: true));
+            { RequestId = Id(), Name = bundle.Name }), danger: true, subject: bundle.Title is { Length: > 0 } title ? $"{title}（{bundle.Name}）" : bundle.Name));
         lines.Add(Row([.. actions]));
 
         if (hasVersionCheck)
@@ -285,7 +285,7 @@ public sealed partial class ManagementPage
             body.Add(Row(
                 Btn(server.Enabled ? "停用" : "启用", () => Send(new SaveMcpServerCommand
                     { RequestId = Id(), Server = server with { Enabled = !server.Enabled } }), "mcp-toggle", disabled: Busy),
-                Confirm(server.Id, "删除", () => Send(new DeleteMcpServerCommand { RequestId = Id(), Id = server.Id }), danger: true)));
+                Confirm(server.Id, "删除", () => Send(new DeleteMcpServerCommand { RequestId = Id(), Id = server.Id }), danger: true, subject: $"{server.Name} · {server.Id}")));
 
             var card = PluginCard(
                 server.Name,
@@ -305,8 +305,11 @@ public sealed partial class ManagementPage
 
     private void SetTransport(string transport)
     {
+        var previous = Optional("transport") ?? "stdio";
+        if (previous == transport) return;
+        _fields["mcp-draft-" + previous] = _fields.GetValueOrDefault("mcp-target", "");
         _fields["transport"] = transport;
-        _fields.Remove("mcp-target");
+        _fields["mcp-target"] = _fields.GetValueOrDefault("mcp-draft-" + transport, "");
         RefreshContent();
     }
 
@@ -468,7 +471,7 @@ public sealed partial class ManagementPage
                 idxLines.Add(Row(
                     IconBtn(DesktopIcons.Search, "搜索", () => Search(index.Url), "search-index", primary: indexes.Count == 1, disabled: Busy),
                     IconBtn(DesktopIcons.RefreshCw, "刷新索引", () => Search(index.Url, 0, refresh: true), disabled: Busy),
-                    Confirm(index.Url, "移除索引", () => SetIndexes(urls.Where(url => url != index.Url)), danger: true)));
+                    Confirm(index.Url, "移除索引", () => SetIndexes(urls.Where(url => url != index.Url)), danger: true, subject: index.Url)));
                 var idxItem = Box("dg-admin-item", [.. idxLines]);
                 idxItem.Key = index.Url;
                 marketBody.Add(idxItem);
@@ -484,11 +487,13 @@ public sealed partial class ManagementPage
 
         if (_results is not { } result) return;
 
-        content.Add(PluginSectionHeader(
+        var heading = PluginSectionHeader(
             DesktopIcons.Package,
             "搜索结果",
             result.IndexTitle ?? result.IndexUrl,
-            BadgePill($"找到 {result.Total} 个插件")));
+            BadgePill($"找到 {result.Total} 个插件"));
+        heading.Ref = _marketResults;
+        content.Add(heading);
 
         if (result.Plugins.Count == 0)
         {
@@ -539,7 +544,7 @@ public sealed partial class ManagementPage
             if (plugin.Labels.Count > 0)
                 body.Add(Row([.. plugin.Labels.Take(4).Select(l => (Node)BadgePill(l))]));
 
-            body.Add(Row(
+            var actions = Row(
                 IconBtn(DesktopIcons.FileText, "详情", () =>
                 {
                     if (info != null) ReadDetail(new(result.IndexUrl, plugin, info));
@@ -547,7 +552,9 @@ public sealed partial class ManagementPage
                 IconBtn(DesktopIcons.CirclePlus, version is null ? "暂无兼容版本" : $"检查 {version.Version}", () =>
                 {
                     if (version != null) Inspect(version.Install.Spec, version.Install.Registry);
-                }, primary: version is not null && plugin.InstallationStatus != "installed", disabled: version is null || Busy)));
+                }, primary: version is not null && plugin.InstallationStatus != "installed", disabled: version is null || Busy));
+            if (plugin.Name == _returnPlugin) actions.Ref = _marketActions;
+            body.Add(actions);
 
             var card = PluginCard(
                 plugin.Title,

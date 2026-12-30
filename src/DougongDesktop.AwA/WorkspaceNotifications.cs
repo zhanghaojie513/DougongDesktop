@@ -67,14 +67,17 @@ public sealed partial class ManagementPage
             new Switch { Id = "notifications-enabled", Label = "启用系统通知", Checked = Preferences.NotificationsEnabled,
                 Disabled = Busy, CheckedChanged = Toggle },
             Note("窗口在后台时，提醒你审批操作、回答问题和查看回合结果。通知中不显示会话内容。")));
-        content.Add(Block("系统权限", Note(_permission switch
+        var permission = _permission switch
         {
             NotificationPermission.Granted => "已获通知权限",
             NotificationPermission.Denied => "系统已拒绝通知，请在系统设置中允许通知后刷新",
             NotificationPermission.Unsupported => "当前平台不支持系统通知",
             NotificationPermission.NotDetermined => "尚未申请通知权限",
             _ => "未获取通知权限状态"
-        }), Row(Btn("申请权限", () => CheckNotifications(request: true), "notification-request",
+        };
+        if (_permission == NotificationPermission.Granted && !Preferences.NotificationsEnabled)
+            permission += " · 启用系统通知后可发送测试通知";
+        content.Add(Block("系统权限", Note(permission), Row(Btn("申请权限", () => CheckNotifications(request: true), "notification-request",
                 disabled: Busy || _permission != NotificationPermission.NotDetermined),
             Btn("发送测试通知", () => CheckNotifications(test: true), "notification-test",
                 disabled: Busy || !Preferences.NotificationsEnabled || _permission != NotificationPermission.Granted))));

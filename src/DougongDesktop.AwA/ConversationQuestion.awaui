@@ -85,16 +85,20 @@
     <div class="question-actions">
         <Button Class="question-send h-7 min-h-7 px-3 rounded-[8px] text-xs" Size="ControlSize.Small" Variant="ButtonVariant.Primary" @onclick="Answer" Disabled="@(!Enabled || !Draft.IsComplete(Request.Questions))">提交回答</Button>
         <Button Class="question-cancel h-7 min-h-7 px-3 rounded-[8px] text-xs" Size="ControlSize.Small" Variant="ButtonVariant.Secondary" Disabled="@(!Enabled)" @onclick="Cancel">取消回答</Button>
+        @if (Workspace.Current is { Running: true } session)
+        {
+            <Button Class="conversation-stop ml-auto h-7 min-h-7 px-3 rounded-[8px] text-xs" Size="ControlSize.Small" Variant="ButtonVariant.Secondary" Disabled="@(!Workspace.CanStop)" @onclick="Workspace.Stop">@(session.Stopping ? "正在停止…" : "停止本轮")</Button>
+        }
     </div>
 </div>
 <style>
-    .question-card { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; overflow: hidden; min-width: 0; width: 100%; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); font-size: var(--arc-type-xs); }
+    .question-card { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; overflow-y: auto; min-width: 0; width: 100%; gap: var(--dg-space-1); padding: var(--dg-card-padding); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); font-size: var(--arc-type-xs); }
     .question-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-2); min-width: 0; flex-shrink: 0; }
     .question-heading { display: inline-flex; align-items: center; gap: var(--dg-space-1); min-width: 0; color: var(--dg-foreground); }
     .question-title { font-size: var(--dg-body-size); font-weight: 600; color: var(--dg-foreground); overflow-wrap: anywhere; }
     .question-progress, .prompt-mode { min-height: auto; padding: 0 var(--dg-space-2); flex-shrink: 0; font-size: var(--arc-type-xs); }
-    .question-tabs { display: flex; flex-wrap: wrap; gap: var(--dg-space-1); min-width: 0; flex-shrink: 0; }
-    .question-body { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: 168px; overflow-y: auto; overflow-x: hidden; width: 100%; min-width: 0; }
+    .question-tabs { max-height: clamp(28px, calc(25vh - 92px), 64px); overflow-y: auto; display: flex; flex-wrap: wrap; gap: var(--dg-space-1); min-width: 0; flex-shrink: 0; }
+    .question-body { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 44px; max-height: var(--dg-card-body-limit); overflow-y: auto; overflow-x: hidden; width: 100%; min-width: 0; }
     .prompt { display: flex; flex-direction: column; min-width: 0; gap: var(--dg-space-1); flex-shrink: 0; }
     .prompt-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--dg-space-1) var(--dg-space-2); min-width: 0; }
     .prompt-question { font-size: var(--dg-body-size); color: var(--dg-foreground); white-space: pre-wrap; overflow-wrap: anywhere; }

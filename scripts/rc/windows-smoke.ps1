@@ -1,5 +1,5 @@
 $ErrorActionPreference = "Stop"
-$setup = (Get-Item artifacts/rc3/*.exe).FullName
+$setup = (Get-Item artifacts/rc4/*.exe).FullName
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\Dougong Desktop'
 $endpoint = Join-Path $HOME '.dougong-desktop\endpoint.json'
 if ((Test-Path $dir) -or (Test-Path $endpoint)) { throw "Requires a clean runner" }

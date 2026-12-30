@@ -9,14 +9,14 @@
                     </div>
                     <text class="delivery-title" title="@Summary.Headline">@Summary.Headline</text>
                 </div>
-                <Button Class="delivery-btn delivery-dismiss" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                <Button Class="delivery-btn delivery-dismiss h-7 min-h-7" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
                         title="关闭本次交付物卡片" aria-label="关闭本次交付物卡片"
                         @onclick="() => Model.DismissDeliverables(Changes)">
                     <Icon Document="@DesktopIcons.X" Size="@DesktopIcons.HintSize" />
                     <text>关闭</text>
                 </Button>
             </div>
-            <div class="delivery-list" role="list" aria-label="本次交付物文件列表">
+            <div @ref="_files" class="delivery-list" role="list" aria-label="本次交付物文件列表">
                 @foreach (var entry in Summary.Files.Index())
                 {
                     var expanded = Expanded(entry.Index);
@@ -97,13 +97,13 @@
     </Card>
 </div>
 <style>
-    .deliverables-wrap { width: 100%; max-width: var(--dg-composer-width); align-self: center; padding: var(--dg-space-1) var(--dg-space-2); min-width: 0; flex-shrink: 0; }
-    .delivery-shell { display: flex; flex-direction: column; min-width: 0; padding: var(--dg-space-2) var(--dg-space-4); gap: var(--dg-space-1); }
+    .deliverables-wrap { width: 100%; max-width: var(--dg-composer-width); align-self: center; padding: 0 var(--dg-space-5); min-width: 0; flex-shrink: 0; }
+    .delivery-shell { display: flex; flex-direction: column; min-width: 0; padding: var(--dg-card-padding); gap: var(--dg-space-1); }
     .delivery-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-1); min-width: 0; }
     .delivery-heading { display: flex; align-items: center; gap: var(--dg-space-2); flex: 1 1 140px; min-width: 0; }
     .delivery-heading-icon { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--dg-muted); }
     .delivery-title { flex: 1; min-width: 0; font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-foreground); overflow-wrap: anywhere; }
-    .delivery-list { display: flex; flex-direction: column; max-height: 220px; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; }
+    .delivery-list { display: flex; flex-direction: column; min-width: 0; }
     .delivery-item { display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; border-top: 1px solid var(--dg-border); padding: var(--dg-space-1) 0; gap: var(--dg-space-1); }
     .delivery-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1) var(--dg-space-2); min-width: 0; }
     .delivery-main { display: flex; align-items: center; gap: var(--dg-space-2); flex: 1 1 150px; min-width: 0; }
@@ -118,7 +118,7 @@
     .delivery-patch { display: flex; flex-direction: column; min-width: 0; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); border: 1px solid var(--arc-border-subtle); border-radius: var(--dg-radius-control); background-color: var(--dg-background); }
     .delivery-patch-header { display: flex; align-items: center; justify-content: space-between; gap: var(--dg-space-2); min-width: 0; }
     .delivery-patch-meta { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--arc-type-xs); color: var(--arc-text-secondary); }
-    .delivery-patch-lines { display: flex; flex-direction: column; min-width: 0; max-height: 160px; overflow-y: auto; overflow-x: hidden; }
+    .delivery-patch-lines { display: flex; flex-direction: column; min-width: 0; max-height: var(--dg-card-body-limit); overflow-y: auto; overflow-x: hidden; }
 </style>
 @code {
     public ConversationWorkspace Model { get; set; } = null!;
@@ -126,14 +126,28 @@
     public int Revision { get; set; }
     private DeliverableSummary? _summary;
     private DeliverableSummary Summary => _summary ??= DeliverableProjection.Project(Changes.Files);
+    private readonly Ref<Element> _files = new();
     private readonly State<HashSet<int>> _expanded = new(new HashSet<int>());
     private WorkspaceFileDiff FileAt(int index) => Changes.Files![index];
     private bool Expanded(int index) => _expanded.Value.Contains(index);
     private void Toggle(int index)
     {
         var next = new HashSet<int>(_expanded.Peek());
-        if (!next.Add(index)) next.Remove(index);
+        var opening = next.Add(index);
+        if (!opening) next.Remove(index);
         _expanded.Value = next;
+        if (!opening) return;
+        Root?.RequestAfterLayout(() =>
+        {
+            if (!IsMounted || !_expanded.Peek().Contains(index)) return;
+            var patch = _files.Current?.Children.ElementAtOrDefault(index)?.Children
+                .FirstOrDefault(child => child.HasClass("delivery-patch"));
+            if (patch?.GetScrollContainer() is not { Element: { } viewport } scroll) return;
+            var bounds = patch.GetBoundingClientRect();
+            var clip = viewport.GetBoundingClientRect();
+            if (bounds.Bottom > clip.Bottom)
+                _ = scroll.ScrollTo(0, scroll.OffsetY + Math.Min(bounds.Top - clip.Top, bounds.Bottom - clip.Bottom), ScrollAnimation.Instant);
+        });
     }
     private static BadgeVariant KindBadgeVariant(WorkspaceFileChangeKind kind) => kind switch
     {

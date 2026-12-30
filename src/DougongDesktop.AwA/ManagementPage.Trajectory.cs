@@ -18,6 +18,7 @@ public sealed partial class ManagementPage
     private string? _traceTurn;
     private string? _traceEvent;
     private string _traceSearch = "";
+    private readonly Ref<Element> _traceResults = new();
     private string _traceFilter = "";
     private int _traceLimit;
     private string _traceDetailTab = "all";
@@ -35,17 +36,7 @@ public sealed partial class ManagementPage
             _traceDetailEvent = null;
         }
         RefreshContent();
-        if (eventId is not null)
-        {
-            var targetTurn = turnId;
-            var targetEvent = eventId;
-            Root?.RequestAfterLayout(() =>
-            {
-                if (IsMounted && _traceTurn == targetTurn && _traceEvent == targetEvent &&
-                    _traceDetailHeader.Current is { } header)
-                    _ = header.GetScrollContainer()?.ScrollIntoView(header);
-            });
-        }
+        if (eventId is not null) RevealResult(_traceDetailHeader);
     }
     private TrajectoryTurnView? _plotted;
     private AgentTimelineRun? _run;
@@ -535,7 +526,11 @@ public sealed partial class ManagementPage
 
         Node Choice(string text, int count, string filter) => SelectedBtn(
             $"{text} · {count}",
-            () => Filter(_traceSearch, filter),
+            () =>
+            {
+                Filter(_traceSearch, filter);
+                if (filter.Length != 0 && count > 0) RevealResult(_traceResults);
+            },
             "trace-" + (filter.Length == 0 ? "all" : filter),
             _traceFilter == filter);
 
@@ -708,6 +703,7 @@ public sealed partial class ManagementPage
 
             groupNodes.Add(new Div
             {
+                Ref = id == turn.TurnId ? _traceResults : null,
                 Style = "display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--dg-space-2);"
                     + "padding:var(--dg-space-1) var(--dg-space-3);background-color:var(--dg-subtle);"
                     + "border-radius:var(--dg-radius-control) var(--dg-radius-control) 0 0;min-width:0;",
