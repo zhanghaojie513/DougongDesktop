@@ -60,7 +60,7 @@ def run(old,scene,theme,width,height,scale=1,mode=""):
  with open(out/(name+'.log'),'wb') as f:
   proc=sp.Popen([exe]+(['--software'] if mode=='soft' else []),cwd=cwd,env=env,stderr=f,stdout=f)
   try:
-   time.sleep(14 if scene=='browser' and not old else 7)
+   time.sleep(10 if scene=='browser' and not old else 6)
    if proc.poll()!=None: raise RuntimeError(proc.returncode)
    img=snap(proc.pid).convert('RGB')
    if win and not old and scene=='browser':

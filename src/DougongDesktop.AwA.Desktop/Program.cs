@@ -118,7 +118,7 @@ var demoDiff=new WorkspaceFileDiff("src/Project.cs",WorkspaceFileChangeKind.Modi
                                     return;
                                 }
                                 browser.Open(address);
-                                Task.Delay(7500).ContinueWith(t=>host.Dispatcher!.Post(async ()=>{
+                                Task.Delay(4500).ContinueWith(t=>host.Dispatcher!.Post(async ()=>{
                                     if(typeof(WorkspaceBrowser).GetProperty("Controller",flags)?.GetValue(browser) is AwAUI.WebView.WebViewController ctl) {
                                         var res=await ctl.EvaluateScriptAsync("({title:document.title,body:document.body.innerText,width:innerWidth,height:innerHeight,visibility:document.visibilityState})");
                                         File.WriteAllText(Environment.GetEnvironmentVariable("METRICS")!,res.JsonResult);

@@ -280,7 +280,7 @@
 
     private WebViewController CreateController()
     {
-        var controller = new WebViewController();
+        var controller = WorkspaceWebView.Create(Root?.Host);
         bool Live() => IsMounted && !_replaceController && ReferenceEquals(controller, _controller.Peek());
         void Unavailable(string message)
         {

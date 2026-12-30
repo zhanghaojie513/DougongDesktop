@@ -142,7 +142,7 @@ public sealed class DshSlotView : Component
         }
         if (_controller is null)
         {
-            var controller = new WebViewController();
+            var controller = WorkspaceWebView.Create(Root?.Host);
             bool Live() => IsMounted && ReferenceEquals(_controller, controller);
             bool SameOrigin(Uri? target) => CurrentUrl is not null && target is { IsAbsoluteUri: true } &&
                 target.GetLeftPart(UriPartial.Authority) == new Uri(CurrentUrl).GetLeftPart(UriPartial.Authority);
