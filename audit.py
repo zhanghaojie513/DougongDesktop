@@ -19,7 +19,7 @@ threading.Thread(target=server.serve_forever,daemon=True).start()
 if win:
  u=ctypes.windll.user32
  u.SetProcessDPIAware()
-def snap(pid):
+def snap(pid,dpi=96):
  if not win:
   return ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
  from ctypes import wintypes as w
@@ -36,22 +36,34 @@ def snap(pid):
  u.EnumWindows(cb,0)
  _,hwnd,r=max(wins,key=lambda v:v[0])
  print('DPI',u.GetDpiForWindow(hwnd),r.right-r.left,r.bottom-r.top,flush=True)
+ if dpi!=96:
+  rec=w.RECT(0,0,round((r.right-r.left)*dpi/96),round((r.bottom-r.top)*dpi/96))
+  u.SendMessageW(hwnd,0x02e0,dpi*65537,ctypes.byref(rec))
+  time.sleep(2)
  return ImageGrab.grab(window=hwnd)
-def run(old,scene,theme,width,height,scale=1):
+def run(old,scene,theme,width,height,scale=1,mode=""):
  name=('old' if old else 'arc')+f'-{scene}-{theme}-{width}-{scale}'
+ name+=mode
  (home/'ui.json').write_text(json.dumps(dict(windowWidth=width,windowHeight=height,themeAppearance=theme,dockVisible=scene=='browser')))
- env=dict(os.environ,SCENE=scene,NO_APPROVAL='yes',LOCAL_PREVIEW='http://127.0.0.1:%d/'%server.server_port,AWAUI_SCALE=str(scale),AVALONIA_GLOBAL_SCALE_FACTOR=str(scale))
+ env=dict(os.environ,WEBVIEW2_USER_DATA_FOLDER=str(cwd/'profile'),METRICS=str(out/(name+'.json')),SCENE=scene,NO_APPROVAL='yes',LOCAL_PREVIEW='http://127.0.0.1:%d/'%server.server_port,AWAUI_SCALE=str(scale),AVALONIA_GLOBAL_SCALE_FACTOR=str(scale))
+ if mode=='gtk': env.update(GDK_GL='disable',WEBKIT_DISABLE_DMABUF_RENDERER='1')
  app='DougongDesktop.'+('App' if old else 'AwA.Desktop')
  exe=Path('src',app,'bin','Release','net11.0',app+('.exe' if win else '')).resolve()
  with open(out/(name+'.log'),'wb') as f:
-  proc=sp.Popen([exe],cwd=cwd,env=env,stderr=f,stdout=f)
+  proc=sp.Popen([exe]+(['--software'] if mode=='soft' else []),cwd=cwd,env=env,stderr=f,stdout=f)
   try:
-   time.sleep(7 if scene=='browser' else 4)
+   time.sleep(11 if scene=='browser' and not old else 5)
    if proc.poll()!=None: raise RuntimeError(proc.returncode)
    img=snap(proc.pid).convert('RGB')
+   if win and not old and scene=='browser':
+    time.sleep(5)
+    snap(proc.pid).save(out/(name+'-snapshot.png'))
+   if win and not old and scene=='OpenPalette':
+    for dpi in [120,144,192]:
+     snap(proc.pid,dpi).save(out/(name+f'-dpi{dpi}.png'))
    if not win:
     from PIL import ImageChops
-    img=img.crop(ImageChops.difference(img,Image.new('RGB',img.size,img.getpixel((0,0)))).getbbox())
+    img=img.crop(ImageChops.difference(img,Image.new('RGB',img.size,(0,0,0))).getbbox())
    img.save(out/(name+'.png'))
    print(name,img.size,img.getpixel((img.width-40,img.height//2)),flush=True)
   except Exception as err: print(name,err,flush=True)
@@ -59,10 +71,11 @@ def run(old,scene,theme,width,height,scale=1):
    proc.kill()
    proc.wait()
 for old in [False,True]:
- run(old,'browser','light',1024,680)
+ run(old,'browser','light',1024,680,1,'' if win or old else 'soft')
  run(old,'OpenPalette','dark',1024,680)
  run(old,'StartRename','light',640,480)
 if not win:
- run(False,'browser','dark',1024,680,1.5)
+ run(False,'browser','dark',1024,680,1.5,'soft')
+ run(False,'browser','light',1024,680,1,'gtk')
  run(False,'OpenPalette','light',640,480,2)
  run(True,'OpenPalette','light',640,480,2)

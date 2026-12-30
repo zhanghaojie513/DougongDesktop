@@ -203,7 +203,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 }
 .dg-admin [data-slot="arc-input"]:focus-within, .dg-dialog [data-slot="arc-input"]:focus-within { border-color: var(--dg-selected); }
 .dg-admin [data-slot="arc-input-control"]:focus-visible, .dg-dialog [data-slot="arc-input-control"]:focus-visible { outline: none; }
-.dg-dialog { padding: var(--dg-space-5); border-radius: var(--dg-space-5); max-height: 92vh; overflow-y: auto; }
+.dg-dialog { padding: var(--dg-space-5); border-radius: var(--dg-space-5); max-height: 92vh; overflow-x: hidden; overflow-y: auto; }
 .dg-dialog [data-slot="arc-dialog-title"] { padding-right: 36px; min-height: var(--dg-control-height); }
 .dg-dialog [data-slot="arc-dialog-footer"] { flex-wrap: wrap; gap: var(--dg-space-3); }
 .dg-dialog .palette-row { justify-content: flex-start; width: 100%; min-width: 0; flex-shrink: 0; gap: var(--dg-space-3); }

@@ -118,10 +118,14 @@ var demoDiff=new WorkspaceFileDiff("src/Project.cs",WorkspaceFileChangeKind.Modi
                                     return;
                                 }
                                 browser.Open(address);
-                                Task.Delay(2300).ContinueWith(t=>host.Dispatcher!.Post(async ()=>{
+                                Task.Delay(7500).ContinueWith(t=>host.Dispatcher!.Post(async ()=>{
                                     if(typeof(WorkspaceBrowser).GetProperty("Controller",flags)?.GetValue(browser) is AwAUI.WebView.WebViewController ctl) {
                                         var res=await ctl.EvaluateScriptAsync("({title:document.title,body:document.body.innerText,width:innerWidth,height:innerHeight,visibility:document.visibilityState})");
-                                        Console.Error.WriteLine(res.JsonResult+" "+res);
+                                        File.WriteAllText(Environment.GetEnvironmentVariable("METRICS")!,res.JsonResult);
+                                        if (OperatingSystem.IsWindows()) {
+                                            await Task.Delay(3500);
+                                            await ctl.SuspendToSnapshotAsync();
+                                        }
                                     }
                                 }));
                             }

@@ -268,9 +268,13 @@ void CheckHome()
     Frame();
     Check(!sent.OfType<CreateSessionCommand>().Any() && HasText("探索未至之境") &&
         RightWidth() < 2 && ToggleLabel("显示右栏"), "Fresh launch must land on the composer without opening the Dock");
-    foreach (var width in new[] { 1440, 1380, 1280, 1024, 1023, 768, 767, 640 })
+    foreach (var (width, scale) in new (int, double)[]
     {
-        window.Resize(new Size(width, 480), 1);
+        (1440, 1), (1380, 1), (1280, 1), (1024, 1), (1024, 1.25), (1024, 1.5),
+        (1023, 1), (768, 1), (767, 1), (640, 2), (640, 1)
+    })
+    {
+        window.Resize(new Size(width, 480), scale);
         Frame();
         Frame();
         var expected = width < 768 ? 0 : width < 1024 ? 56 : 280;
@@ -282,13 +286,13 @@ void CheckHome()
                 var label = Elements(button).First(e => e.TextContent == title);
                 var rect = label.GetBoundingClientRect();
                 Check(rect.Width >= title.Length * 11 && rect.Right <= LeftWidth() + 1,
-                    $"Sidebar label {title} truncated at {width}: {rect}");
+                    $"Sidebar label {title} truncated at {width} ×{scale}: {rect}");
             }
         }
         var bar = Find(e => e.HasClass("toolbar")).GetBoundingClientRect();
         var draft = Find(e => e.HasClass("home-composer")).GetBoundingClientRect();
         Check(Math.Abs(LeftWidth() - expected) < 2 && RightWidth() < 2 && bar.Height == 52 &&
-            draft.Width > 300 && draft.Right <= width && draft.Bottom < 480, $"Home {width}: {Widths()}, {bar}, {draft}");
+            draft.Width > 300 && draft.Right <= width && draft.Bottom < 480, $"Home {width} ×{scale}: {Widths()}, {bar}, {draft}");
         if (width is 1024 or 768)
         {
             Press("workspace-toggle-dock");
@@ -296,7 +300,7 @@ void CheckHome()
             var browser = Find(e => e.Role == Role.Tab && e.GetAttribute("data-pane-id") == "browser").GetBoundingClientRect();
             var controls = Find(e => e.GetAttribute("data-slot") == "arc-dock-group-actions").GetBoundingClientRect();
             Check(RightWidth() >= 299 && CenterWidth() >= 399 && browser.Width > 30 && browser.Right <= controls.X + 1,
-                $"Dock clipped browser at {width}: {browser}, {controls}, {Widths()}");
+                $"Dock clipped browser at {width} ×{scale}: {browser}, {controls}, {Widths()}");
             Tab("browser");
             Check(Find(e => e.Id == "dock-browser").IsAttached, "Browser tab unreachable");
             Tab("files");
@@ -3261,7 +3265,13 @@ void CheckExternalTargets()
             Math.Abs(web.Height - area.Height) <= 1 && Math.Abs(web.Left - area.Left) <= 1 &&
             Math.Abs(web.Top - area.Top) <= 1, $"WebView does not fill the browser viewport: {web} in {area}");
     }
-    CheckBrowserViewport();
+    var originalScale = window.RenderScale;
+    foreach (var scale in new[] { 1.25, 1.5, 2, originalScale })
+    {
+        window.Resize(window.ClientSize, scale);
+        Frame();
+        CheckBrowserViewport();
+    }
     var instance = backend.Instances.Last();
     Check(instance.NavigatedUris.Single().AbsoluteUri == "http://localhost:3000/", "Lost pending URL after stop");
     Fill("dock-browser-address", "https://second.example.test/");
