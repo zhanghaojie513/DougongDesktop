@@ -10,7 +10,7 @@ if mac:
     shutil.move('probe',d/'MacOS')
     (d/'Info.plist').write_text(pathlib.Path('src/DougongDesktop.AwA.Desktop/Packaging/Info.plist').read_text().replace('DougongDesktop.AwA.Desktop','InputProbe'))
     exe=d/'MacOS/InputProbe'
-p=sp.Popen([exe],stdout=sp.PIPE,text=True)
+p=sp.Popen([exe],stdout=sp.PIPE,text=True,encoding="utf-8")
 log=''
 for line in p.stdout:
     log+=line
@@ -51,4 +51,5 @@ for line in p.stdout:
         if pick:
             try:p.wait(22)
             except sp.TimeoutExpired:p.kill()
-sys.exit(p.wait() or int('PASS native drop' not in log or 'INPUT value=中文测试' not in log))
+print("probe exit",p.wait(),ascii([l for l in log.splitlines() if l.startswith("INPUT value")]))
+assert p.returncode==0 and "PASS native drop" in log and "PASS native picker" in log and "INPUT value=中文测试 📂 A B" in log

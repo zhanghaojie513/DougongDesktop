@@ -7,6 +7,7 @@ class Probe : Application
 {
     [STAThread] public static int Main(string[] args)
     {
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         var app = new Probe();
         using var builder = AwAppBuilder.Create().UseGpuRenderer(false).ConfigureHost((h,_)=>app.RunProbe(h));
         return builder.RunApplication(app, []);
