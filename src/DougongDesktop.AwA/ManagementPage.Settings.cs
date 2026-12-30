@@ -107,12 +107,15 @@ public sealed partial class ManagementPage
                 }
                 break;
             case AgentPresetsListedEvent presets:
-                content.Add(Block("新建预设", Field("preset-name", "名称"), Field("preset-prompt", "系统提示", multiline: true),
+                content.Add(Block("新建预设",
+                    Field("preset-name", "名称"),
+                    Field("preset-description", "描述（可选）"),
+                    Field("preset-prompt", "系统提示（可选）", multiline: true),
                     Row(Btn("保存预设", () =>
                     {
-                        if (Get("preset-name") == "" || Get("preset-prompt") == "") { Status("请填写名称和系统提示"); return; }
+                        if (Get("preset-name") == "") { Status("请填写名称"); return; }
                         Send(new SaveAgentPresetCommand { RequestId = Id(),
-                            Preset = new(Id(), Get("preset-name"), "", Get("preset-prompt")) });
+                            Preset = new(Id(), Get("preset-name"), Get("preset-description"), Get("preset-prompt")) }, DraftKind.Preset);
                     }, "save-preset", true, Busy))));
                 if (presets.Presets.Count == 0) content.Add(Note("暂无智能体预设"));
                 foreach (var preset in presets.Presets)
@@ -133,27 +136,79 @@ public sealed partial class ManagementPage
                 content.Add(Block("新增偏好记忆", Field("memory-key", "名称"), Field("memory-value", "内容", multiline: true),
                     Row(Btn("保存为个人记忆", () => SaveMemory(false), "save-memory", true, Busy),
                         Btn("保存到当前工作区", () => SaveMemory(true), disabled: Busy))));
-                var activeMemories = memory.Items.Where(x => x.IsActive).ToArray();
-                if (activeMemories.Length == 0) content.Add(Note("暂无生效的偏好记忆"));
-                foreach (var item in activeMemories)
+                if (memory.Items.Count == 0)
                 {
-                    var scope = item.Scope switch { "user" => "个人", "workspace" => "工作区", _ => item.Scope };
-                    var card = Block(item.Key, ExpandableTextBlock("memory/" + item.ArtifactId, item.Value, "128px"),
-                        Row(BadgePill(scope), Confirm(item.ArtifactId, "停用", () =>
-                        Send(new DeleteMemoryCommand { RequestId = Id(), ArtifactId = item.ArtifactId, Workspace = Model.Workspace }),
-                            danger: true, subject: $"{item.Key} · {scope}")));
-                    card.Key = item.ArtifactId;
-                    content.Add(card);
+                    content.Add(Note("暂无偏好记忆"));
+                }
+                else
+                {
+                    var activeMemories = memory.Items.Where(x => x.IsActive).ToArray();
+                    var inactiveMemories = memory.Items.Where(x => !x.IsActive).ToArray();
+                    if (activeMemories.Length > 0 && inactiveMemories.Length > 0)
+                    {
+                        content.Add(SubGroupLabel("当前生效", activeMemories.Length));
+                        foreach (var item in activeMemories) content.Add(BuildMemoryCard(item));
+                        content.Add(SubGroupLabel("未生效", inactiveMemories.Length));
+                        foreach (var item in inactiveMemories) content.Add(BuildMemoryCard(item));
+                    }
+                    else
+                    {
+                        if (activeMemories.Length == 0) content.Add(SubGroupLabel("未生效", inactiveMemories.Length));
+                        foreach (var item in memory.Items) content.Add(BuildMemoryCard(item));
+                    }
                 }
                 break;
         }
+    }
+
+    private Card BuildMemoryCard(MemoryEntryInfo item)
+    {
+        var isWorkspace = string.Equals(item.Scope, "workspace", StringComparison.OrdinalIgnoreCase);
+        var scope = item.Scope switch { "user" => "个人", "workspace" => "工作区", _ => item.Scope };
+        var workspacePath = string.IsNullOrWhiteSpace(item.Workspace) ? null : item.Workspace.Trim();
+        var isOtherWorkspace = isWorkspace && workspacePath is not null && !item.IsActive &&
+            !WorkspaceCatalog.PathComparer.Equals(
+                WorkspaceCatalog.NormalizePath(workspacePath),
+                WorkspaceCatalog.NormalizePath(Model.Workspace));
+
+        var body = new List<Node>
+        {
+            ExpandableTextBlock("memory/" + item.ArtifactId, item.Value, "128px")
+        };
+        if (workspacePath is not null)
+            body.Add(FactLine("工作区", workspacePath, mono: true));
+        if (!item.IsActive)
+        {
+            var reason = string.IsNullOrWhiteSpace(item.InactiveReason) ? "当前未生效" : item.InactiveReason.Trim();
+            body.Add(Note($"未生效原因：{reason}"));
+        }
+
+        var actions = new List<Node>
+        {
+            BadgePill(scope),
+            BadgePill(item.IsActive ? "已生效" : "未生效", item.IsActive ? BadgeVariant.Success : BadgeVariant.Warning)
+        };
+        if (isOtherWorkspace)
+            actions.Add(BadgePill("其他工作区", BadgeVariant.Warning));
+        var subject = $"{item.Key} · {scope}";
+        var confirmDescription = isOtherWorkspace
+            ? $"将对其他工作区（{workspacePath}）的「{subject}」执行此操作。确认后立即生效。"
+            : null;
+        actions.Add(Confirm(item.ArtifactId, "停用", () =>
+            Send(new DeleteMemoryCommand { RequestId = Id(), ArtifactId = item.ArtifactId, Workspace = Model.Workspace }),
+            danger: true, subject: subject, description: confirmDescription));
+
+        body.Add(Row([.. actions]));
+        var card = Block(item.Key, [.. body]);
+        card.Key = item.ArtifactId;
+        return card;
     }
 
     private void SaveMemory(bool local)
     {
         if (Get("memory-key") == "" || Get("memory-value") == "") { Status("请填写名称和内容"); return; }
         Send(new SaveMemoryCommand { RequestId = Id(), Key = Get("memory-key"), Value = Get("memory-value"),
-            Scope = local ? "workspace" : "user", Workspace = Model.Workspace });
+            Scope = local ? "workspace" : "user", Workspace = Model.Workspace }, DraftKind.Memory);
     }
 
     private void LoadProvider(ProviderConfigSnapshot config)

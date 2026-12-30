@@ -320,7 +320,8 @@ public sealed partial class ManagementPage
         if (Get("mcp-name") == "" || target == "" || (transport == "sse" &&
             (!Uri.TryCreate(target, UriKind.Absolute, out var url) || url.Scheme is not ("https" or "http"))))
         { Status("请填写名称和有效的命令或服务地址"); return; }
-        Send(new SaveMcpServerCommand { RequestId = Id(), Server = new("", Get("mcp-name"), transport, target) });
+        Send(new SaveMcpServerCommand { RequestId = Id(), Server = new("", Get("mcp-name"), transport, target) },
+            DraftKind.Mcp, transport);
     }
 
     private void Inspect(string spec, string? registry)
@@ -411,10 +412,11 @@ public sealed partial class ManagementPage
         }
 
         var urls = indexes.Select(x => x.Url).ToArray();
-        void SetIndexes(IEnumerable<string> values)
+        void SetIndexes(IEnumerable<string> values, bool clearDraft = false)
         {
             _results = null;
-            Send(new SetDshMarketIndexesCommand { RequestId = Id(), Urls = values.Distinct().ToArray() });
+            Send(new SetDshMarketIndexesCommand { RequestId = Id(), Urls = values.Distinct().ToArray() },
+                clearDraft ? DraftKind.MarketIndex : null);
         }
         void Search(string url, int offset = 0, bool refresh = false) => Send(new SearchDshMarketCommand
         {
@@ -431,7 +433,7 @@ public sealed partial class ManagementPage
             Row(IconBtn(DesktopIcons.CirclePlus, "添加索引", () =>
             {
                 if (Get("index-url") == "") { Status("请填写索引地址"); return; }
-                SetIndexes(urls.Append(Get("index-url")));
+                SetIndexes(urls.Append(Get("index-url")), clearDraft: true);
             }, "add-index", disabled: Busy)),
             Field("market-query", "关键词")
         };
