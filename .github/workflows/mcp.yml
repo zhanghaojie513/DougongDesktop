@@ -1,0 +1,21 @@
+name: MCP draft reproduction
+on:
+  push:
+    branches: ['verify/mcp-probe-*']
+permissions:
+  contents: read
+jobs:
+  repro:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: dotnet run -c Release --project tests/DougongDesktop.AwA.Headless.Checks

@@ -16,6 +16,7 @@ using StreamMark.Core.Parsing;
 using StreamMark.Core.Model;
 using StreamMark.Mermaid;
 
+bool tracingMcp = false;
 VoiceCaptureChecks.Run();
 if (args.Contains("--voice-capture-only")) return;
 
@@ -1846,12 +1847,21 @@ Check(commands.Last() is InstallDshBundleCommand { Registry: "https://example.te
     "Install lost the inspected identity");
 Reply(new CommandFailedEvent { Sequence = 32, RequestId = commands.Last().RequestId, Reason = CommandFailureReason.Failed, Message = "安装失败" });
 Check(HasText("安装失败"), "Plugin install failure missing");
+int lost = 0;
+for(int round=0;round<64;round++){
+if(round>0) {
+ window.Resize(options.Size,1); Frame(); Press("admin-Permissions");
+ Reply(new PermissionPresetListedEvent { Sequence=30, RequestId=commands.Last().RequestId, State=new("default","默认",[]) });
+}
+Console.WriteLine($"round {round}");
 Press("admin-Mcp");
 Reply(new McpServersListedEvent { Sequence = 33, RequestId = commands.Last().RequestId, Servers = [new("m", "测试连接器", "stdio", "example")] });
 window.Resize(new Size(640, 480), 1);
 Frame();
 CheckResultVisible("mcp-add");
+tracingMcp = true;
 CancelTarget("测试连接器 · m");
+if(round>=32) Thread.Sleep((round-32)*6);
 Fill("mcp-name", "文档");
 Fill("mcp-target", "example");
 Press("mcp-transport-stdio");
@@ -1859,10 +1869,14 @@ Press("mcp-transport-sse");
 Fill("mcp-target", "https://example.test");
 Press("mcp-transport-stdio");
 Press("mcp-add");
-Check(commands.Last() is SaveMcpServerCommand { Server.CommandOrUrl: "example" }, "Transport switch lost or mixed MCP drafts");
-Reply(new McpServersListedEvent { Sequence = 34, RequestId = commands.Last().RequestId, Servers = [new("m", "测试连接器", "stdio", "example")] });
-window.Resize(options.Size, 1);
-Frame();
+
+tracingMcp = false;
+var last=commands.Last();
+Console.WriteLine($"RESULT {last.GetType().Name} {((last as SaveMcpServerCommand)?.Server)}");
+if (last is not SaveMcpServerCommand { Server.CommandOrUrl:"example" }) lost++;
+}
+Console.WriteLine($"TOTAL lost {lost}");
+if(lost>=0)return;
 Press("mcp-toggle");
 Check(commands.Last() is SaveMcpServerCommand { Server: { Id: "m", Enabled: false } }, "Connector toggle failed");
 Press("admin-BuiltIns");
@@ -5106,11 +5120,14 @@ void Click(Element element, PointerButtons button = PointerButtons.Left)
     }
     Check(rect.Y >= 0 && rect.Bottom <= options.Size.Height, $"Click target outside viewport: {rect} (viewport {host.Root.ViewportSize})");
     var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+    var hit=tracingMcp ? host.Root.Input.HitTester?.HitTest(center) : null;
+    var goodHit=hit!=null && Elements(element).Contains(hit);
     window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, center,
         button, button, KeyModifiers.None, TimeSpan.Zero));
     window.SendPointer(new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1, center,
         button, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(1)));
     Frame();
+    if(tracingMcp) Console.WriteLine($"click {element.Id} {element.TextContent} y={center.Y} hit={goodHit}:{hit?.Id}/{hit?.Role} scrolling={element.GetScrollContainer()?.IsScrolling} focus={host.Root.FocusManager.FocusedElement?.Id} values={string.Join(",",Elements(host.Root.RootElement).OfType<InputElement>().Where(e=>e.Id=="mcp-name"||e.Id=="mcp-target").Select(e=> e.Value))}");
 }
 
 Color ProbeBackground()
