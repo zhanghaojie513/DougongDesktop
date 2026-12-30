@@ -2946,7 +2946,7 @@ internal static class ToolChecks
                     return $"PtcExecutorTool 未拦截 VM/Permission 逃逸读取 /etc/passwd：{ptcEscape.Content.GetRawText()}";
             }
 
-            // 13. SDK 0.3.0-alpha.3 agent-plugin.v1 运行时加载、HarnessHostActivationGate 审批激活、防遮蔽宿主工具、拦截器/动态上下文/完成检查及回滚验证
+            // 13. SDK 0.3.0-alpha.4 agent-plugin.v1 运行时加载、HarnessHostActivationGate 审批激活、防遮蔽宿主工具、拦截器/动态上下文/完成检查及回滚验证
             var harnessCheckError = await VerifyHarnessAgentPluginRuntimeAndGateAsync(Path.Combine(tmpRoot, "harness-plugin-e2e"));
             if (harnessCheckError is not null)
                 return harnessCheckError;
