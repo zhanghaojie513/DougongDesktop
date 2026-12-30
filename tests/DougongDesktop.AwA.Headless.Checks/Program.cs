@@ -327,6 +327,15 @@ void CheckHome()
     var input = Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First();
     input.SetText("首页草稿");
     Frame();
+    input.FocusInput();
+    window.HeadlessTextInput.Compose("shou");
+    Frame();
+    Check(host.Root.FocusManager.FocusedElement is InputElement { IsComposing: true }, "Home IME missing");
+    window.TypeKey(PhysicalKey.NumpadEnter, KeyModifiers.None);
+    Frame();
+    Check(!model.Opening && !sent.OfType<CreateSessionCommand>().Any(), "IME started a session on numpad Enter");
+    window.HeadlessTextInput.CancelComposition();
+    Frame();
     var home = model.DraftTarget;
     Check(home.Draft == "首页草稿" && model.ImportAttachments(home, [heartbeat]), "Home typing or attachment failed");
     model.ChooseWorkspace(monitorFolder);
@@ -932,6 +941,14 @@ Check(HasText("松开即可"), "Dock lost drag prompt");
 window.SendDragLeave();
 Frame();
 Check(!HasText("松开即可") && workspace.Current!.DraftAttachments.Count == 0, "Cancelled drag changed draft");
+var uriOnly = new DataTransfer();
+uriOnly.Custom["text/uri-list"] = System.Text.Encoding.UTF8.GetBytes(
+    $"# comment\r\nhttps://example.test/a\r\nfile:///\r\n{new Uri(dropFile).AbsoluteUri}\r\n");
+Check(window.SendDragEnter(uriOnly, middle) == DragDropEffects.Copy &&
+    window.SendDrop(uriOnly, middle) == DragDropEffects.Copy, "URI-list only drop rejected");
+Frame();
+Check(workspace.Current!.DraftAttachments.SequenceEqual([dropFile]), "URI-list path or filtering failed");
+Press("attachment-remove");
 var x11Offer = new DataTransfer();
 x11Offer.Custom["text/uri-list"] = [];
 Check(window.SendDragEnter(x11Offer, middle) == DragDropEffects.Copy, "X11 format-only offer refused");
@@ -956,6 +973,16 @@ platform.HeadlessStorageProvider.EnqueueOpenFiles(HeadlessStorageFile.FromTempPa
 Press("attachment-pick");
 Frame();
 Check(HasText("1 个项目没有可用") && workspace.Current.DraftAttachments.SequenceEqual([dropFile, pickedFile]), "Multi-file picker lost or duplicated paths");
+Check(host.Root.FocusManager.FocusedElement is InputElement pickerInput &&
+    Owners(pickerInput).OfType<ChatComposer>().Any(), "Picker did not restore composer focus");
+window.HeadlessTextInput.Compose("pin");
+Frame();
+Check(host.Root.FocusManager.FocusedElement is InputElement { IsComposing: true }, "Composer IME missing");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
+Frame();
+Check(!commands.OfType<StartTurnCommand>().Any(), "IME Enter sent an incomplete message");
+window.HeadlessTextInput.CancelComposition();
+Frame();
 Press("attachment-remove");
 Check(workspace.Current.DraftAttachments.SequenceEqual([pickedFile]), "Wrong attachment removed");
 var folderTransfer = new DataTransfer { Uris = [new Uri(dropFolder), new Uri("https://example.org")] };

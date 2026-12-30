@@ -268,10 +268,26 @@ public partial class ConversationWorkspacePage
 
     private void OnShortcut(KeyEvent e)
     {
-        if (_palette.Peek() || e.DefaultPrevented || e.IsRepeat || HasBlockingOverlay) return;
+        if (_palette.Peek() || e.DefaultPrevented || HasBlockingOverlay) return;
         var focus = Root?.FocusManager.FocusedElement;
-        if (focus is InputElement { IsComposing: true }) return;
         var key = e.PhysicalKey;
+        if (focus is InputElement { IsComposing: true } composing)
+        {
+            if (key is PhysicalKey.Enter or PhysicalKey.NumpadEnter)
+            {
+                for (Component? owner = composing.Owner; owner is not null; owner = owner.ParentComponent)
+                {
+                    if (owner is AwA.Arc.ChatComposer)
+                    {
+                        e.PreventDefault();
+                        e.StopPropagation();
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        if (e.IsRepeat) return;
         var primary = AwA.Arc.ArcPlatformShortcuts.PrimaryModifier();
         if (WorkspaceActionsAvailable && e.Modifiers == KeyModifiers.None &&
             (DecisionShortcut(key, focus) || NavigateResults(key)))
