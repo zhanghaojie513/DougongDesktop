@@ -26,9 +26,9 @@ public partial class ConversationWorkspacePage
             switch (action)
             {
                 case DiskAction.Terminal when directory && _dock != null:
-                    DockVisible = true;
-                    SaveVisibility();
+                    SetDock(true);
                     _dock.OpenTerminal(path);
+                    _notices.Dismiss("workspace");
                     break;
                 case DiskAction.Reveal:
                     LaunchDiskAction(() => Desktop.Reveal(path, directory));

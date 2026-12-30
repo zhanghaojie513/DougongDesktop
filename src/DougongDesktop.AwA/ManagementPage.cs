@@ -11,6 +11,7 @@ public sealed partial class ManagementPage : Component
     public ArcExtensionHost Extensions { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;
     public DesktopPreferences Preferences { get; set; } = null!;
+    private bool _revealSection;
     private readonly Ref<Element> _backButton = new();
     public DougongDesktop.App.Services.WorkspaceDesktop Desktop { get; set; } = null!;
     public string? SettingsRoute { get; set; }
@@ -218,6 +219,7 @@ public sealed partial class ManagementPage : Component
         if (_section != Section.Fleet || section != Section.Fleet) ResetFleet();
         ResetTrajectory();
         _section = section;
+        _revealSection = true;
         _collapsedGroups.Remove(GroupTitleFor(section));
         _expandedBlocks.Clear();
         _data = null;
@@ -400,8 +402,10 @@ public sealed partial class ManagementPage : Component
         var chromeRev = _version.Value;
         DiagnosticNavBuildCount++;
         var back = Btn("返回会话", RequestClose, "admin-back");
+        back.Variant = ButtonVariant.Ghost;
+        back.Children = [Glyph(DesktopIcons.ArrowLeft), new Text("返回会话")];
         back.Ref = _backButton;
-        var nav = new List<Node> { back };
+        var nav = new List<Node>();
         void Group(string title, params Section[] sections)
         {
             var containsActive = Array.IndexOf(sections, _section) >= 0;
@@ -416,7 +420,7 @@ public sealed partial class ManagementPage : Component
                 Class = "dg-admin-nav-group",
                 Variant = ButtonVariant.Ghost,
                 Rest = groupRest,
-                Children = [new Text((collapsed ? "▸ " : "▾ ") + title)],
+                Children = [Glyph(collapsed ? DesktopIcons.ChevronRight : DesktopIcons.ChevronDown), new Text(title)],
                 OnClick = _ =>
                 {
                     if (containsActive) return;
@@ -428,11 +432,29 @@ public sealed partial class ManagementPage : Component
             foreach (var section in sections)
             {
                 var target = section;
-                nav.Add(SelectedBtn(Titles[(int)target], () =>
+                var link = SelectedBtn(Titles[(int)target], () =>
                 {
                     if (target == _section) return;
                     GuardUnsaved("切换页面将放弃当前未保存的修改。", () => Open(target));
-                }, $"admin-{target}", target == _section, nav: true));
+                }, $"admin-{target}", target == _section, nav: true);
+                if (target == _section && _revealSection)
+                {
+                    _revealSection = false;
+                    var active = new Ref<Element>();
+                    link.Ref = active;
+                    Root?.RequestAfterLayout(() =>
+                    {
+                        if (!IsMounted || target != _section || active.Current is not { } item ||
+                            item.GetScrollContainer() is not { Element: { } owner } scroll) return;
+                        var row = item.GetBoundingClientRect();
+                        var bounds = owner.GetBoundingClientRect();
+                        if (row.Top < bounds.Top || row.Bottom > bounds.Bottom)
+                            _ = scroll.ScrollTo(0, scroll.OffsetY + row.Top - bounds.Top -
+                                (bounds.Height - row.Height) / 2, ScrollAnimation.Instant);
+                    });
+                }
+                link.Children = [Glyph(SectionIcon(target)), new Text(Titles[(int)target])];
+                nav.Add(link);
             }
         }
         Group("通用", Section.Appearance, Section.Notifications, Section.Memories);
@@ -441,7 +463,8 @@ public sealed partial class ManagementPage : Component
         Group("插件管理", Section.Installed, Section.Market, Section.BuiltIns, Section.Mcp, Section.Packages);
         Group("运行监控", Section.Harness, Section.Fleet, Section.Trajectory, Section.Sessions);
         Group("协作与自动化", Section.Handoffs, Section.Decisions, Section.Jobs, Section.Agents, Section.Automation);
-        var navBar = Box("dg-admin-nav", [..nav]);
+        var links = Box("dg-admin-links", [..nav]);
+        var navBar = Box("dg-admin-nav", back, links);
         navBar.Role = Role.Navigation;
         navBar.AriaLabel = "设置与管理导航";
         var mainChildren = new List<Node>
@@ -474,7 +497,7 @@ public sealed partial class ManagementPage : Component
                 [
                     new DialogContent
                     {
-                        CloseLabel = "取消",
+                        Class = "dg-dialog", CloseLabel = "取消",
                         RenderBody = () => new Fragment
                         {
                             Children =
@@ -512,7 +535,7 @@ public sealed partial class ManagementPage : Component
                 [
                     new DialogContent
                     {
-                        CloseLabel = "取消",
+                        Class = "dg-dialog", CloseLabel = "取消",
                         RenderBody = () => new Fragment
                         {
                             Children =
@@ -562,9 +585,6 @@ public sealed partial class ManagementPage : Component
         {
             BuildSectionPlaceholder(content);
         }
-        if (_section == Section.Providers)
-            content.Insert(0, Btn("打开配置文件", OpenProviderFile, "admin-open-config",
-                disabled: Preferences.ProviderConfigPath == null || _openingConfig, loading: _openingConfig));
         if (_installing is { } targetInstall)
             content.Insert(0, Btn(_cancellingInstall ? "正在取消安装…" : "取消安装", () =>
             {
@@ -573,7 +593,10 @@ public sealed partial class ManagementPage : Component
                 RefreshContent();
                 Model.RequestManagement(new CancelDshInstallCommand { RequestId = Id(), TargetRequestId = targetInstall });
             }, "admin-cancel-install", disabled: _cancellingInstall, loading: _cancellingInstall));
-        return Box("dg-admin-scroll", Box("dg-admin-stack", [..content]));
+        // A new section starts at the top. Keep scroll position on in-section updates.
+        var scroll = Box("dg-admin-scroll", Box("dg-admin-stack", [..content]));
+        scroll.Key = _section.ToString();
+        return scroll;
     }
 
     private Node BuildPageHeader()
@@ -590,6 +613,9 @@ public sealed partial class ManagementPage : Component
         var actions = new List<Node>();
         if (!Model.Connected)
             actions.Add(new Badge { Variant = BadgeVariant.Danger, Children = [new Text("未连接")] });
+        if (_section == Section.Providers)
+            actions.Add(Btn("打开配置文件", OpenProviderFile, "admin-open-config",
+                disabled: Preferences.ProviderConfigPath == null || _openingConfig, loading: _openingConfig));
         actions.Add(Btn("刷新", () => GuardUnsaved("刷新将放弃未保存的修改。", () => Open(_section)),
             "admin-refresh", disabled: Busy || Model.Opening, loading: Busy, ariaLabel: "刷新当前页面"));
         return Box("dg-admin-header", titleBlock, Box("dg-admin-row", [..actions]));
@@ -696,6 +722,37 @@ public sealed partial class ManagementPage : Component
         };
         return Box("dg-expand-block", contentNode, toggle);
     }
+
+    private static AwAUI.UI.Icon Glyph(AwAUI.Svg.SvgDocument icon) =>
+        new() { Document = icon, Size = DesktopIcons.ActionSize };
+
+    private static AwAUI.Svg.SvgDocument SectionIcon(Section section) => section switch
+    {
+        Section.Appearance => DesktopIcons.Palette,
+        Section.Notifications => DesktopIcons.Bell,
+        Section.Memories => DesktopIcons.Database,
+        Section.Providers => DesktopIcons.Cpu,
+        Section.Presets => DesktopIcons.User,
+        Section.Subagent => DesktopIcons.SlidersHorizontal,
+        Section.Permissions => DesktopIcons.Key,
+        Section.Voice => DesktopIcons.Volume2,
+        Section.ComputerUse => DesktopIcons.ShieldCheck,
+        Section.Installed => DesktopIcons.Package,
+        Section.Market => DesktopIcons.Globe,
+        Section.BuiltIns => DesktopIcons.Layers,
+        Section.Mcp => DesktopIcons.Server,
+        Section.Packages => DesktopIcons.HardDrive,
+        Section.Harness => DesktopIcons.Gauge,
+        Section.Fleet => DesktopIcons.Users,
+        Section.Trajectory => DesktopIcons.ChartLine,
+        Section.Sessions => DesktopIcons.MessageSquare,
+        Section.Handoffs => DesktopIcons.GitBranch,
+        Section.Decisions => DesktopIcons.Flag,
+        Section.Jobs => DesktopIcons.Activity,
+        Section.Agents => DesktopIcons.Brain,
+        Section.Automation => DesktopIcons.Calendar,
+        _ => DesktopIcons.Settings
+    };
 
     private static Div Box(string css, params Node[] children) => new() { Class = css, Children = [.. children] };
     private static Div Row(params Node[] children) => Box("dg-admin-row", children);

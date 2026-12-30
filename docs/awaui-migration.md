@@ -332,7 +332,7 @@ bash scripts/run-awaui-macos.sh --probe
 bash scripts/run-awaui-macos.sh --task-context "$SESSION_ID" "$WORKSPACE"
 ```
 
-在任一命令尾部追加 `--software` 可用软件渲染，追加 `--devtools` 可自动打开开发工具。
+在任一命令尾部追加 `--software` 可用软件渲染，追加 `--devtools` 可自动打开开发工具。Linux X11 在没有可枚举的 `/dev/dri/renderD*` 设备时默认使用软件渲染，避免 WebKitGTK 初始化后桌面 GLES 上下文失效。可用 `--gpu` 显式尝试 GPU 渲染，同时传入两者时以 `--software` 为准。该选项控制桌面绘制，网页仍由 WebKitGTK 承载。
 
 ### 会话管理
 

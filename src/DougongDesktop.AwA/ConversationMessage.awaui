@@ -5,7 +5,9 @@
     <div class="user">
         <text class="body">@user.Text</text>
         <div class="message-actions">
-            <Button Class="branch-user" Variant="ButtonVariant.Ghost" Disabled="@(!CanBranch)" @onclick="BranchHere">从此消息分叉</Button>
+            <text class="muted">@user.At.ToLocalTime().ToString("HH:mm")</text>
+            <Button Class="message-copy" Variant="ButtonVariant.Ghost" title="复制消息" aria-label="复制消息" @onclick="() => CopyText(user.Text)"><Icon Document="@DesktopIcons.Copy" Size="@DesktopIcons.ActionSize" /></Button>
+            <Button Class="branch-user" Variant="ButtonVariant.Ghost" Disabled="@(!CanBranch)" @onclick="BranchHere" title="从此消息分叉" aria-label="从此消息分叉"><Icon Document="@DesktopIcons.GitBranch" Size="@DesktopIcons.ActionSize" /></Button>
         </div>
         @if (user.Attachments is { Count: > 0 })
         {
@@ -20,13 +22,15 @@ else if (Item is AssistantMessageItem assistant)
         @if (!assistant.IsStreaming)
         {
             <div class="message-actions">
-                <Button Class="branch-assistant" Variant="ButtonVariant.Ghost" Disabled="@(!CanBranch)" @onclick="BranchHere">从此消息分叉</Button>
+                <Button Class="message-copy" Variant="ButtonVariant.Ghost" title="复制消息" aria-label="复制消息" @onclick="() => CopyText(assistant.Text)"><Icon Document="@DesktopIcons.Copy" Size="@DesktopIcons.ActionSize" /></Button>
                 @if (ReadAloudEnabled && !string.IsNullOrWhiteSpace(assistant.Text))
                 {
-                    <Button Class="message-speak" Variant="ButtonVariant.Ghost" aria-pressed="@(Speaking ? "true" : "false")" @onclick="() => ReadAloud(assistant)">@(Speaking ? "停止朗读" : "朗读")</Button>
+                    <Button Class="message-speak" Variant="ButtonVariant.Ghost" aria-pressed="@(Speaking ? "true" : "false")" @onclick="() => ReadAloud(assistant)" aria-label="@(Speaking ? "停止朗读" : "朗读")" title="@(Speaking ? "停止朗读" : "朗读")"><Icon Document="@(Speaking ? DesktopIcons.Square : DesktopIcons.Volume2)" Size="@DesktopIcons.ActionSize" /></Button>
                 }
-                <Button Class="feedback-up" Variant="ButtonVariant.Ghost" aria-pressed="@(Rated(FeedbackRating.Up) ? "true" : "false")" Disabled="@(!CanRate)" @onclick="Up">@UpLabel</Button>
-                <Button Class="feedback-down" Variant="ButtonVariant.Ghost" aria-pressed="@(Rated(FeedbackRating.Down) ? "true" : "false")" Disabled="@(!CanRate)" @onclick="Down">@DownLabel</Button>
+                <Button Class="feedback-up" Variant="ButtonVariant.Ghost" aria-pressed="@(Rated(FeedbackRating.Up) ? "true" : "false")" Disabled="@(!CanRate)" @onclick="Up" title="@UpLabel" aria-label="@UpLabel"><Icon Document="@DesktopIcons.ThumbsUp" Size="@DesktopIcons.ActionSize" /></Button>
+                <Button Class="feedback-down" Variant="ButtonVariant.Ghost" aria-pressed="@(Rated(FeedbackRating.Down) ? "true" : "false")" Disabled="@(!CanRate)" @onclick="Down" title="@DownLabel" aria-label="@DownLabel"><Icon Document="@DesktopIcons.ThumbsDown" Size="@DesktopIcons.ActionSize" /></Button>
+                <Button Class="branch-assistant" Variant="ButtonVariant.Ghost" Disabled="@(!CanBranch)" @onclick="BranchHere" title="从此消息分叉" aria-label="从此消息分叉"><Icon Document="@DesktopIcons.GitBranch" Size="@DesktopIcons.ActionSize" /></Button>
+                <text class="muted">@assistant.At.ToLocalTime().ToString("HH:mm")</text>
                 @if (Turn is { } turn)
                 {
                     <Button Class="turn-usage" Variant="ButtonVariant.Ghost" aria-expanded="@(ShowUsage ? "true" : "false")" @onclick="ToggleUsage">用量 @turn.EffectiveTotalTokens tok</Button>
@@ -113,6 +117,10 @@ else if (Skill is { } skill)
 else if (Item is DougongDesktop.Ipc.ToolCallItem tool)
 {
     <ToolCall Class="transcript-tool" DefaultExpanded="false" Item="@ProjectTool(tool)" Labels="@ToolCard.Labels" ManagedActions="true" />
+    @if (tool.Status == DougongDesktop.Ipc.ToolCallStatus.Failed && !string.IsNullOrWhiteSpace(tool.Diagnostic))
+    {
+        <text class="tool-failure">@tool.Diagnostic</text>
+    }
     @if (tool.Status == DougongDesktop.Ipc.ToolCallStatus.Unknown)
     {
         <div class="tool-notice">
@@ -138,12 +146,14 @@ else if (Item is NoticeItem notice)
 }
 
 <style>
-    .user { display: flex; flex-direction: column; gap: var(--dg-space-2); margin-left: 12%; padding: var(--dg-space-3) var(--dg-space-4); border: 1px solid var(--dg-border); border-radius: var(--arc-radius-surface); background-color: var(--dg-surface); }
-    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); }
-    .assistant { display: flex; flex-direction: column; padding: 0 var(--dg-space-1); }
+    .user { display: flex; flex-direction: column; align-items: flex-end; gap: var(--dg-space-1); min-width: 0; }
+    .user .body { max-width: var(--dg-user-width); padding: var(--dg-space-3) var(--dg-space-4); border-radius: var(--dg-radius-message); background-color: var(--dg-bubble); }
+    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); color: var(--dg-muted); }
+    .assistant { display: flex; flex-direction: column; min-width: 0; gap: var(--dg-space-2); }
     .detail { display: flex; flex-direction: column; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); border: 1px solid var(--dg-border); border-radius: var(--arc-radius-panel); }
+    .tool-failure { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--arc-danger); font-size: var(--arc-type-xs); margin: var(--dg-space-1) var(--dg-space-4) 0; }
     .tool-notice { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); margin-top: var(--dg-space-1); }
-    .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .body { font-size: var(--dg-body-size); white-space: pre-wrap; overflow-wrap: anywhere; }
     .muted { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
     .error { color: var(--arc-danger); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
 </style>
@@ -153,6 +163,7 @@ else if (Item is NoticeItem notice)
     public Action<AssistantMessageItem> ReadAloud { get; set; } = null!;
     public bool Speaking { get; set; }
     public ChatPresentationPolicy Policy { get; set; } = null!;
+    public Action<string> CopyText { get; set; } = null!;
     public ConversationItem Item { get; set; } = null!;
     public ConversationWorkspace Model { get; set; } = null!;
     private void BranchHere() => Model.BranchMessage(Session, Item);

@@ -13,17 +13,23 @@ public sealed class WorkspaceColumns : Component
     public bool Maximized { get; set; }
     public NodeList Children { get; set; } = [];
 
-    private readonly State<double> _viewport = new(0);
+    public double Width { get; set; }
+    public bool Rail { get; set; }
+    public bool Drawer { get; set; }
+    public bool MobileDock { get; set; }
     private readonly State<int> _revision = new(0);
     private double? _sidebar, _dock;
     private IDisposable? _pending;
-    private UIHost? _host;
 
     // This C# component receives fresh markup children from the workspace on each render.
     protected override bool PropsEqual(Component other) => false;
     protected override void AdoptProps(Component other)
     {
         var next = (WorkspaceColumns)other;
+        Width = next.Width;
+        Rail = next.Rail;
+        Drawer = next.Drawer;
+        MobileDock = next.MobileDock;
         Preferences = next.Preferences;
         Children = next.Children;
         ShowSidebar = next.ShowSidebar;
@@ -35,24 +41,10 @@ public sealed class WorkspaceColumns : Component
     {
         _sidebar = Preferences.SidebarWidth;
         _dock = Preferences.RightbarWidth;
-        _viewport.Value = Root?.ViewportSize.Width ?? 0;
-        _host = Root?.Host;
-        if (_host is not null) _host.FrameCompleted += Measure;
-    }
-
-    private void Measure(UIHost host)
-    {
-        var width = host.Root.ViewportSize.Width;
-        if (width > 0 && width != _viewport.Peek()) _viewport.Value = width;
     }
 
     protected override void OnUnmount()
     {
-        if (_host is not null)
-        {
-            _host.FrameCompleted -= Measure;
-            _host = null;
-        }
         if (_pending != null) Save();
     }
 
@@ -85,20 +77,25 @@ public sealed class WorkspaceColumns : Component
     protected override Node Build()
     {
         _ = _revision.Value;
-        var width = Math.Max(1, _viewport.Value > 0 ? _viewport.Value : Preferences.WindowWidth);
+        var width = Math.Max(1, Width > 0 ? Width : Preferences.WindowWidth);
         const double handle = 1;
         var rightHandle = ShowDock ? handle : 0;
         var preferred = Maximized ? width * Columns.RightbarMaxRatio : _dock ?? Columns.RightbarDefault(width);
-        var layout = Columns.Compute(width - (ShowSidebar ? handle : 0) - rightHandle,
-            ShowSidebar ? _sidebar ?? Columns.SidebarDefault : 0, ShowDock ? preferred : 0, collapsedWidth: 0);
+        var available = width - (ShowSidebar ? handle : 0) - rightHandle;
+        // A wide saved sidebar must not silently squeeze an open Dock to zero.
+        var maxSidebar = ShowDock ? Math.Min(Columns.SidebarMax, available - Columns.CenterMin - Columns.RightbarMin)
+            : Columns.SidebarMax;
+        var layout = Columns.Compute(available,
+            ShowSidebar ? Math.Min(_sidebar ?? Columns.SidebarDefault, maxSidebar) : 0,
+            ShowDock ? preferred : 0, collapsedWidth: Rail ? Columns.SidebarCollapsed : 0);
         var inner = Math.Max(1, width - layout.Sidebar - (ShowSidebar ? handle : 0));
-        var dock = layout.Rightbar;
+        var dock = MobileDock ? inner : layout.Rightbar;
         var activeRightHandle = dock > 0 ? handle : 0;
         var center = Math.Max(0, inner - dock - activeRightHandle);
         var maxDock = Math.Max(0, Math.Min(inner - Columns.CenterMin - activeRightHandle, width * Columns.RightbarMaxRatio));
 
-        var leftBounds = ShowSidebar
-            ? ClampRange(Columns.SidebarMin / width, Columns.SidebarMax / width, layout.Sidebar / width)
+        var leftBounds = Rail ? (Min: 0.0, Max: 0.95, Value: Columns.SidebarCollapsed / width) : ShowSidebar
+            ? ClampRange(Columns.SidebarMin / width, maxSidebar / width, layout.Sidebar / width)
             : (Min: 0.0, Max: 0.95, Value: 0.0);
 
         var rightBounds = dock == 0
@@ -108,9 +105,13 @@ public sealed class WorkspaceColumns : Component
                 (inner - Math.Min(Columns.RightbarMin, maxDock) - activeRightHandle) / inner,
                 center / inner);
 
+        var splitClass = MobileDock ? "dg-split dg-mobile-dock" :
+            dock == 0 ? "dg-split dg-right-hidden" : Maximized ? "dg-split dg-maximized" : "dg-split";
+        if (dock is > 0 and < 420) splitClass += " dg-narrow-dock";
+
         return new ResizablePanels
         {
-            Class = ShowSidebar ? "dg-split" : "dg-split dg-left-hidden",
+            Class = Drawer ? "dg-split dg-drawer" : Rail ? "dg-split dg-rail" : ShowSidebar ? "dg-split" : "dg-split dg-left-hidden",
             First = Children[0],
             InitialRatio = Math.Clamp(Columns.SidebarDefault / width, leftBounds.Min, leftBounds.Max),
             Ratio = leftBounds.Value,
@@ -119,7 +120,7 @@ public sealed class WorkspaceColumns : Component
             RatioChanged = ratio => { if (ShowSidebar) Resize(true, ratio * width); },
             Second = new ResizablePanels
             {
-                Class = dock == 0 ? "dg-split dg-right-hidden" : Maximized ? "dg-split dg-maximized" : "dg-split",
+                Class = splitClass,
                 First = Children[1], Second = Children[2],
                 InitialRatio = Math.Clamp((inner - Columns.RightbarDefault(width) - activeRightHandle) / inner, rightBounds.Min, rightBounds.Max),
                 Ratio = rightBounds.Value,
@@ -127,7 +128,7 @@ public sealed class WorkspaceColumns : Component
                 MaxRatio = rightBounds.Max,
                 RatioChanged = ratio =>
                 {
-                    if (dock > 0 && !Maximized) Resize(false, inner * (1 - ratio) - activeRightHandle);
+                    if (dock > 0 && !Maximized && !MobileDock) Resize(false, inner * (1 - ratio) - activeRightHandle);
                 }
             }
         };

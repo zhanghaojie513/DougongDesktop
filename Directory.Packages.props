@@ -15,6 +15,7 @@
     <PackageVersion Include="AwAUI.WebView.MacOS" Version="0.3.25" />
     <PackageVersion Include="AwAUI.WebView.Win32" Version="0.3.25" />
     <PackageVersion Include="AwAUI.WebView.Linux" Version="0.3.25" />
+    <PackageVersion Include="AwAUI.Icons.Lucide" Version="0.3.25" />
     <PackageVersion Include="AwAUI.UI" Version="0.3.25" />
     <PackageVersion Include="AwAUI.Desktop.Windows" Version="0.3.25" />
     <PackageVersion Include="AwAUI.Desktop.macOS" Version="0.3.25" />

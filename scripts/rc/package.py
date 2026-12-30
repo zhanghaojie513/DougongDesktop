@@ -1,4 +1,4 @@
-"""Build the current platform's self-contained RC in artifacts/rc2."""
+"""Build the current platform's self-contained RC in artifacts/rc3."""
 import os
 import platform
 import plistlib
@@ -9,11 +9,11 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[2]
-out = root / "artifacts/rc2"
+out = root / "artifacts/rc3"
 icons = root / "assets/brand/icons"
 ui = "DougongDesktop.AwA.Desktop"
 engine = "DougongDesktop.AgentHost"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 rid = {("Darwin", "arm64"): "osx-arm64", ("Windows", "AMD64"): "win-x64",
        ("Linux", "x86_64"): "linux-x64"}[platform.system(), platform.machine()]
 name = f"DougongDesktop-{version}-{rid}"
@@ -32,7 +32,7 @@ def publish(dest):
     clr = {"darwin": "libcoreclr.dylib", "win32": "coreclr.dll", "linux": "libcoreclr.so"}[sys.platform]
     if not (dest / (ui + exe)).is_file() or (dest / (ui + ".dll")).exists() or (dest / clr).exists():
         raise RuntimeError("Desktop UI is not a standalone native executable")
-    for file in [engine + exe, engine + ".dll", clr]:
+    for file in [engine + exe, engine + ".dll", clr, clr.replace("coreclr", "clrjit")]:
         if not (dest / "engine" / file).is_file():
             raise RuntimeError(f"Missing self-contained JIT engine file: {file}")
     for suffix in (".dbg", ".pdb", ".dSYM"):
@@ -53,7 +53,7 @@ def mac(stage):
     publish(contents / "MacOS")
     info = plistlib.loads((root / "src" / ui / "Packaging/Info.plist").read_bytes())
     info.update(CFBundleName="Dougong Desktop", CFBundleIconFile="Dougong.icns",
-                CFBundleVersion="102", CFBundleShortVersionString=version.split("-")[0])
+                CFBundleVersion="103", CFBundleShortVersionString=version.split("-")[0])
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     iconset = stage / "Dougong.iconset"
     iconset.mkdir()

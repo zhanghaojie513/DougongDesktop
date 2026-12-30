@@ -76,7 +76,7 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 
 | 插件生态 | 技术栈 | 能力范围 | 热加载与隔离机制 |
 |---|---|---|---|
-| **斗拱原生 `.nupkg` 全栈插件** | C# (`net11.0`) + `DougongDesktop.Framework` + 可选 AwAUI (`DougongDesktop.AwA.Extensions`) | 后端 `IDesktopAgentExtension`（C# `IAgentTool`、`ISystemPromptSection`、随包 `skills/*/SKILL.md` 与 `/slash` 命令）+ 前端 `IAwAUiExtension`（右栏 Tab / 主区面板 / 底条 / 浮层）+ `IContextMenuContributor` | 后端支持动态加载。RC2 的 NativeAOT UI 仅支持随宿主编译的托管界面，开发版 JIT UI 可动态加载 DLL |
+| **斗拱原生 `.nupkg` 全栈插件** | C# (`net11.0`) + `DougongDesktop.Framework` + 可选 AwAUI (`DougongDesktop.AwA.Extensions`) | 后端 `IDesktopAgentExtension`（C# `IAgentTool`、`ISystemPromptSection`、随包 `skills/*/SKILL.md` 与 `/slash` 命令）+ 前端 `IAwAUiExtension`（右栏 Tab / 主区面板 / 底条 / 浮层）+ `IContextMenuContributor` | 后端支持动态加载。RC3 的 NativeAOT UI 仅支持随宿主编译的托管界面，开发版 JIT UI 可动态加载 DLL |
 | **DSH 组合包插件** | Node ESM + Cordis 4 + 离线 React 19 WebView | 兼容 `dsh-context`、`dsh-image-gen` 等 DSH 插件包；内置 25+ 宿主服务（`tools` / `skills` / `systemPrompt` / `sessionProjections` / `sessions` / `sessionQuery` / `attachments` / `credentials` / `connection.fetch` / `webServer` / `storageDomain` 等）与全槽位 WebView 视图 | 独立 Node Sidecar 进程隔离；插件升级/卸载自动重启 Sidecar 清理模块图，支持插件市场搜索与一键安装 |
 
 ### 3. 高完成度桌面工作台体验
@@ -104,7 +104,7 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │  DougongDesktop.AwA.Desktop               AwAUI + AwA.Arc            │
-│  桌面 UI 进程 · RC2 NativeAOT · 会话、Dock、设置与插件管理            │
+│  桌面 UI 进程 · RC3 NativeAOT · 会话、Dock、设置与插件管理            │
 └──────────────────┬─────────────────────────────┬─────────────────────┘
                    │                             │
                    ▼                             ▼
@@ -148,7 +148,7 @@ UI 与 Agent SDK 之间由自持的 `DougongDesktop.Ipc` 强隔离。
 ### 环境要求
 
 - **.NET SDK `11.0.100`** 或更高版本（见 [global.json](global.json)）
-- **macOS / Windows / Linux**（RC2 使用 NativeAOT 桌面端和自包含 JIT 引擎，开发命令默认使用 JIT）
+- **macOS / Windows / Linux**（RC3 使用 NativeAOT 桌面端和自包含 JIT 引擎，开发命令默认使用 JIT）
 - **Node.js 20+ & `pnpm`**（可选，用于运行 DSH 生态插件 Sidecar 与 PTC 沙箱模式）
 
 ### 启动应用

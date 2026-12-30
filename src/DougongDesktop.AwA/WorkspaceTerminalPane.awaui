@@ -1,20 +1,32 @@
-<div id="dock-terminal" class="terminals">
+<div id="dock-terminal" class="terminal-pane">
     @if (Terminals.Paths.Skip(1).Any())
     {
-        <div class="directories">
+        <div class="terminal-dirs" role="tablist" aria-label="终端工作目录">
             @foreach (var path in Terminals.Paths)
             {
-                <Button @key="path" Class="terminal-directory" Variant="@(DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(path, Terminal.DirectoryPath) ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
-                        @onclick="() => Terminals.Select(path)">@path</Button>
+                var selected = DougongDesktop.Ui.Core.WorkspaceCatalog.PathComparer.Equals(path, Terminal.DirectoryPath);
+                <Button @key="path"
+                        Class="@(selected ? "terminal-directory terminal-directory-active" : "terminal-directory")"
+                        Size="ControlSize.Small"
+                        Variant="@(selected ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                        role="tab"
+                        aria-selected="@(selected ? "true" : "false")"
+                        title="@path"
+                        @onclick="() => Terminals.Select(path)">
+                    <Icon Document="@DesktopIcons.Folder" Size="@DesktopIcons.HintSize" />
+                    <text class="terminal-directory-name">@Terminals.DisplayName(path)</text>
+                </Button>
             }
         </div>
     }
     <WorkspaceTerminalSurface @key="Terminal.DirectoryPath" Terminal="@Terminal" />
 </div>
 <style>
-    .terminals { height: 100%; display: flex; flex-direction: column; }
-    .directories { display: flex; flex-direction: column; max-height: 100px; overflow-y: auto; }
-    .terminal-directory { justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; }
+    .terminal-pane { height: 100%; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background-color: var(--dg-background); }
+    .terminal-dirs { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--dg-space-1); padding: var(--dg-space-1) var(--dg-space-3); border-bottom: 1px solid var(--dg-border); background-color: var(--dg-subtle); overflow-x: auto; overflow-y: hidden; flex-shrink: 0; min-width: 0; }
+    #dock-terminal .terminal-directory { height: var(--dg-control-height); min-height: var(--dg-control-height); max-width: 176px; padding: 0 var(--dg-space-2); border-radius: var(--dg-radius-control); font-size: var(--arc-type-xs); gap: var(--dg-space-1); justify-content: flex-start; flex-shrink: 0; }
+    #dock-terminal .terminal-directory-active { color: var(--dg-selected); background-color: var(--dg-bubble); border-color: transparent; box-shadow: none; }
+    .terminal-directory-name { max-width: 136px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 @code {
     public WorkspaceTerminals Terminals { get; set; } = null!;

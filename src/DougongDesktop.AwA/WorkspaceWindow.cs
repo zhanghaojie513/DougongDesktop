@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using AwAUI;
 using AwAUI.Platform;
 using AwAUI.UI;
@@ -22,6 +23,32 @@ public static class WorkspaceWindow
         return options;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern int GetWindowRect(nint hwnd, out NativeRect rect);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern int GetClientRect(nint hwnd, out NativeRect rect);
+
+    // Win32 positions the outer frame but sizes the client area. Measure both
+    // at the current DPI so the caption and borders also fit above the taskbar.
+    private static Size FrameSize(WindowImpl window)
+    {
+        if (!OperatingSystem.IsWindows() ||
+            window.TryGetPlatformHandle() is not { HandleDescriptor: "HWND" } handle ||
+            GetWindowRect(handle.Handle, out var outer) == 0 || GetClientRect(handle.Handle, out var inner) == 0)
+            return default;
+
+        float Logical(int pixels) => (float)Math.Ceiling(Math.Max(0, pixels) / window.RenderScale);
+        return new Size(Logical(outer.Right - outer.Left - (inner.Right - inner.Left)),
+            Logical(outer.Bottom - outer.Top - (inner.Bottom - inner.Top)));
+    }
+
     // Start in normal state so the restore bounds can be corrected before maximizing.
     public static void Track(UIHost host, DesktopPreferences settings)
     {
@@ -34,13 +61,17 @@ public static class WorkspaceWindow
             var area = (screens.FromPoint(position) ?? screens.Primary).WorkingArea;
             if (area.Width >= 640 && area.Height >= 480)
             {
-                var fit = new Size(Math.Min(size.Width, area.Width), Math.Min(size.Height, area.Height));
+                var frame = FrameSize(window);
+                var availableWidth = area.Width - frame.Width;
+                var availableHeight = area.Height - frame.Height;
+                var fit = new Size(Math.Clamp(size.Width, 640, Math.Max(640, availableWidth)),
+                    Math.Clamp(size.Height, 480, Math.Max(480, availableHeight)));
                 if (fit != size) window.SetClientSize(fit);
                 size = fit;
                 if (movable)
                 {
-                    var clamped = new Point(Math.Clamp(position.X, area.X, area.Right - fit.Width),
-                        Math.Clamp(position.Y, area.Y, area.Bottom - fit.Height));
+                    var clamped = new Point(Math.Clamp(position.X, area.X, area.X + Math.Max(0, availableWidth - fit.Width)),
+                        Math.Clamp(position.Y, area.Y, area.Y + Math.Max(0, availableHeight - fit.Height)));
                     if (clamped != position) window.SetPosition(clamped);
                     position = clamped;
                 }

@@ -21,7 +21,7 @@ internal static class Program
         var app = new ProbeApp(args[0], args[1], settings.Load());
         using var builder = AwAppBuilder.Create()
             .UsePlatformWebView()
-            .UseGpuRenderer(true)
+            .UseGpuRenderer(PlatformWebView.PreferGpu(args))
             .ConfigureHost((host, _) => app.Start(host));
         using var extensions = app.Extensions;
         var exit = builder.RunApplication(app, []);
@@ -152,10 +152,25 @@ sealed class ProbeApp(string hostUrl, string fixture, DesktopPreferences setting
                         case 5 when Has("Dock Ready") && controller?.CanGoForward == true:
                             Press("browser-forward"); break;
                         case 6 when Has("Dock Next") && controller?.Source?.AbsolutePath == "/next":
-                            Console.WriteLine("PASS native Dock browser stop, redirect, title, back and forward");
-                            Passed = true;
-                            Console.WriteLine("AwAUI WEBVIEW: DSH rendering, theme, session, slots and unmount passed");
-                            ((DesktopApplicationLifetime)Lifetime!).Shutdown(0);
+                            // A title can arrive while the native view is still hidden at 1 × 1.
+                            var body = await controller.EvaluateScriptAsync("""
+                                (() => {
+                                  const el = document.querySelector('main')
+                                  const rect = el?.getBoundingClientRect()
+                                  return document.visibilityState === 'visible' && innerWidth > 1 && innerHeight > 1
+                                    && el?.innerText === '正文渲染测试 ABC 123' && rect.width > 0 && rect.height > 0
+                                    && rect.top >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth
+                                })()
+                                """).WaitAsync(TimeSpan.FromSeconds(3));
+                            if (!body.Succeeded || body.JsonResult != "true")
+                                throw new InvalidOperationException($" Body not visible: {body.ErrorMessage ?? body.JsonResult}");
+                            dispatcher.Post(() =>
+                            {
+                                Console.WriteLine("PASS native Dock browser stop, redirect, title, back, forward and visible body");
+                                Passed = true;
+                                Console.WriteLine("AwAUI WEBVIEW: DSH rendering, theme, session, slots and unmount passed");
+                                ((DesktopApplicationLifetime)Lifetime!).Shutdown(0);
+                            });
                             return;
                         default:
                             if (timer.Elapsed.TotalSeconds >= 8) throw new TimeoutException();

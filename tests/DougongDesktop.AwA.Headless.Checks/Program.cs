@@ -188,14 +188,17 @@ Click(Find(element => element.HasClass("probe-complete")));
 Check(!model.IsStreaming && markdown.Find("列表二") > 0, "Complete did not flush and render the remaining chunks");
 
 Click(Find(element => element.HasClass("probe-dark")));
+Check(window.Theme == WindowTheme.Dark, "Native frame did not switch to dark");
 Check(ProbeBackground() == Color.Parse("#141414"), $"Dark CSS token did not resolve: {ProbeBackground()} {Theme()} {model.Appearance}");
 Check(model.Appearance == ProbeAppearance.Dark && Theme() == "dark", $"Dark theme button failed: {model.Appearance} {Theme()} {Find(e => e.HasClass("probe-dark")).GetBoundingClientRect()}");
 Click(Find(element => element.HasClass("probe-light")));
+Check(window.Theme == WindowTheme.Light, "Native frame did not switch to light");
 Check(ProbeBackground() == Color.Parse("#ffffff"), "Light CSS token did not resolve");
 Check(model.Appearance == ProbeAppearance.Light && Theme() == "light", "Light theme button failed");
 platform.AppearancePreference.PrefersDark = true;
 Check(Theme() == "light", "Explicit light theme was overridden by the OS");
 Click(Find(element => element.HasClass("probe-system")));
+Check(window.Theme == WindowTheme.System, "Native frame did not release the appearance override");
 Check(Theme() == "dark", "System theme did not read the OS preference");
 platform.AppearancePreference.PrefersDark = false;
 Frame();
@@ -235,9 +238,17 @@ context.Apply(preview);
 Frame();
 Check(HasText("传输选择") && HasText("session:original@17") && HasText("41/8000"),
     "Evidence, provenance or budget did not render");
+window.Resize(new Size(320, 660), 1);
+Frame();
+CheckActionBounds(320, 660, "context-preview");
+var exclusion = Find(e => e.HasClass("context-exclude")).GetBoundingClientRect();
+Check(exclusion.Width >= 20 && exclusion.Left >= 0 && exclusion.Right <= 320,
+    $"Evidence action overflowed narrow panel: {exclusion}");
 Click(Find(element => element.HasClass("context-exclude")));
 Check(command is { ExcludedKeys: ["decision:transport@4"], Handoffs: [{ HandoffId: "review", Revision: 2 }] },
     "Excluding evidence did not preserve the association and exact revision");
+window.Resize(options.Size, 1);
+Frame();
 context.SetRunning(true, "turn-2");
 context.Apply(preview with { RequestId = command!.RequestId });
 Frame();
@@ -247,6 +258,149 @@ Frame();
 Check(HasText("传输选择") && HasText("turn-2"), "Current-turn evidence did not render");
 Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
 host.Root.Unmount();
+void CheckHome()
+{
+    var model = new ConversationWorkspace(monitorProfile);
+    var sent = new List<ClientCommand>();
+    model.Requested += sent.Add;
+    host.Mount(app.CreateWorkspaceView(model));
+    model.ConfigureConnection(true, "已连接");
+    Frame();
+    Check(!sent.OfType<CreateSessionCommand>().Any() && HasText("探索未至之境") &&
+        RightWidth() < 2 && ToggleLabel("显示右栏"), "Fresh launch must land on the composer without opening the Dock");
+    foreach (var (width, scale) in new (int, double)[]
+    {
+        (1440, 1), (1380, 1), (1280, 1), (1024, 1), (1024, 1.25), (1024, 1.5),
+        (1023, 1), (768, 1), (767, 1), (640, 2), (640, 1)
+    })
+    {
+        window.Resize(new Size(width, 480), scale);
+        Frame();
+        Frame();
+        var expected = width < 768 ? 0 : width < 1024 ? 56 : 280;
+        if (width >= 1024)
+        {
+            foreach (var (css, title) in new[] { ("workspace-new", "新会话"), ("open-settings", "设置") })
+            {
+                var button = Find(e => e.HasClass(css));
+                var label = Elements(button).First(e => e.TextContent == title);
+                var rect = label.GetBoundingClientRect();
+                Check(rect.Width >= title.Length * 11 && rect.Right <= LeftWidth() + 1,
+                    $"Sidebar label {title} truncated at {width} ×{scale}: {rect}");
+            }
+        }
+        var bar = Find(e => e.HasClass("toolbar")).GetBoundingClientRect();
+        var draft = Find(e => e.HasClass("home-composer")).GetBoundingClientRect();
+        Check(Math.Abs(LeftWidth() - expected) < 2 && RightWidth() < 2 && bar.Height == 52 &&
+            draft.Width > 300 && draft.Right <= width && draft.Bottom < 480, $"Home {width} ×{scale}: {Widths()}, {bar}, {draft}");
+        if (width is 1024 or 768)
+        {
+            Press("workspace-toggle-dock");
+            Frame();
+            var browser = Find(e => e.Role == Role.Tab && e.GetAttribute("data-pane-id") == "browser").GetBoundingClientRect();
+            var controls = Find(e => e.GetAttribute("data-slot") == "arc-dock-group-actions").GetBoundingClientRect();
+            Check(RightWidth() >= 299 && CenterWidth() >= 399 && browser.Width > 30 && browser.Right <= controls.X + 1,
+                $"Dock clipped browser at {width} ×{scale}: {browser}, {controls}, {Widths()}");
+            Tab("browser");
+            Check(Find(e => e.Id == "dock-browser").IsAttached, "Browser tab unreachable");
+            Tab("files");
+            Press("workspace-toggle-dock");
+        }
+    }
+    Press("workspace-toggle-sidebar");
+    Frame();
+    Check(Math.Abs(LeftWidth() - 280) < 2 && CenterWidth() > 635 &&
+        Find(e => e.HasClass("open-settings")).GetBoundingClientRect().Bottom <= 480, "Drawer failed " + Widths());
+    Press("drawer-close");
+    Press("workspace-toggle-dock");
+    Frame();
+    Check(RightWidth() > 635 && CenterWidth() < 2 && !app.Preferences.DockVisible, "Mobile Dock failed " + Widths());
+    Press("mobile-back");
+    Frame();
+    Check(RightWidth() < 2 && CenterWidth() > 635, "Mobile return failed " + Widths());
+    window.Resize(options.Size, 1);
+    Frame();
+    Frame();
+    var input = Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First();
+    input.SetText("首页草稿");
+    Frame();
+    var home = model.DraftTarget;
+    Check(home.Draft == "首页草稿" && model.ImportAttachments(home, [heartbeat]), "Home typing or attachment failed");
+    model.ChooseWorkspace(monitorFolder);
+    Frame();
+    Check(model.DraftTarget.Draft == "" && !model.ImportAttachments(home, [heartbeat]), "Draft crossed workspaces");
+    model.ChooseWorkspace(monitorProfile);
+    Frame();
+    input = Elements(host.Root.RootElement).SelectMany(Owners).OfType<ChatComposer>().First();
+    input.Send();
+    Frame();
+    var first = sent.OfType<CreateSessionCommand>().Single();
+    Check(!model.StartFromHome(home, "重复") && model.Opening, "Duplicate first submission");
+    model.TransportFailed(first, "创建失败");
+    Frame();
+    Check(input.Text == "首页草稿" && HasText("创建失败"), "Create failure lost input");
+    input.Send();
+    Frame();
+    var retry = sent.OfType<CreateSessionCommand>().Last();
+    Check(first != retry && model.Opening, "Home retry did not create a session");
+    var opened = new SessionOpenedEvent { Sequence = 2, RequestId = retry.RequestId,
+        Snapshot = new("home", "首页", monitorProfile, 2, [], false, "Test") };
+    model.Apply(opened with { RequestId = first.RequestId, Sequence = 1 });
+    Check(model.Current == null, "Late creation stole the home draft");
+    model.Apply(opened);
+    Frame();
+    var start = sent.OfType<StartTurnCommand>().Single();
+    Check(start.SessionId == "home" && start.Input == "首页草稿" && start.Attachments?.Single() == heartbeat,
+        "Home draft or attachments did not reach the created session");
+    model.TransportFailed(start, "发送失败");
+    Frame();
+    Check(model.Current?.Draft == "首页草稿" && model.Current.DraftAttachments.Single() == heartbeat, "Send failure lost draft");
+    model.Open("visual");
+    const string reply = "摘要 **Markdown**";
+    var time = DateTimeOffset.UtcNow;
+    var visual = OpenReply(sent.OfType<OpenSessionCommand>().Last(), "阅读项目说明", monitorProfile, 3);
+    model.Apply(visual with { Snapshot = visual.Snapshot with { Turns =
+        [new TurnSnapshot("visual-turn", time, TurnStatus.Completed,
+            [new UserMessageItem { Id = "user-body", At = time, Text = "阅读 README" },
+             new AssistantMessageItem { Id = "assistant-body", At = time, Text = reply }])] } });
+    Frame();
+    Frame();
+    var row = Find(e => e.GetAttribute("data-message") == "assistant-body");
+    var copy = Elements(row).Single(e => e.HasClass("message-copy"));
+    Check(copy.GetAttribute("aria-label") == "复制消息" && HasLabel("branch-assistant", "从此消息分叉") &&
+        HasLabel("attachment-pick", "添加附件") && HasLabel("conversation-latest", "跳到最新"),
+        "Icon buttons lost their accessible names");
+    foreach (var width in new[] { 1280, 1800, 1024, 640 })
+    {
+        window.Resize(new Size(width, 680), 1);
+        Frame();
+        Frame();
+        if (width == 1024) Press("workspace-toggle-dock");
+        var inputBox = Find(e => e.HasClass("input-box")).GetBoundingClientRect();
+        var messageBox = Elements(row).First(e => e.HasClass("assistant")).GetBoundingClientRect();
+        var center = Find(e => e.Id == "workspace-center").GetBoundingClientRect();
+        double expected = Math.Min(center.Width - 32, DougongDesktop.Ui.Core.ConversationMetrics.ContentWidth(center.Width));
+        Check(Math.Abs(inputBox.Width - expected) < 2 && Math.Abs(inputBox.X - messageBox.X) < 2 &&
+            Math.Abs(messageBox.Width - inputBox.Width) < 2, $"Misaligned reading column {width}: {messageBox}, {inputBox}, {expected}");
+        var buttons = Elements(Find(e => e.HasClass("composer-bar"))).Where(e => e.GetAttribute("data-slot") == "arc-button").ToArray();
+        Check(buttons.Length >= 9 && buttons.All(e =>
+        {
+            var box = e.GetBoundingClientRect();
+            return box.Width >= 27 && box.Height >= 27 && box.X >= inputBox.X && box.Right <= inputBox.Right + 1 &&
+                box.Y >= inputBox.Y && box.Bottom <= Math.Min(680, inputBox.Bottom) + 1;
+        }), $"Clipped composer actions at {width}: {inputBox}");
+        if (width == 1024) Press("workspace-toggle-dock");
+    }
+    window.Resize(options.Size, 1);
+    Frame();
+    Frame();
+    Click(copy);
+    Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult() == reply, "Copy must preserve raw Markdown");
+    Press("message-copy");
+    Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult() == "阅读 README", "Wrong user message copied");
+    host.Root.Unmount();
+}
+CheckHome();
 void CheckDecisionCards()
 {
     var clock = new ManualUIClock();
@@ -273,6 +427,7 @@ void CheckDecisionCards()
         Frame();
     }
     Open("decisions");
+    Press("workspace-toggle-dock");
     Check(HasText("深度求索中，用时 1 秒"), "Missing running snapshot timer");
     var session = model.Current!;
     session.Draft = "保留草稿";
@@ -298,11 +453,22 @@ void CheckDecisionCards()
     Check(!sent.OfType<RespondApprovalCommand>().Any() && HasText("请求已过期") && HasText("仅保存在本机") &&
         session.DecisionCount == 2, "Expired request was accepted or blocked the question");
     void Pick(string css, string text) => Click(Find(e => e.HasClass(css) && e.TextContent?.Contains(text) == true));
+    window.Resize(new Size(640, 480), 1);
+    Frame();
+    CheckActionBounds(640, 480, "question-option", "question-send", "question-cancel");
     Pick("question-option", "远程");
     Pick("question-option", "本机");
+    var selectedOption = Find(e => e.HasClass("question-option") && e.GetAttribute("aria-pressed") == "true");
+    Check(selectedOption.TextContent?.Contains("本机") == true && !selectedOption.TextContent.Contains('✓'),
+        "Selected option must expose its state independently of the label");
     Pick("question-tab", "格式");
     Pick("question-option", "文本");
     Pick("question-option", "表格");
+    Check(Elements(host.Root.RootElement).Count(e => e.HasClass("question-option") &&
+        e.GetAttribute("aria-pressed") == "true") == 2, "Multi-select lost an answer in the short window");
+    CheckActionBounds(640, 480, "question-send", "question-cancel");
+    window.Resize(options.Size, 1);
+    Frame();
     Fill("question-custom", "  补充  ");
     Open("other");
     clock.Advance(TimeSpan.FromSeconds(3));
@@ -361,6 +527,7 @@ void CheckDecisionCards()
     model.Delivered(sent.Last());
     model.Apply(approval with { Request = approval.Request with { RequestId = "deny", ExpiresAt = start.AddMinutes(1) } });
     Frame();
+    Press("toggle-query");
     Click(Find(e => e.Id == "session-query"));
     Key(PhysicalKey.Escape);
     var allow = Find(e => e.HasClass("allow-once"));
@@ -374,6 +541,28 @@ void CheckDecisionCards()
     Key(PhysicalKey.Escape);
     Check(sent.Last() is RespondApprovalCommand { Response.Decision: ApprovalDecision.Deny },
         "Escape on approval did not deny just this invocation");
+    model.Delivered(sent.Last());
+    var longArgs = "{" + new string(' ', 240) + "\"path\":\"review.md\"}";
+    model.Apply(approval with { Request = approval.Request with
+        { RequestId = "review", ArgumentsJson = longArgs, ExpiresAt = start.AddMinutes(1) } });
+    Frame();
+    Press("approval-expand-args");
+    Check(HasText("review.md") && HasText("收起参数"), "Approval lost the end of the original arguments");
+    Press("approval-expand-args");
+    var first = Find(e => e.HasClass("allow-once")).GetBoundingClientRect();
+    var last = Find(e => e.HasClass("deny-stop")).GetBoundingClientRect();
+    Check(first.Height >= 28 && Math.Abs(first.Top - last.Top) < 1 && last.Right <=
+        Find(e => e.HasClass("approval-card")).GetBoundingClientRect().Right, "Approval actions overflowed");
+    Press("allow-once");
+    var attempt = sent.Last();
+    model.Approve("review", ApprovalDecision.AllowForSession);
+    Check(!model.CanRespond && sent.Last() == attempt &&
+        attempt is RespondApprovalCommand { Response.Decision: ApprovalDecision.AllowOnce }, "Approval replayed or changed scope");
+    model.TransportFailed(attempt, "网络中断");
+    Frame();
+    Check(HasText("答复发送失败") && model.CanRespond, "Approval failure blocked retry");
+    Press("allow-session");
+    Check(sent.Last() is RespondApprovalCommand { Response.Decision: ApprovalDecision.AllowForSession }, "Approval retry ignored selected scope");
     model.Delivered(sent.Last());
     model.Apply(approval with { Request = approval.Request with { RequestId = "stop", ExpiresAt = start.AddMinutes(1) } });
     Frame();
@@ -486,6 +675,9 @@ var commands = new List<ClientCommand>();
 workspace.Requested += commands.Add;
 host.Mount(app.CreateWorkspaceView(workspace));
 Frame();
+bool ToggleLabel(string value) => Elements(host.Root.RootElement).Any(e =>
+    (e.HasClass("workspace-toggle-dock") || e.HasClass("workspace-toggle-sidebar")) && e.GetAttribute("aria-label") == value);
+
 app.AttachMenuBar(platform.GetService<NativeMenuBar>()!);
 Check(appMenu.FindItem("视图/命令面板")?.Gesture == "Meta+K" &&
     appMenu.FindItem("文件/打开工作区…")?.Gesture == "Meta+O" && !appMenu.InvokeItem("文件/新会话"),
@@ -565,6 +757,7 @@ window.Resize(options.Size, 1);
 Frame();
 Frame();
 Check(ReferenceEquals(wideEditor, FileEditor()) && FileEditor().ShowMinimap, "Resize replaced editor or lost minimap");
+CheckCompactDock("dock-files", "dock-file-editor", "dock-close-file", "dock-find", "dock-wrap", "dock-save-as");
 Press("dock-wrap");
 Check(FileEditor().WordWrap, "Word wrap was not applied");
 Press("dock-wrap");
@@ -744,7 +937,9 @@ Check(HasText("缓存读取 5") && HasText("输入 23"), "Turn token breakdown m
 Press("turn-usage");
 Press("session-usage");
 Check(HasText("累计输入 150") && HasText("估算上下文 80"), "Context estimate confused with measured usage");
-Press("session-usage");
+Press("usage-close");
+Check(!HasText("累计输入 150") && Find(e => e.HasClass("session-usage")).GetAttribute("aria-expanded") == "false",
+    "Usage details remained open after dismissal");
 Check(answerMarkdown.IsDocumentReady, "Assistant Markdown did not render the latest streaming payload");
 Check(!appMenu.InvokeItem("编辑/清空当前消息流"), "Menu allowed clearing while running");
 Check(!workspace.Compact(null), "Running turn allowed compaction");
@@ -814,7 +1009,15 @@ Check(HasText("队列已暂停") && !workspace.Current.Running, "Failed turn aut
 Press("queue-cancel");
 Check(workspace.Current.Queued.Count == 0 && !HasText("队列已暂停"), "Last cancellation left queue UI behind");
 Tab("plan");
-Check(HasText("检查方案"), "The native Dock plan pane did not show the active plan");
+Check(HasText("检查方案") && HasText("已完成 0 / 1"), "Plan progress did not match the current session");
+window.Resize(new Size(1024, 480), 1);
+Frame();
+var planPanel = Find(e => e.Id == "dock-plan").GetBoundingClientRect();
+var stepText = Find(e => e.TextContent == "检查方案").GetBoundingClientRect();
+Check(stepText.Width > 0 && stepText.Left >= planPanel.Left && stepText.Right <= planPanel.Right + 1,
+    $"Plan text escaped narrow Dock: {stepText} in {planPanel}");
+window.Resize(options.Size, 1);
+Frame();
 var delivery = new WorkspaceChangedEvent
 {
     Sequence = 20, SessionId = "first", Diff = "改动摘要", HasChanges = true,
@@ -835,6 +1038,11 @@ bool DeliveryExpanded(string path) => Elements(DeliveryItem(path)).Any(e => e.Ha
 Check(HasText("本回合交付 4 个文件（+2 / -2）") && HasText("只显示部分改动") &&
     !Elements(DeliveryItem("archive.bin")).Any(e => e.HasClass("delivery-preview") || e.HasClass("delivery-toggle") ||
         e.HasClass("delivery-compare")), "Delivery summary, truncation or deleted binary actions incorrect");
+window.Resize(new Size(640, 480), 1);
+Frame();
+CheckActionBounds(640, 480, "delivery-dismiss", "delivery-toggle");
+window.Resize(options.Size, 1);
+Frame();
 DeliveryAction("logic.cs", "toggle");
 Check(HasText("-old") && HasText("+new") && HasText("@@ -1 +1 @@") && workspace.Current!.Diff == null,
     "Inline delivery patch missing or opened Dock");
@@ -874,6 +1082,7 @@ DiffEditor MountedDiff() => Owners(Find(e => e.HasClass("dock-diff-editor"))).Of
 Check(MountedDiff() is { IsReadOnly: true, RenderSideBySide: false, HideUnchangedRegions: true, LanguageId: "csharp" } &&
     MountedDiff().OriginalText.StartsWith("old") && MountedDiff().ModifiedText.StartsWith("new") &&
     Find(e => e.HasClass("dock-diff-editor")).GetBoundingClientRect().Height > 180, "Read-only inline diff missing");
+CheckCompactDock("dock-changes", "dock-diff-editor", "diff-back", "diff-layout", "diff-next", "diff-patch");
 Press("diff-layout");
 Press("diff-collapse");
 Check(MountedDiff() is { RenderSideBySide: true, HideUnchangedRegions: false }, "Side-by-side or folding failed");
@@ -883,6 +1092,9 @@ Press("diff-next");
 Check(ModifiedEditor().GetPosition()?.LineNumber == 20, "Next did not reveal the second hunk");
 Press("diff-previous");
 Check(ModifiedEditor().GetPosition()?.LineNumber == 1, "Previous did not reveal the first hunk");
+Press("diff-copy");
+Check(host.Root.Input.Clipboard?.GetTextAsync().GetAwaiter().GetResult() == "@@ -1 +1 @@\n-old\n+new",
+    "Copy patch changed the unified diff");
 Press("diff-patch");
 Check(HasText("-old") && HasText("+new") && Find(e => e.HasClass("patch-header")).IsAttached, "Patch view lost hunks");
 Press("diff-back");
@@ -946,7 +1158,7 @@ workspace.Apply(delivery with { Sequence = 24, SessionId = "second", HasChanges 
 Frame();
 Check(!HasDelivery(), "Empty change set retained a stale card");
 Check(workspace.Current!.Queued.Count == 0 && !HasText("仅第一会话排队"), "Queue leaked across sessions");
-Check(workspace.Current!.DraftAttachments.Count == 0 && !HasText(dropFile), "Attachments leaked between sessions");
+Check(workspace.Current!.DraftAttachments.Count == 0 && !HasText(Path.GetFileName(dropFile)), "Attachments leaked between sessions");
 Check(!HasText("会话用量") && !HasText("用量 33 tok"), "Usage leaked across sessions");
 Check(!HasText("检查方案") && workspace.Current?.Id == "second", "The second session inherited the first plan");
 Reply(new SessionCompactedEvent { Sequence = 21, RequestId = backgroundCompact.RequestId, SessionId = "first",
@@ -975,17 +1187,19 @@ Press("queue-resume");
 Check(HasText("队首附件已移动") && !workspace.Current!.Running, "Missing queued file did not pause dispatch");
 File.WriteAllText(dropFile, "# restored");
 Press("queue-cancel");
-Check(workspace.Current!.DraftAttachments.SequenceEqual([dropFile]) && HasText(dropFile), "Attachments lost on session switch");
+Check(workspace.Current!.DraftAttachments.SequenceEqual([dropFile]) && HasText(Path.GetFileName(dropFile)), "Attachments lost on session switch");
 Press("attachment-remove");
 Check(HasText("第一会话无需压缩"), "Inactive compact result did not return with its session");
 Press("compact-dismiss");
 Tab("terminal");
+CheckCompactDock("dock-terminal", "terminal-surface", "dock-start-terminal");
 Check(Find(e => e.Id == "dock-terminal").IsAttached && HasText("启动终端"), "Terminal tab did not mount");
 Click(Find(e => e.HasClass("workspace-toggle-dock")));
-Check(HasText("显示右栏"), "Dock did not collapse");
+Check(ToggleLabel("显示右栏"), "Dock did not collapse");
 Click(Find(e => e.HasClass("workspace-toggle-dock")));
-Check(HasText("隐藏右栏") && HasText("启动终端"), "Dock did not restore the terminal tab");
+Check(ToggleLabel("隐藏右栏") && HasText("启动终端"), "Dock did not restore the terminal tab");
 Tab("browser");
+CheckCompactDock("dock-browser", null, "browser-back", "browser-forward", "browser-reload", "dock-browser-go");
 Click(Find(e => e.Id == "dock-browser-address"));
 window.TypeText("file:///private");
 Frame();
@@ -1007,6 +1221,8 @@ var config = new ProviderConfigSnapshot("https://example.test", "test-model", "o
     "local", 8, null, null, 128000, 8192, 1, 4, "test", [new("test", "https://example.test",
         "openai", "test-model", true, "local", null, "测试服务")]);
 Reply(new ProviderConfigEvent { Sequence = 23, RequestId = getProvider.RequestId, Config = config });
+Check(Elements(Find(e => e.HasClass("dg-admin-header"))).Any(e => e.HasClass("admin-open-config")) &&
+    Find(e => e.HasClass("admin-Providers")).GetAttribute("aria-current") == "page", "Missing provider header or navigation state");
 Check(HasText("测试服务") && HasText("密钥来源 · 本地配置") && HasText("上下文 128000 · 最大输出 8192"),
     "Saved provider, credential source or token limits missing");
 Fill("provider-model", "model-next");
@@ -1185,9 +1401,12 @@ Press("save-memory");
 Check(commands.Last() is SaveMemoryCommand { Scope: "user", Key: "style", Value: "concise" }, "Memory form failed");
 Press("admin-back");
 Check(workspace.Current?.Id == "first" && Find(e => e.Id == "dock-browser-address").IsAttached, "Settings lost workspace");
-Press("open-plugins");
+window.Resize(new Size(640, 480), 1);
+Frame();
+PaletteSearch("打开插件管理");
+Shortcut(PhysicalKey.Enter, KeyModifiers.None);
 Reply(new PermissionPresetListedEvent { Sequence = 26, RequestId = permissionId, State = new("test", "旧权限", []) });
-Check(!HasText("旧权限"), "Late settings reply replaced plugins");
+Check(!Elements(host.Root.RootElement).Any(e => !e.IsInert && e.TextContent == "旧权限") && Find(e => e.Id == "workspace-center").IsInert, "Late settings reply replaced plugins");
 var listBundles = commands.OfType<ListDshBundlesCommand>().Last();
 var environment = new DshEnvironmentStatus(true, "v22", true, "9", true, "/profile", "running", ClientHostUrl: "http://127.0.0.1:45678");
 var bundle = new DshBundleInfo("sample", "1.0", "测试组合包", null, null, null, true, true, "running", null, 1, 2, 0, [],
@@ -1195,7 +1414,14 @@ var bundle = new DshBundleInfo("sample", "1.0", "测试组合包", null, null, n
         new("conversation.view", "gallery", "会话画廊"), new("sidebar.panellist", "gallery", "重复入口"),
         new("sidebar.right.pane.tab", "tools", "工具面板")]);
 Reply(new DshBundlesListedEvent { Sequence = 27, RequestId = listBundles.RequestId, Environment = environment, Bundles = [bundle] });
-Check(HasText("测试组合包"), "DSH list did not render");
+Check(HasText("测试组合包") && HasText("插件运行环境") &&
+    Find(e => e.HasClass("admin-Installed")).GetAttribute("aria-current") == "page", "DSH list or selected plugin route missing");
+var installedLink = Find(e => e.HasClass("admin-Installed")).GetBoundingClientRect();
+Check(installedLink.Top >= Find(e => e.HasClass("admin-back")).GetBoundingClientRect().Bottom &&
+    installedLink.Bottom <= 480 && Find(e => e.HasClass("add-bundle")).GetBoundingClientRect().Bottom <= 480,
+    $"Narrow plugin navigation or installation action clipped: {installedLink}");
+window.Resize(options.Size, 1);
+Frame();
 bool HasSlot(string slot, string? session = null) => Elements(host.Root.RootElement).SelectMany(Owners).OfType<DshSlotView>()
     .Any(view => view.CurrentUrl?.Contains($"bundle=sample&slot={slot}&theme=dark") == true &&
         (session is null || view.CurrentUrl.Contains("sessionId=" + session)));
@@ -1311,6 +1537,7 @@ Press("client-tab");
 Reply(routeReply with { RequestId = commands.Last().RequestId });
 Check(HasText("当前会话 · 第一会话 · 3 轮"), "Native context tab lost the current session");
 Check(HasText("消息预览 · 5 条") && HasText("工具 1 次 · 推理 1 段") && HasText("工具调用 · 2 tok"), "Context composition missing");
+CheckNarrowActions("context", "context-refresh");
 var liveUsage = new UsageReportedEvent { Sequence = 29, SessionId = "first", EstimatedContextTokens = 120,
     ContextWindowTokens = 400, SystemPromptTokens = 8, ToolDefinitionTokens = 4,
     CumulativeInputTokens = 80, CumulativeOutputTokens = 20, CumulativeCacheReadTokens = 40 };
@@ -1654,6 +1881,7 @@ Check(!new DesktopPreferences(sandbox.Settings).Pinned.Contains("second") && wor
 ChooseContext(SecondRow(), "上移会话");
 Check(Find(e => e.HasClass("session-button")) == SecondRow() &&
     new DesktopPreferences(sandbox.Settings).ManualOrder.SequenceEqual(["second", "first"]), "Manual move failed");
+Press("toggle-query");
 Press("session-order");
 Check(Find(e => e.HasClass("session-button")) != SecondRow(), "Updated order was not restored");
 Press("session-order");
@@ -1689,7 +1917,7 @@ void PaletteSearch(string query)
 }
 Click(Find(e => e.Id == "session-query"));
 InvokeMenu("视图/切换右栏");
-Check(HasText("显示右栏"), "Menu failed to hide Dock");
+Check(ToggleLabel("显示右栏"), "Menu failed to hide Dock");
 InvokeMenu("视图/切换右栏");
 InvokeMenu("视图/设置…");
 Check(HasText("模型提供商"), "Settings menu did not navigate");
@@ -1706,8 +1934,35 @@ Press("admin-back");
 Check(host.Root.FocusManager.FocusedElement?.Id == "session-query", "Management restored a detached palette field");
 InvokeMenu("视图/命令面板");
 Check(PaletteVisible(), "Menu did not open palette");
+void CheckDialogLayout(string name)
+{
+    var dialog = Find(e => e.HasClass("dg-dialog"));
+    var rect = dialog.GetBoundingClientRect();
+    Check(rect.Left >= 0 && rect.Top >= 0 && rect.Right <= window.ClientSize.Width + 1 &&
+        rect.Bottom <= window.ClientSize.Height + 1, $"{name} outside the window: {rect}");
+    var scroll = dialog.GetScrollContainer();
+    Check(scroll?.Element != dialog || scroll.MaxOffset.X <= 1,
+        $"{name} scrolls horizontally: {scroll?.ContentSize} in {scroll?.ViewportSize}");
+}
+foreach (var scale in new[] { 1, 1.25, 1.5, 2 })
+{
+    window.Resize(new Size(640, 480), scale);
+    Frame();
+    CheckDialogLayout("Command palette");
+    for (int n = 0; n < 2; n++)
+    {
+        var selected = Find(e => e.HasClass("palette-current"));
+        var rect = selected.GetBoundingClientRect();
+        var body = Find(e => e.Id == "palette-results").GetBoundingClientRect();
+        Check(selected.GetAttribute("aria-selected") == "true" && rect.Top >= body.Top - 1 && rect.Bottom <= body.Bottom + 1 &&
+            body.Bottom <= 480 && rect.Height >= 28, "Palette selection clipped on a short display");
+        Shortcut(PhysicalKey.ArrowDown, KeyModifiers.None);
+    }
+}
+window.Resize(options.Size, 1);
+Frame();
 InvokeMenu("视图/切换侧边栏");
-Check(!HasText("显示侧栏"), "Menu leaked through modal");
+Check(!ToggleLabel("显示侧栏"), "Menu leaked through modal");
 Shortcut(PhysicalKey.Escape, KeyModifiers.None);
 PaletteSearch("no-such-command");
 Check(HasText("没有匹配的命令"), "Palette search was not focused");
@@ -1751,12 +2006,12 @@ Shortcut(PhysicalKey.Enter, KeyModifiers.None);
 Check(HasText("导出 ZIP"), "Export command did not open session export");
 Shortcut(PhysicalKey.Escape, KeyModifiers.None);
 Shortcut(PhysicalKey.KeyB, primary);
-Check(HasText("显示侧栏"), "Sidebar shortcut did not collapse");
+Check(ToggleLabel("显示侧栏"), "Sidebar shortcut did not collapse");
 Press("workspace-toggle-sidebar");
 Shortcut(PhysicalKey.Backslash, primary);
-Check(HasText("显示右栏"), "Dock shortcut did not collapse");
+Check(ToggleLabel("显示右栏"), "Dock shortcut did not collapse");
 Shortcut(PhysicalKey.KeyT, primary);
-Check(HasText("隐藏右栏") && Find(e => e.Id == "dock-browser").IsAttached, "Browser shortcut failed");
+Check(ToggleLabel("隐藏右栏") && Find(e => e.Id == "dock-browser").IsAttached, "Browser shortcut failed");
 Shortcut(PhysicalKey.Backquote, KeyModifiers.Control);
 Check(Find(e => e.Id == "dock-terminal").IsAttached, "Terminal shortcut failed");
 Shortcut(PhysicalKey.KeyP, primary);
@@ -1790,6 +2045,10 @@ Shortcut(PhysicalKey.Enter, KeyModifiers.None);
 Check(commands.Last() is OpenSessionCommand { SessionId: "first" }, "Enter did not open focused result");
 Reply(OpenReply((OpenSessionCommand)commands.Last(), "第一会话", "/workspace", 44));
 Shortcut(PhysicalKey.KeyG, primary | KeyModifiers.Alt);
+CheckDialogLayout("Rename");
+var nameField = Find(e => e.Id == "session-title").GetBoundingClientRect();
+Check(HasText("重命名会话") && nameField.Width >= 280 && nameField.Left > 0 && nameField.Right < options.Size.Width,
+    "Current session rename must use a full-width modal input");
 Fill("session-title", "不应提交");
 Shortcut(PhysicalKey.Escape, KeyModifiers.None);
 Check(!commands.OfType<RenameSessionCommand>().Any(), "Escape submitted a rename");
@@ -1903,7 +2162,7 @@ Check(commands.Last() is ActivateAgentPresetCommand { Id: "writer" } && !workspa
     "Preset applied before confirmation");
 Reply(agentList with { RequestId = commands.Last().RequestId, ActivePresetId = "writer" });
 Reply(agentList);
-Check(workspace.ActivePresetId == "writer" && HasText("默认预设 · 写作"), "Stale preset list changed selection");
+Check(workspace.ActivePresetId == "writer" && HasLabel("composer-agent", "默认预设 · 写作"), "Stale preset list changed selection");
 Press("composer-agent");
 Press("agent-default");
 Check(commands.Last() is ActivateAgentPresetCommand { Id: null }, "Reset preset failed");
@@ -1941,7 +2200,7 @@ Press("effort-xhigh");
 var effortChange = commands.OfType<UpdateBuiltInPluginsConfigCommand>().Last();
 Check(effortChange is { ReasoningEffort: "xhigh", ExperimentalFlags: null, Subagent: null }, "Effort changed unrelated settings");
 Reply(new BuiltInPluginsConfigEvent { Sequence = 54, RequestId = effortChange.RequestId, Saved = true, Config = builtIns with { ReasoningEffort = "xhigh" } });
-Check(HasText("推理 · 极高"), "Effort receipt not rendered");
+Check(HasLabel("composer-effort", "推理 · 极高"), "Effort receipt not rendered");
 SendSlash("/permission readonly");
 Check(HasText("确认切换到只读"), "Permission command skipped confirmation");
 Press("tools-close");
@@ -2026,7 +2285,7 @@ var vote = commands.OfType<SubmitFeedbackCommand>().Single();
 Check(vote is { Rating: FeedbackRating.Up, SessionId: "branched", ItemId: "reply" }, "Wrong feedback target");
 workspace.Delivered(vote);
 Frame();
-Check(HasText("撤销有用"), "Feedback delivery not reflected");
+Check(HasLabel("feedback-up", "撤销有用"), "Feedback delivery not reflected");
 Press("feedback-down");
 Fill("feedback-reply", "缺少依据");
 Press("feedback-submit");
@@ -2465,6 +2724,7 @@ Press("open-tasks");
 Check(commands.Last() is TaskHandoffCommand { Operation: "list", Workspace: "/second" }, "Unexpected handoff scope");
 var handoffs = new TaskHandoffsEvent { Sequence = 72, RequestId = commands.Last().RequestId, Workspace = "/second", Items = [] };
 Reply(handoffs);
+CheckNarrowActions("handoff", "handoff-prepare");
 Press("handoff-prepare");
 Check(commands.Last() is TaskHandoffCommand { Operation: "prepare", SourceSessionId: "second" }, "Wrong handoff source");
 var evidence = new HandoffSourceInfo("turn-1", "checks passed", now);
@@ -2773,11 +3033,14 @@ var groupBounds = parentGroup.GetBoundingClientRect();
 var sidebarBounds = Find(e => e.Id == "workspace-sidebar").GetBoundingClientRect();
 Check(groupBounds.Width > 0 && groupBounds.X >= sidebarBounds.X && groupBounds.Right <= sidebarBounds.Right,
     $"Workspace group escaped sidebar: group={groupBounds}, sidebar={sidebarBounds}");
+Check(parentGroup.GetAttribute("aria-expanded") == "true" &&
+    parentGroup.TextContent?.IndexOfAny(['▾', '▸']) < 0, "Workspace disclosure should use a vector icon");
 Click(parentGroup);
 Check(!HasText("父目录会话") && HasText("子目录会话"),
     $"Grouped collapse failed: parent={HasText("父目录会话")}, child={HasText("子目录会话")}, mode={app.Preferences.ListMode}, " +
     $"group={groupBounds}, sidebar={sidebarBounds}, labels=" +
     string.Join(" / ", Elements(host.Root.RootElement).Where(e => e.HasClass("workspace-group")).Select(e => e.TextContent)));
+Check(GroupNamed(parentName).GetAttribute("aria-expanded") == "false", "Collapsed group still reports expanded");
 Press("session-mode");
 Check(!HasText("子目录会话"), "Tree collapse failed to hide descendant");
 Click(GroupNamed(parentName));
@@ -2853,7 +3116,7 @@ Press("workspace-toggle-dock");
 Check(Math.Abs(RightWidth() - savedRight) < 2 && HasText("最大化右栏"), "Hide lost prior size " + Widths());
 window.Resize(new Size(900, 720), 1);
 Frame();
-Check(CenterWidth() > 570 && RightWidth() < 2, "Narrow window did not release dock " + Widths());
+Check(Math.Abs(LeftWidth() - 56) < 2 && CenterWidth() >= 399 && RightWidth() >= 300, "Narrow layout failed " + Widths());
 window.Resize(options.Size, 1);
 Frame();
 Check(Math.Abs(RightWidth() - savedRight) < 2, "Window resize overwrote preferred width " + Widths());
@@ -2878,6 +3141,17 @@ File.WriteAllText(diskFile, "original");
 Reply(new DirectoryListedEvent { Sequence = 210, RequestId = commands.OfType<ListDirectoryCommand>().Last().RequestId,
     Path = "", Entries = [new(childName, true, 0), new(diskName, false, 8), new("../outside", true, 0)] });
 Element DiskRow(string name) => Find(e => e.HasClass("dock-file-entry") && e.TextContent?.Contains(name) == true);
+Fill("directory-filter", "TEST.CS");
+Check(Elements(Find(e => e.Id == "dock-files")).Count(e => e.HasClass("dock-file-entry")) == 1 &&
+    DiskRow(diskName).GetBoundingClientRect().Height is >= 28 and <= 32 && HasText("8 B"), "File filter, density or size missing");
+Fill("directory-filter", "unmatched");
+Check(HasText("没有匹配项"), "No-match state missing");
+Click(Find(e => e.Id == "directory-filter"));
+window.TypeKey(PhysicalKey.KeyA, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
+window.TypeKey(PhysicalKey.Backspace);
+Frame();
+Check(Elements(Find(e => e.Id == "dock-files")).Count(e => e.HasClass("dock-file-entry")) == 3,
+    "Clearing the filter did not restore files and directories");
 ChooseContext(DiskRow(diskName), "在编辑器中打开");
 Press("editor-cancel");
 Check(launches.Count == 0, "Cancel launched an editor");
@@ -2917,6 +3191,21 @@ Check(Owners(Find(e => e.HasClass("terminal"))).OfType<WorkspaceTerminalSurface>
     terminals.Count == 2, "Terminal selector did not restore child PTY");
 WorkspaceTerminal ActiveTerminal() => Owners(Find(e => e.HasClass("terminal"))).OfType<WorkspaceTerminalSurface>().First().Terminal;
 var childTerminal = ActiveTerminal();
+childTerminal.Backend.Feed("\u001b]2;workspace-build\a");
+Frame();
+Check(childTerminal.Title == "workspace-build" && HasText("workspace-build"), "Terminal did not reflect OSC title");
+var launchCount = launches.Count;
+childTerminal.OpenLink("file:///private");
+Check(launches.Count == launchCount, "Terminal accepted a local file link");
+childTerminal.Backend.Feed("clear-test");
+childTerminal.Backend.Search("clear-test");
+Check(childTerminal.Backend.CaptureFrame().Search?.TotalMatches == 1, "Missing terminal test output");
+Press("terminal-clear");
+childTerminal.Backend.Search(null);
+childTerminal.Backend.Search("clear-test");
+Check(childTerminal.Backend.CaptureFrame().Search?.TotalMatches is null or 0 &&
+    childTerminal.Running && childTerminal.Generation == 1, "Clear must erase output without restarting the PTY");
+childTerminal.Backend.Search(null);
 Press("terminal-stop");
 Press("terminal-cancel");
 Check(childTerminal.Running && terminals.Count == 2, "Cancelled exit killed the terminal");
@@ -2982,6 +3271,22 @@ void CheckExternalTargets()
     Check(HasText("已停止加载"), "Deferred initialization could not be stopped");
     backend.DeferInitialization = false;
     Press("browser-reload");
+    void CheckBrowserViewport()
+    {
+        var viewport = Find(e => e.HasClass("browser-viewport"));
+        var area = viewport.GetBoundingClientRect();
+        var web = Elements(viewport).OfType<NativeViewHostElement>().Single().GetBoundingClientRect();
+        Check(area.Width > 1 && area.Height > 1 && Math.Abs(web.Width - area.Width) <= 1 &&
+            Math.Abs(web.Height - area.Height) <= 1 && Math.Abs(web.Left - area.Left) <= 1 &&
+            Math.Abs(web.Top - area.Top) <= 1, $"WebView does not fill the browser viewport: {web} in {area}");
+    }
+    var originalScale = window.RenderScale;
+    foreach (var scale in new[] { 1.25, 1.5, 2, originalScale })
+    {
+        window.Resize(window.ClientSize, scale);
+        Frame();
+        CheckBrowserViewport();
+    }
     var instance = backend.Instances.Last();
     Check(instance.NavigatedUris.Single().AbsoluteUri == "http://localhost:3000/", "Lost pending URL after stop");
     Fill("dock-browser-address", "https://second.example.test/");
@@ -3015,6 +3320,7 @@ void CheckExternalTargets()
     instance.SimulateTitleChanged("跳转目标页");
     events.OnNavigationCompleted(new(final, true));
     Frame();
+    CheckBrowserViewport();
     Press("browser-external");
     Check(Target() == final.AbsoluteUri && HasText("跳转目标页"), "Redirect/title did not update the Dock");
     events.OnNavigationStarting(new(final));
@@ -3039,7 +3345,12 @@ void CheckExternalTargets()
     Check(HasText("浏览器进程已退出"), "Missing crash recovery");
     Press("browser-reload");
     Check(instance.IsDisposed && backend.Instances.Last().NavigatedUris.Single() == second, "Crash retry reused a dead controller");
+    Press("browser-presets-toggle");
+    Check(Elements(host.Root.RootElement).Count(e => e.HasClass("browser-preset")) == 3,
+        "Presets inaccessible after crash recovery");
     Press("browser-preset");
+    Check(!Elements(host.Root.RootElement).Any(e => e.HasClass("browser-preset")),
+        "Preset tray still covers the page after navigation");
     Press("browser-external");
     Check(Target() == "http://localhost:3000/", "Preset did not update the browser target");
     failLaunch = true;
@@ -3054,7 +3365,12 @@ CheckExternalTargets();
 void CheckFileTargets()
 {
     CodeEditor Editor() => Elements(Find(e => e.HasClass("dock-file-editor"))).SelectMany(Owners).OfType<CodeEditor>().First();
-    void Go(string target) { Fill("file-target", target); Press("file-locate"); }
+    void Go(string target)
+    {
+        if (!Elements(host.Root.RootElement).Any(e => e.Id == "file-target")) Press("file-location-toggle");
+        Fill("file-target", target);
+        Press("file-locate");
+    }
     int Reads() => commands.OfType<ReadFileCommand>().Count();
     int before = Reads();
     Go("../outside.cs:2");
@@ -3068,6 +3384,11 @@ void CheckFileTargets()
     Check(workspace.File == null, "Late file displaced pending location");
     Reply(new FileReadEvent { Sequence = 212, RequestId = current.RequestId, Path = diskName, TextContent = "one\r\ntwo\r\nthree" });
     Check(Editor().IsReadOnly && Editor().GetPosition() is { LineNumber: 3, Column: 4 }, $"Pending target lost {Editor().GetPosition()}");
+    Check(!Elements(host.Root.RootElement).Any(e => e.Id == "file-target"), "Location bar should start folded");
+    Press("file-location-toggle");
+    Check(Find(e => e.Id == "file-target").IsAttached, "Location bar did not open");
+    Press("file-location-toggle");
+    Check(!Elements(host.Root.RootElement).Any(e => e.Id == "file-target"), "Location bar did not close");
     Press("file-default");
     Check((OperatingSystem.IsWindows() ? launches.Last().FileName : launches.Last().ArgumentList.Single()) == diskFile,
         "Preview did not open on disk");
@@ -3266,7 +3587,7 @@ Check(SpeechButtons() == 0, "Speech enabled by default");
 SpeechFlag(true);
 Check(SpeechButtons() == 1, "Streaming message can be read aloud");
 Press("message-speak");
-Check(utterances.Last().Text == "你好 文档 代码片段。" && HasText("停止朗读"), "Unexpected speech content");
+Check(utterances.Last().Text == "你好 文档 代码片段。" && HasLabel("message-speak", "停止朗读"), "Unexpected speech content");
 Press("message-speak");
 Check(utterances.Last().Token.IsCancellationRequested, "Speech toggle failed");
 Press("message-speak");
@@ -3295,6 +3616,7 @@ Check(!CardControl().EffectiveExpanded, "Historical tool cards should start coll
 Click(toolHead);
 Check(CardControl().EffectiveExpanded && HasText("main.cs"), "Arc tool details did not expand");
 UpdateCall(call with { Status = ToolCallStatus.Failed, ArgumentsJson = "{broken", Diagnostic = "读取失败", ResultText = "partial" });
+Check(Find(e => e.HasClass("tool-failure")).TextContent == "读取失败", "Missing tool failure summary");
 Check(CardControl().DisplayedItem.Input.Single().Value == "{broken" && HasText("读取失败") && HasText("partial"),
     "Malformed input or failure output lost");
 Check(Find(e => e.GetAttribute("data-slot") == "arc-tool-call-actions").GetBoundingClientRect().Width == 0,
@@ -3381,6 +3703,14 @@ void CheckTrajectory()
     Click(Elements(quickActions).Single(e => e.Role == Role.MenuItem && e.TextContent?.Contains("会话反馈") == true));
     Frame();
     Press("category-task-result");
+    window.Resize(new Size(640, 480), 1);
+    Frame();
+    CheckActionBounds(640, 480, "category-task-result", "session-feedback-close", "session-feedback-submit");
+    var category = Find(e => e.HasClass("category-task-result"));
+    Check(category.GetAttribute("aria-pressed") == "true" && category.TextContent?.Contains('✓') == false,
+        "Feedback category lost its selected state or changed its name");
+    window.Resize(options.Size, 1);
+    Frame();
     Fill("session-comment", "会话级诊断");
     Press("session-feedback-submit");
     Check(restoredCommands.Last() is SubmitFeedbackCommand { ItemId: "session:reading", SessionId: "reading",
@@ -3408,6 +3738,7 @@ void CheckTrajectory()
         "Trace did not render the real tool failure and agent handoff");
     Element Track() => Find(e => e.HasClass("dg-trace-track"));
     int CountTrace(string css) => Elements(host.Root.RootElement).Count(e => e.HasClass(css));
+    CheckNarrowActions("trajectory", "trace-scale", "dg-trace-track");
     var chart = Track().GetBoundingClientRect();
     Check(chart.Width > 100 && CountTrace("trace-lane-0") == 1 && CountTrace("trace-lane-1") == 1 &&
         CountTrace("trace-lane-2") == 2 && CountTrace("trace-event") == 4, $"Incorrect overview {chart} / {CountTrace("trace-band")}");
@@ -3419,6 +3750,12 @@ void CheckTrajectory()
     void Brush(float from, float to, int time)
     {
         var rect = Track().GetBoundingClientRect();
+        if (Track().GetScrollContainer() is { Element: { } owner } scroll && rect.Top < owner.GetBoundingClientRect().Top)
+        {
+            _ = scroll.ScrollTo(0, 0, ScrollAnimation.Instant);
+            Frame();
+            rect = Track().GetBoundingClientRect();
+        }
         void PointAt(RawPointerEventType type, float x, int ms) =>
             window.SendPointer(new RawPointerEvent(type, PointerType.Mouse, 1,
                 new Point(rect.X + rect.Width * x, rect.Y + rect.Height / 6),
@@ -3456,6 +3793,10 @@ void CheckTrajectory()
     Press("trace-fold-calls");
     Press("trace-failed");
     Press("trace-event");
+    var closeDetail = Find(e => e.HasClass("trace-close")).GetBoundingClientRect();
+    var traceViewport = Find(e => e.HasClass("dg-admin-scroll")).GetBoundingClientRect();
+    Check(closeDetail.Top >= traceViewport.Top - 1 && closeDetail.Bottom <= traceViewport.Bottom + 1,
+        $"Selected event details not brought into view: {closeDetail} in {traceViewport}");
     Check(HasText("trace-needle") && HasText("访问失败") && HasText("main.cs"), "Trace inspector omitted arguments, output or diagnostic");
     Press("trace-close");
     Press("trace-agents");
@@ -3490,6 +3831,20 @@ void CheckTrajectory()
     Press("trace-next");
     Press("trace-event");
     Check(HasText("本轮已更新"), "Trace retained the streaming body");
+    Press("trace-close");
+    long sequence = 225;
+    foreach (var (status, caption) in new[] { (TurnStatus.Cancelled, "已取消"), (TurnStatus.Failed, "失败") })
+    {
+        var id = "trace-" + status;
+        reopenedWorkspace.Apply(new TurnStartedEvent { Sequence = sequence++, SessionId = "reading", TurnId = id });
+        reopenedWorkspace.Apply(new ItemAddedEvent { Sequence = sequence++, SessionId = "reading", TurnId = id,
+            Item = spoken with { Id = id + "-answer", Text = "未完成的回合", At = DateTimeOffset.UtcNow } });
+        Frame();
+        reopenedWorkspace.Apply(new TurnCompletedEvent { Sequence = sequence++, SessionId = "reading", TurnId = id, Status = status });
+        Frame();
+        Check(!TimelineControl().IsLive && Elements(Find(e => e.HasClass("dg-admin-scroll")))
+            .Any(e => e.TextContent == caption), $"Trace mislabeled {status} without a failed tool span");
+    }
     Press("admin-back");
     OpenLayoutSession("layout-b");
     PaletteSearch("trajectory");
@@ -3532,6 +3887,7 @@ void CheckFleet()
     Check(HasText("主控 · 编队自检") && HasText("运行中 · Test") && HasText("2 轮 · 4 步") &&
         HasText("累计 195 tok") && HasText("上下文约 25") && HasText("子智能体 2 个") &&
         !HasText("其他会话成员") && !HasText("未关联成员"), "Fleet included shared registry entries or lost lead metrics");
+    CheckNarrowActions("fleet", "fleet-lead", "fleet-member", "fleet-clear");
     bool HasMember(string name) => Elements(host.Root.RootElement).Any(e =>
         e.HasClass("fleet-member") && e.TextContent?.Contains(name) == true);
     void Member(string name) => Click(Find(e => e.HasClass("fleet-member") && e.TextContent?.Contains(name) == true));
@@ -4287,7 +4643,7 @@ Check(processes.All(p => !p.IsRunning) &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-a")!).ActivePaneId == "plan" &&
     DockLayoutSerializer.Deserialize(closedPreferences.DockLayout("session:layout-b")!).ActivePaneId == "terminal",
     "Window close lost session selections or did not release all PTYs");
-Console.WriteLine("AwAUI HEADLESS: Dock split toggle, inline deliverables, responsive minimap, sticky scopes, monitor heartbeat, file Save As, copy, Markdown source, read-only, find and wrap, decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
+Console.WriteLine("AwAUI HEADLESS: compact questions, feedback, sidebar disclosure, context and plan layout, compact Dock tools, terminal clear and title, patch copy, narrow task, fleet, trajectory and context actions, compact management navigation, palette paging, rename dialog, approval retry and scope, directory filtering, failure summary, transcript alignment, Lucide action labels, Markdown copy, composer bounds, home composer, first-send retry, workspace draft isolation, responsive drawer and rail, Dock split toggle, inline deliverables, responsive minimap, sticky scopes, monitor heartbeat, file Save As, copy, Markdown source, read-only, find and wrap, decision shortcuts, full turn timing, browser navigation, stop and recovery, provider model editor and retry policy, turn rail, live job tray, extension unload/hot reload, approval deadlines, question queue and draft recovery, toast dismiss/expiry, nested menu navigation, pinned views, market shortcuts and plugin creation, file positions, default app, browser presets and external navigation, trace lanes, range selection, timing and folding, context composition, preview navigation and live snapshots, fleet summary, cross-turn activities and member actions, session actions and feedback, trajectory timeline, event search and agent handoffs, provider config, work detail and focus restore, reading anchors, speech, Arc tool cards, settings routes, notification permissions and background delivery, subagent settings, terminal exit/restart, persistent Dock splits and directories, rich diff, editor, reveal, directory PTY, inactive session rename/branch/archive, workspace tree, rename, removal, manual order, plan review, message branching, search navigation, recent workspaces, pins, built-in menus, file mentions, discard confirmation, deliverables, token usage, agent presets, team mode, built-in commands, follow-up queue, cancel, interrupt, retry, window drag/drop, attachment drafts, window restore, resizable columns, Dock maximize, Arc probe, application menu, command palette, plugin directories, NuGet feeds, npm registries, computer use status/privacy/grant/revoke, voice config/prepare/cancel/transcribe, session delete/export/import, automation, compaction, task context, handoffs, decisions, jobs, subagents, conversation, shortcuts, search, rename, branch, archive, model, effort, permissions, skills, goals, feedback, translation, native Dock, settings, DSH slots, market details, context routes, native UI extensions and context menus passed");
 return;
 
 void SelectSession(string title) =>
@@ -4297,6 +4653,78 @@ void Tab(string id) => Click(Find(e => e.Role == Role.Tab && e.GetAttribute("dat
 
 static SessionOpenedEvent OpenReply(OpenSessionCommand command, string title, string path, long sequence) =>
     new() { Sequence = sequence, RequestId = command.RequestId, Snapshot = new(command.SessionId, title, path, sequence, [], false, "Test") };
+
+// Use real resize events so the same controls must survive a narrow window and restoration.
+void CheckActionBounds(double width, double height, params string[] actions)
+{
+    foreach (var css in actions)
+    {
+        var action = Find(e => e.HasClass(css));
+        var bounds = action.GetBoundingClientRect();
+        var scroll = action.GetScrollContainer()?.Element?.GetBoundingClientRect();
+        Check(bounds.Width >= 20 && bounds.Height >= 20 && bounds.Left >= -1 && bounds.Right <= width + 1 &&
+            bounds.Top >= -1 && bounds.Bottom <= height + 1 &&
+            (scroll is not { } clip || bounds.Left >= clip.Left - 1 && bounds.Right <= clip.Right + 1 &&
+                bounds.Top >= clip.Top - 1 && bounds.Bottom <= clip.Bottom + 1),
+            $"{css} clipped at {width}×{height}: {bounds} in {scroll}");
+    }
+}
+
+void CheckCompactDock(string id, string? content, params string[] actions)
+{
+    window.Resize(new Size(1024, 480), 1);
+    Frame();
+    Frame();
+    var panel = Find(e => e.Id == id).GetBoundingClientRect();
+    Check(panel.Width is > 280 and < 380, $"Expected narrow {id}, got {panel}");
+    foreach (var css in actions)
+    {
+        var rect = Find(e => e.HasClass(css)).GetBoundingClientRect();
+        Check(rect.Width >= 20 && rect.Height >= 20 && rect.Left >= panel.Left - 1 && rect.Right <= panel.Right + 1 &&
+            rect.Top >= panel.Top - 1 && rect.Bottom <= Math.Min(panel.Bottom, 480) + 1,
+            $"{css} clipped at {rect} in {panel}");
+    }
+    if (id == "dock-browser")
+    {
+        var address = Find(e => e.Id == "dock-browser-address").GetBoundingClientRect();
+        var go = Find(e => e.HasClass("dock-browser-go")).GetBoundingClientRect();
+        var reload = Find(e => e.HasClass("browser-reload")).GetBoundingClientRect();
+        Check(address.Width >= 110 && address.Left >= reload.Right - 1 && address.Right <= go.Left + 1 &&
+            Math.Abs(go.Top - address.Top) < 8 && Math.Abs(reload.Top - address.Top) < 8,
+            $"Browser navigation wrapped or clipped: {reload}, {address}, {go}");
+    }
+    if (content != null)
+    {
+        var body = Elements(Find(e => e.Id == id)).First(e => e.HasClass(content)).GetBoundingClientRect();
+        Check(body.Height >= 200 && body.Bottom <= 481 && body.Width >= panel.Width - 40,
+            $"{id} did not reserve enough reading space at {body} in {panel}");
+    }
+    window.Resize(options.Size, 1);
+    Frame();
+    Frame();
+}
+
+void CheckNarrowActions(string surface, params string[] actions)
+{
+    window.Resize(new Size(640, 480), 1);
+    Frame();
+    foreach (var css in actions)
+    {
+        var element = Find(e => e.HasClass(css));
+        var bounds = element.GetBoundingClientRect();
+        var container = element.GetScrollContainer()?.Element?.GetBoundingClientRect();
+        Check(bounds.Width > 0 && bounds.Height >= 24 && bounds.Left >= -1 && bounds.Right <= 641 &&
+            (container is not { } viewport || (bounds.Left >= viewport.Left - 1 && bounds.Right <= viewport.Right + 1)),
+            $"{surface} clipped {css} at 640px: {bounds} in {container}");
+    }
+    if (surface == "trajectory")
+    {
+        var plot = Find(e => e.HasClass("dg-trace-track")).GetBoundingClientRect();
+        Check(plot.Top >= 0 && plot.Bottom <= 480, $"Narrow timeline lanes not visible on entry: {plot}");
+    }
+    window.Resize(options.Size, 1);
+    Frame();
+}
 
 void Frame()
 {
@@ -4331,6 +4759,8 @@ Color ProbeBackground()
 }
 
 string? Theme() => host.Root.RootElement.GetAttribute("data-arc-theme");
+bool HasLabel(string css, string label) => Elements(host.Root.RootElement)
+    .Any(e => e.HasClass(css) && e.GetAttribute("aria-label") == label);
 bool HasText(string value) => Elements(host.Root.RootElement)
     .Any(element => element.TextContent?.Contains(value, StringComparison.Ordinal) == true);
 Element Find(Func<Element, bool> predicate) => Elements(host.Root.RootElement).First(predicate);
