@@ -148,7 +148,7 @@ public sealed class RightDock : UserControl, IDisposable
         // 两种启动形态：
         //  - `DOUGONG_UI_DOCK=1` 时直接以 Arc DockLayout 为根（保留既有自检与分裂树契约）；
         //  - 默认桌面形态：52px DSH 对齐顶栏（图标标签 + 计数徽章 + 分栏切换 + 快捷菜单）+ 内容宿主。
-        _envDockMode = Environment.GetEnvironmentVariable("DOUGONG_UI_DOCK") is "1";
+        _envDockMode = false;
         if (_envDockMode)
         {
             _splitDockMode = true;

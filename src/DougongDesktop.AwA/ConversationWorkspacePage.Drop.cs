@@ -32,16 +32,16 @@ public partial class ConversationWorkspacePage
 
     private void DragFiles(DragEvent e)
     {
-        if (e.Type == "dragenter") _dropTarget = Model.Current;
+        if (e.Type == "dragenter") _dropTarget = Model.DraftTarget;
         if (DropBlocked || !OffersFiles(e.Data) || (e.AllowedEffects & DragDropEffects.Copy) == 0)
         {
             _dropMessage.Value = null;
             return;
         }
-        var ready = Model.CanWriteDraft && _dropTarget == Model.Current;
+        var ready = Model.CanEditTarget && _dropTarget == Model.DraftTarget;
         e.Effect = ready ? DragDropEffects.Copy : DragDropEffects.None;
         _dropMessage.Value = ready ? "松开即可将文件添加到当前会话草稿"
-            : Model.Current == null ? "请先打开会话" : "当前会话暂时无法添加附件";
+            : "当前会话暂时无法添加附件";
     }
 
     private void LeaveFiles(DragEvent e)

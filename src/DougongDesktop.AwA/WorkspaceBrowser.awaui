@@ -1,65 +1,126 @@
+@using AwAUI.Svg
 @using AwAUI.WebView
 @using DougongDesktop.App.Services
 @using DougongDesktop.Ui.Core
 <div id="dock-browser" class="browser">
-    <div class="actions">
-        <Button Class="browser-back" Variant="ButtonVariant.Ghost" Disabled="@(!CanBack)" @onclick="Back">后退</Button>
-        <Button Class="browser-forward" Variant="ButtonVariant.Ghost" Disabled="@(!CanForward)" @onclick="Forward">前进</Button>
-        <Button Class="browser-reload" Variant="ButtonVariant.Ghost" Disabled="@(Phase == LoadPhase.Empty)" @onclick="ReloadOrStop">@ReloadLabel</Button>
-        @if (Phase == LoadPhase.Loading)
-        {
-            <StatusDot Tone="StatusDotTone.Info" Pulse="true" ShowLabel="true" Label="加载中…" Size="StatusDotSize.Sm" />
-        }
+    <div class="browser-toolbar" role="toolbar" aria-label="浏览器导航">
+        <div class="browser-nav" role="group" aria-label="历史与刷新">
+            <Button Class="browser-back w-7 h-7 min-h-0 px-0 rounded-[8px]" Variant="ButtonVariant.Ghost" Size="ControlSize.Small" Disabled="@(!CanBack)" @onclick="Back" title="后退" aria-label="后退">
+                <Icon Document="@DesktopIcons.ArrowLeft" Size="@DesktopIcons.HintSize" />
+            </Button>
+            <Button Class="browser-forward w-7 h-7 min-h-0 px-0 rounded-[8px]" Variant="ButtonVariant.Ghost" Size="ControlSize.Small" Disabled="@(!CanForward)" @onclick="Forward" title="前进" aria-label="前进">
+                <Icon Document="@ArcIcons.ArrowRight" Size="@DesktopIcons.HintSize" />
+            </Button>
+            <Button Class="browser-reload w-7 h-7 min-h-0 px-0 rounded-[8px]" Variant="ButtonVariant.Ghost" Size="ControlSize.Small" Disabled="@(Phase == LoadPhase.Empty)" @onclick="ReloadOrStop" title="@ReloadLabel" aria-label="@ReloadLabel">
+                <Icon Document="@ReloadIcon" Size="@DesktopIcons.HintSize" />
+            </Button>
+        </div>
+        <div class="browser-address-wrap">
+            <Input Id="dock-browser-address" Class="h-7 px-2 rounded-[8px] text-xs" Size="ControlSize.Small" Invalid="@AddressInvalid" aria-label="浏览器地址" Value="@Address" ValueChanged="Edit" OnSubmit="_ => Navigate()" Placeholder="输入 http(s):// 地址" />
+        </div>
+        <div class="browser-trailing">
+            <Button Class="dock-browser-go w-7 h-7 min-h-0 px-0 rounded-[8px]" Variant="ButtonVariant.Secondary" Size="ControlSize.Small" @onclick="Navigate" title="前往" aria-label="前往">
+                <Icon Document="@ArcIcons.CornerDownLeft" Size="@DesktopIcons.HintSize" />
+            </Button>
+            <Button Class="browser-external w-7 h-7 min-h-0 px-0 rounded-[8px]" Variant="ButtonVariant.Ghost" Size="ControlSize.Small" @onclick="External" title="在系统浏览器打开" aria-label="在系统浏览器打开">
+                <Icon Document="@DesktopIcons.ExternalLink" Size="@DesktopIcons.HintSize" />
+            </Button>
+        </div>
     </div>
-    <div class="actions">
-        <Input Id="dock-browser-address" Class="address" aria-label="浏览器地址" Value="@Address" ValueChanged="Edit" OnSubmit="_ => Navigate()" Placeholder="https://…" />
-        <Button Class="dock-browser-go" @onclick="Navigate">打开</Button>
-    </div>
-    <div class="presets">
-        <Button Class="browser-external" Variant="ButtonVariant.Secondary" @onclick="External">系统浏览器打开</Button>
-        @foreach (var preset in BrowserUrlValidator.DefaultPresets)
-        {
-            <Button @key="preset.Url" Class="browser-preset" Variant="ButtonVariant.Ghost" @onclick="() => Open(preset.Url)">@preset.Label</Button>
-        }
-    </div>
-    @if (Status is { } status)
+    @if (Status is { } alertStatus && IsAlertStatus(alertStatus))
     {
-        @if (Phase == LoadPhase.Failed)
+        <div class="browser-alert-wrap">
+            <Alert Class="px-3 py-2 rounded-[8px] gap-2 shadow-none" Tone="@AlertToneFor(alertStatus)" Description="@alertStatus" Dismissible="true" OnDismiss="DismissStatus" />
+        </div>
+    }
+    <div class="browser-viewport">
+        @if (Controller is { } controller)
         {
-            <Alert Tone="AlertTone.Danger" Description="@status" />
+            <WebView Controller="@controller" AutoFreezeOnOverlay="true" Class="flex-1 min-h-0 min-w-0 w-full" />
+        }
+        else if (Phase == LoadPhase.Empty)
+        {
+            <div class="browser-empty-wrap">
+                <EmptyState Class="px-4 py-6 rounded-[8px]"
+                            Icon="@DesktopIcons.Globe"
+                            Title="内置浏览器"
+                            Description="输入 HTTP/HTTPS 地址或点击下方快捷入口，在右栏直接预览网页。"
+                            Actions="@PresetActions" />
+            </div>
         }
         else
         {
-            <text class="page-title">@status</text>
+            <div class="browser-empty-wrap">
+                <EmptyState Class="px-4 py-6 rounded-[8px]"
+                            Icon="@DesktopIcons.Globe"
+                            Title="@(Phase == LoadPhase.Failed ? "无法预览当前页面" : "预览已停止")"
+                            Description="@(_target?.AbsoluteUri ?? "可重新加载当前地址，或在系统浏览器中查看。")"
+                            ActionLabel="@(Phase == LoadPhase.Failed ? "重试加载" : "重新打开")"
+                            OnAction="ReloadOrStop"
+                            Actions="@PresetActions" />
+            </div>
         }
-    }
-    @if (Title is { Length: > 0 } title)
+    </div>
+    @if (Controller is not null && PresetsOpen)
     {
-        <div class="page-title">@title</div>
+        <div class="browser-presets-drawer" role="navigation" aria-label="快捷入口">
+            @foreach (var preset in PresetActions)
+            {
+                @preset
+            }
+        </div>
     }
-    @if (Controller is { } controller)
-    {
-        <WebView Controller="@controller" AutoFreezeOnOverlay="true" Class="surface" />
-    }
-    else if (Phase == LoadPhase.Empty)
-    {
-        <EmptyState Title="内置浏览器预览" Description="输入 HTTP/HTTPS 地址或选择上方快捷入口以打开内置预览。" />
-    }
+    <div class="browser-statusbar" role="region" aria-label="页面状态">
+        <StatusDot @key="PhaseKey"
+                   Class="shrink-0"
+                   Tone="@StatusTone"
+                   Shape="@StatusShape"
+                   Pulse="@(Phase == LoadPhase.Loading)"
+                   ShowLabel="true"
+                   Label="@StatusLabel"
+                   Size="StatusDotSize.Sm"
+                   Announce="@(Phase == LoadPhase.Loading)" />
+        @if (Status is { } infoStatus && !IsAlertStatus(infoStatus))
+        {
+            <text class="browser-status-text" role="status" aria-live="polite" title="@infoStatus">@infoStatus</text>
+        }
+        @if (Title is { Length: > 0 } title)
+        {
+            <text class="browser-page-title" title="@title">@title</text>
+        }
+        else if (Status is null || IsAlertStatus(Status))
+        {
+            <text class="browser-status-text" title="@IdleHint">@IdleHint</text>
+        }
+        @if (Controller is not null)
+        {
+            <Button Class="browser-presets-toggle shrink-0 min-h-0 h-6 px-2 rounded-[8px] text-xs"
+                    Variant="ButtonVariant.Ghost"
+                    Size="ControlSize.Small"
+                    aria-expanded="@(PresetsOpen ? "true" : "false")"
+                    @onclick="TogglePresets">快捷入口</Button>
+        }
+    </div>
 </div>
 <style>
-    .browser { height: 100%; display: flex; flex-direction: column; gap: var(--dg-space-2); padding: var(--dg-space-3); }
-    .actions { display: flex; align-items: center; gap: var(--dg-space-1); padding-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); }
-    .presets { display: flex; flex-wrap: wrap; gap: var(--dg-space-1); }
-    .address { flex: 1; min-width: 0; }
-    .page-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dg-muted); }
-    .error { color: var(--arc-danger); overflow-wrap: anywhere; }
-    .empty-hint { color: var(--dg-muted); padding: 12px 4px; }
-    .surface { flex: 1; min-height: 0; min-width: 0; }
+    .browser { height: 100%; width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background-color: var(--dg-surface); color: var(--dg-foreground); }
+    .browser-toolbar { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--dg-space-1); padding: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); background-color: var(--dg-surface); flex-shrink: 0; min-width: 0; }
+    .browser-nav, .browser-trailing { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+    .browser-address-wrap { flex: 1; min-width: 0; display: flex; align-items: center; }
+    .browser-alert-wrap { padding: var(--dg-space-2) var(--dg-space-3) 0; flex-shrink: 0; min-width: 0; background-color: var(--dg-background); }
+    .browser-viewport { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background-color: var(--dg-background); }
+    .browser-empty-wrap { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; align-items: center; justify-content: center; padding: var(--dg-space-4); }
+    .browser-presets-drawer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); border-top: 1px solid var(--dg-border); background-color: var(--dg-surface); flex-shrink: 0; min-width: 0; }
+    .browser-statusbar { display: flex; align-items: center; gap: var(--dg-space-2); padding: var(--dg-space-1) var(--dg-space-3); min-height: var(--dg-control-height); border-top: 1px solid var(--dg-border); background-color: var(--dg-subtle); flex-shrink: 0; min-width: 0; }
+    .browser-page-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--arc-type-xs); color: var(--dg-foreground); }
+    .browser-status-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--arc-type-xs); color: var(--dg-muted); }
 </style>
 @code {
     private readonly State<WebViewController?> _controller = new((WebViewController?)null);
     private readonly State<string> _address = new("");
     private readonly State<string?> _status = new((string?)null);
+    private readonly State<bool> _addressInvalid = new(false);
+    private readonly State<bool> _presetsOpen = new(false);
     private enum LoadPhase { Empty, Loading, Ready, Stopped, Failed }
     private readonly State<LoadPhase> _phase = new(LoadPhase.Empty);
     private readonly State<string> _title = new("");
@@ -69,19 +130,70 @@
     private int _revision;
     private bool _replaceController;
     private LoadPhase Phase => _phase.Value;
+    private string PhaseKey => Phase.ToString();
     private string Title => _title.Value;
+    private SvgDocument ReloadIcon => Phase == LoadPhase.Loading ? DesktopIcons.X : DesktopIcons.RefreshCw;
     private string ReloadLabel => Phase switch
     {
-        LoadPhase.Loading => "停止",
+        LoadPhase.Loading => "停止加载",
         LoadPhase.Failed => "重试",
         LoadPhase.Stopped => "重新打开",
-        _ => "刷新"
+        _ => "刷新页面"
     };
+    private StatusDotTone StatusTone => Phase switch
+    {
+        LoadPhase.Loading => StatusDotTone.Info,
+        LoadPhase.Ready => StatusDotTone.Success,
+        LoadPhase.Stopped => StatusDotTone.Warning,
+        LoadPhase.Failed => StatusDotTone.Danger,
+        _ => StatusDotTone.Neutral
+    };
+    private StatusDotShape StatusShape => Phase switch
+    {
+        LoadPhase.Loading => StatusDotShape.Dot,
+        LoadPhase.Ready => StatusDotShape.Dot,
+        LoadPhase.Stopped => StatusDotShape.Moon,
+        LoadPhase.Failed => StatusDotShape.Bar,
+        _ => StatusDotShape.Ring
+    };
+    private string StatusLabel => Phase switch
+    {
+        LoadPhase.Loading => "加载中…",
+        LoadPhase.Ready => "已就绪",
+        LoadPhase.Stopped => "已停止",
+        LoadPhase.Failed => "加载异常",
+        _ => "就绪"
+    };
+    private string IdleHint => _target?.Host is { Length: > 0 } host ? host : "仅允许 HTTP/HTTPS 沙箱导航";
     private WebViewController? Controller => _controller.Value;
     private string Address => _address.Value;
     private string? Status => _status.Value;
+    private bool AddressInvalid => _addressInvalid.Value;
+    private bool PresetsOpen => _presetsOpen.Value;
     private bool CanBack => _canBack.Value;
     private bool CanForward => _canForward.Value;
+
+    private void TogglePresets() => _presetsOpen.Value = !_presetsOpen.Peek();
+
+    private static bool IsAlertStatus(string status) => !string.Equals(status, "已停止加载", StringComparison.Ordinal);
+    private AlertTone AlertToneFor(string status) =>
+        Phase == LoadPhase.Failed || status.StartsWith("外部打开失败", StringComparison.Ordinal)
+            ? AlertTone.Danger
+            : AlertTone.Warning;
+    private void DismissStatus() => _status.Value = null;
+    private AwAUI.UI.NodeList PresetActions =>
+    [
+        ..BrowserUrlValidator.DefaultPresets.Select(preset => (AwAUI.UI.Node)new AwA.Arc.Button
+        {
+            Key = preset.Url,
+            Class = "browser-preset min-h-0 h-7 px-2.5 rounded-[8px] text-xs",
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            OnClick = _ => Open(preset.Url),
+            Children = [new AwAUI.UI.Text(preset.Label)],
+            Rest = new AwAUI.UI.AttributeDictionary { ["title"] = $"{preset.Label} · {preset.Description}" },
+        })
+    ];
 
     public WorkspaceDesktop Desktop { get; set; } = null!;
     private bool _addressEdited;
@@ -89,13 +201,19 @@
     {
         _addressEdited = true;
         _address.Value = value;
+        _addressInvalid.Value = false;
         _status.Value = null;
     }
 
     private Uri? Target()
     {
         var input = _address.Peek().Trim(' ');
-        if (WorkspaceDesktop.WebAddress(input) is { } uri) return uri;
+        if (WorkspaceDesktop.WebAddress(input) is { } uri)
+        {
+            _addressInvalid.Value = false;
+            return uri;
+        }
+        _addressInvalid.Value = true;
         _status.Value = "请输入完整的 HTTP 或 HTTPS 地址，请勿包含凭据、空格或控制字符";
         return null;
     }
@@ -120,6 +238,7 @@
     public void Open(string address)
     {
         if (!IsMounted) return;
+        _presetsOpen.Value = false;
         Edit(address);
         Navigate();
     }
@@ -147,6 +266,7 @@
         _title.Value = "";
         if (!_addressEdited)
         {
+            _addressInvalid.Value = false;
             _status.Value = null;
             _address.Value = uri.AbsoluteUri;
         }
@@ -258,6 +378,7 @@
     {
         var old = _controller.Peek();
         _controller.Value = null;
+        _presetsOpen.Value = false;
         _replaceController = false;
         _canBack.Value = _canForward.Value = false;
         old?.Dispose();
@@ -276,6 +397,7 @@
         if (_controller.Peek() is not { } controller || !(back ? CanBack : CanForward)) return;
         _revision++;
         _addressEdited = false;
+        _addressInvalid.Value = false;
         _phase.Value = LoadPhase.Loading;
         _title.Value = "";
         _status.Value = null;

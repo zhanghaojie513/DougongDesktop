@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AwA.Arc;
+using AwAUI.Svg;
 using AwAUI.UI;
 using DougongDesktop.Presentation;
 using Button = AwA.Arc.Button;
@@ -143,45 +144,305 @@ public sealed partial class DshContextView : Component
         }
     }
 
+    private static Badge CtxBadge(string text, BadgeVariant variant = BadgeVariant.Secondary, bool showDot = false) =>
+        new() { Variant = variant, ShowDot = showDot, Children = [new Text(text)] };
+
+    private static Div SectionNote(string text) =>
+        new() { Class = "dg-admin-note", Children = [new Text(text)] };
+
+    private static Div MonoValue(string text, bool secondary = false) =>
+        new()
+        {
+            Style = secondary
+                ? "font-family:var(--dg-font-mono);font-size:var(--arc-type-xs);color:var(--arc-text-secondary);overflow-wrap:anywhere;min-width:0;"
+                : "font-family:var(--dg-font-mono);font-size:var(--arc-type-xs);color:var(--dg-foreground);overflow-wrap:anywhere;min-width:0;",
+            Children = [new Text(text)]
+        };
+
+    private static Div KpiGrid(params Node[] tiles) =>
+        new()
+        {
+            Style = "display:flex;flex-wrap:wrap;gap:var(--dg-space-2);width:100%;min-width:0;",
+            Children = [.. tiles]
+        };
+
+    private static Div CtxSection(params Node[] children) =>
+        new()
+        {
+            Style = "display:flex;flex-direction:column;gap:var(--dg-space-2);padding:var(--dg-space-3);border:1px solid var(--dg-border);border-radius:var(--dg-radius-control);background-color:var(--dg-surface);min-width:0;width:100%;",
+            Children = [.. children]
+        };
+
+    private static Div KpiTile(string label, string value, string? hint = null, SvgDocument? icon = null)
+    {
+        var labelRow = new List<Node>();
+        if (icon is not null)
+            labelRow.Add(new Icon { Document = icon, Size = DesktopIcons.HintSize });
+        labelRow.Add(new Div
+        {
+            Style = "font-size:var(--arc-type-xs);color:var(--dg-muted);overflow-wrap:anywhere;min-width:0;",
+            Children = [new Text(label)]
+        });
+
+        var children = new List<Node>
+        {
+            new Div { Class = "dg-plugin-row", Children = [.. labelRow] },
+            new Div
+            {
+                Style = "font-size:var(--arc-type-xs);font-weight:600;font-family:var(--dg-font-mono);color:var(--dg-foreground);overflow-wrap:anywhere;min-width:0;",
+                Children = [new Text(value)]
+            }
+        };
+        if (!string.IsNullOrWhiteSpace(hint))
+        {
+            children.Add(new Div
+            {
+                Style = "font-size:var(--arc-type-xs);color:var(--arc-text-secondary);overflow-wrap:anywhere;min-width:0;",
+                Children = [new Text(hint)]
+            });
+        }
+        return new Div
+        {
+            Style = "flex:1 1 148px;min-width:0;display:flex;flex-direction:column;gap:var(--dg-space-1);padding:var(--dg-space-2) var(--dg-space-3);border:1px solid var(--dg-border);border-radius:var(--dg-radius-control);background-color:var(--dg-background);",
+            Children = [.. children]
+        };
+    }
+
     protected override Node Build()
     {
         _ = _revision.Value;
         var refresh = new Button
         {
-            Class = "context-refresh", Variant = ButtonVariant.Secondary, IsLoading = _pending != null,
-            Disabled = _pending != null || !Model.Connected, OnClick = _ => Fetch(),
-            Children = [new Text(_error == null ? "刷新快照" : "重试快照")]
+            Class = "context-refresh",
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            IsLoading = _pending != null,
+            Disabled = _pending != null || !Model.Connected,
+            Rest = new AttributeDictionary { ["aria-label"] = _error == null ? "刷新上下文快照" : "重试上下文快照" },
+            OnClick = _ => Fetch(),
+            Children =
+            [
+                new Icon { Document = DesktopIcons.RefreshCw, Size = DesktopIcons.HintSize },
+                new Text(_error == null ? "刷新快照" : "重试快照")
+            ]
         };
-        var nodes = new List<Node>
+
+        var bundleTag = string.IsNullOrWhiteSpace(Bundle.Version) ? Bundle.Name : $"{Bundle.Name} {Bundle.Version}";
+        var statusBadge = _pending != null
+            ? CtxBadge("同步中", BadgeVariant.Accent, showDot: true)
+            : !Model.Connected
+                ? CtxBadge("离线", BadgeVariant.Warning, showDot: true)
+                : _error != null
+                    ? CtxBadge("异常", BadgeVariant.Danger, showDot: true)
+                    : CtxBadge("实时在线", BadgeVariant.Success, showDot: true);
+
+        var headerLeft = new Div
         {
-            new Div { Class = "dg-admin-row", Children = [new Text($"上下文洞察 · {Bundle.Name} {Bundle.Version}"), refresh] },
-            new Text($"{Bundle.ProjectionCount} 个投影 · {Bundle.RouteCount} 个接口")
+            Class = "dg-plugin-row",
+            Style = "min-width:0;",
+            Children =
+            [
+                new Icon { Document = DesktopIcons.Activity, Size = DesktopIcons.ActionSize },
+                new Div
+                {
+                    Style = "font-size:var(--arc-type-base);font-weight:600;color:var(--dg-foreground);",
+                    Role = Role.Heading,
+                    Children = [new Text("上下文洞察")]
+                },
+                CtxBadge(bundleTag),
+                statusBadge,
+                new Div
+                {
+                    Style = "font-size:var(--arc-type-xs);color:var(--dg-muted);overflow-wrap:anywhere;min-width:0;",
+                    Children = [new Text($"{Bundle.ProjectionCount} 个投影 · {Bundle.RouteCount} 个接口")]
+                }
+            ]
         };
-        if (_pending != null) nodes.Add(new StatusDot { Tone = StatusDotTone.Info, Pulse = true, ShowLabel = true, Label = "正在读取上下文快照…", Size = StatusDotSize.Sm });
-        else if (!Model.Connected) nodes.Add(new Alert { Tone = AlertTone.Warning, Description = "引擎离线，快照暂停更新" });
-        else if (_error != null) nodes.Add(new Alert { Tone = AlertTone.Danger, Description = "快照读取失败 · " + _error });
-        if (_stats.Count != 0 || (_pending == null && _error == null && Model.Connected))
+
+        var headerNodes = new List<Node>
         {
-            if (_pending != null || _error != null || !Model.Connected) nodes.Add(new Text("上次成功快照"));
-            if (Model.Current is { } active)
-                nodes.Add(new Text($"当前会话 · {active.Title} · {_stats.GetValueOrDefault(active.Id)?.ToString() ?? "暂无快照"}"));
-            if (Overview)
+            new Div { Class = "dg-plugin-split", Children = [headerLeft, refresh] }
+        };
+
+        if (_pending != null)
+        {
+            headerNodes.Add(new StatusDot
             {
-                var totals = _stats.Values;
-                nodes.Add(new Text($"覆盖 {_stats.Count} 个会话 · 累计 {totals.Sum(s => (decimal)(s.Turns ?? 0))} 轮 · {totals.Sum(s => (decimal)(s.Tokens ?? 0))} tokens"));
-                var rows = new List<Node>();
-                foreach (var session in Model.Sessions)
-                    rows.Add(new Div { Key = session.Id, Class = "dg-admin-row", Children = [
-                        new Button { Class = "snapshot-open", Variant = ButtonVariant.Ghost, Children = [new Text(session.Title)],
-                            Disabled = !Model.CanStartSession || Model.Current?.Id == session.Id, OnClick = _ => Model.Open(session.Id) },
-                        new Text(_stats.GetValueOrDefault(session.Id)?.ToString() ?? "暂无快照")] });
-                nodes.Add(new ScrollArea { Class = "dg-snapshot-list", MaxHeight = "260px", ShowFadeMask = true, FadeSizePx = 20,
-                    Children = [new Div { Class = "dg-snapshot-list-inner", Children = [..rows] }] });
+                Tone = StatusDotTone.Info,
+                Pulse = true,
+                ShowLabel = true,
+                Label = "正在读取上下文快照…",
+                Size = StatusDotSize.Sm
+            });
+        }
+        else if (!Model.Connected)
+        {
+            headerNodes.Add(new Alert
+            {
+                Tone = AlertTone.Warning,
+                Description = "引擎离线，快照暂停更新"
+            });
+        }
+        else if (_error != null)
+        {
+            headerNodes.Add(new Alert
+            {
+                Tone = AlertTone.Danger,
+                Description = "快照读取失败 · " + _error
+            });
+        }
+
+        var hasSnapshotView = _stats.Count != 0 || (_pending == null && _error == null && Model.Connected);
+        if (hasSnapshotView)
+        {
+            if (_pending != null || _error != null || !Model.Connected)
+            {
+                headerNodes.Add(new Div
+                {
+                    Class = "dg-plugin-row",
+                    Children = [CtxBadge("上次成功快照", BadgeVariant.Warning), SectionNote("恢复连接或刷新后将自动更新")]
+                });
+            }
+            if (Model.Current is { } active)
+            {
+                var activeStat = _stats.GetValueOrDefault(active.Id);
+                headerNodes.Add(new Div
+                {
+                    Class = "dg-plugin-split",
+                    Style = "padding:var(--dg-space-2) var(--dg-space-3);border:1px solid var(--dg-border);border-radius:var(--dg-radius-control);background-color:var(--dg-background);",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "dg-plugin-row",
+                            Style = "flex:1 1 160px;min-width:0;",
+                            Children =
+                            [
+                                new Icon { Document = DesktopIcons.MessageSquare, Size = DesktopIcons.HintSize },
+                                new Div
+                                {
+                                    Style = "font-size:var(--arc-type-xs);font-weight:600;color:var(--dg-foreground);overflow-wrap:anywhere;min-width:0;",
+                                    Children = [new Text($"当前会话 · {active.Title} · {activeStat?.ToString() ?? "暂无快照"}")]
+                                }
+                            ]
+                        },
+                        CtxBadge(activeStat != null ? "已投影" : "待同步", activeStat != null ? BadgeVariant.Success : BadgeVariant.Secondary)
+                    ]
+                });
             }
         }
+
+        var nodes = new List<Node> { CtxSection([.. headerNodes]) };
+
+        if (Overview && hasSnapshotView)
+        {
+            var totals = _stats.Values;
+            var totalTurns = totals.Sum(s => (decimal)(s.Turns ?? 0));
+            var totalTokens = totals.Sum(s => (decimal)(s.Tokens ?? 0));
+            var overviewBody = new List<Node>
+            {
+                new Div
+                {
+                    Class = "dg-plugin-split",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "dg-plugin-row",
+                            Style = "min-width:0;",
+                            Children =
+                            [
+                                new Icon { Document = DesktopIcons.Database, Size = DesktopIcons.HintSize },
+                                MonoValue($"覆盖 {_stats.Count} 个会话 · 累计 {totalTurns} 轮 · {totalTokens} tokens")
+                            ]
+                        },
+                        CtxBadge($"共 {Model.Sessions.Count} 个会话")
+                    ]
+                }
+            };
+
+            if (Model.Sessions.Count == 0)
+            {
+                overviewBody.Add(new EmptyState
+                {
+                    Icon = DesktopIcons.MessageSquare,
+                    Title = "当前工作区暂无会话",
+                    Description = "新建一次对话后即可在此查看跨会话上下文快照。"
+                });
+            }
+            else
+            {
+                var rows = new List<Node>();
+                foreach (var session in Model.Sessions)
+                {
+                    var isCurrent = Model.Current?.Id == session.Id;
+                    var stat = _stats.GetValueOrDefault(session.Id);
+                    var leftChildren = new List<Node>
+                    {
+                        new Button
+                        {
+                            Class = "snapshot-open",
+                            Variant = isCurrent ? ButtonVariant.Secondary : ButtonVariant.Ghost,
+                            Size = ControlSize.Small,
+                            Disabled = !Model.CanStartSession || isCurrent,
+                            Rest = new AttributeDictionary { ["aria-label"] = $"打开会话 {session.Title}" },
+                            OnClick = _ => Model.Open(session.Id),
+                            Children =
+                            [
+                                new Icon { Document = DesktopIcons.MessageSquare, Size = DesktopIcons.HintSize },
+                                new Text(session.Title)
+                            ]
+                        }
+                    };
+                    if (isCurrent) leftChildren.Add(CtxBadge("当前", BadgeVariant.Accent));
+
+                    rows.Add(new Div
+                    {
+                        Key = session.Id,
+                        Style = isCurrent
+                            ? "padding:var(--dg-space-2) var(--dg-space-3);border:1px solid var(--dg-selected);background-color:var(--dg-bubble);border-radius:var(--dg-radius-control);min-width:0;"
+                            : "padding:var(--dg-space-2) var(--dg-space-3);border:1px solid var(--dg-border);background-color:var(--dg-background);border-radius:var(--dg-radius-control);min-width:0;",
+                        Children =
+                        [
+                            new Div
+                            {
+                                Class = "dg-plugin-split",
+                                Children =
+                                [
+                                    new Div { Class = "dg-plugin-row", Style = "flex:1 1 120px;min-width:0;", Children = [.. leftChildren] },
+                                    MonoValue(stat?.ToString() ?? "暂无快照", secondary: stat == null)
+                                ]
+                            }
+                        ]
+                    });
+                }
+                overviewBody.Add(new ScrollArea
+                {
+                    Class = "dg-snapshot-list",
+                    MaxHeight = "260px",
+                    ShowFadeMask = true,
+                    FadeSizePx = 20,
+                    Children = [new Div { Class = "dg-snapshot-list-inner", Children = [.. rows] }]
+                });
+            }
+            nodes.Add(CtxSection([.. overviewBody]));
+        }
+
         if (!Overview && Model.Current is { } current) Details(nodes, current);
-        var summary = new Div { Class = "dg-admin-stack", Children = [..nodes] };
+        var summary = new Div
+        {
+            Class = "dg-admin-stack",
+            Style = "width:100%;min-width:0;gap:var(--dg-space-2);",
+            Children = [.. nodes]
+        };
         // Keep the WebView at the same child index while the summary changes.
-        return Client == null ? summary : new Div { Class = "dg-context", Children = [summary, Client] };
+        return Client == null
+            ? summary
+            : new Div
+            {
+                Class = "dg-context",
+                Style = "width:100%;min-width:0;gap:var(--dg-space-2);",
+                Children = [summary, Client]
+            };
     }
 }

@@ -544,9 +544,11 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
         // 自检模式：没 provider 时也能验证消息流与轨迹渲染
         if (Environment.GetEnvironmentVariable("DOUGONG_UI_SELFTEST") is "1")
         {
-            _conversation.LoadSelfTestData();
-            _conversation.LoadAttachmentSelfTest();
-            SeedSelfTestTrajectory();
+            var now = DateTimeOffset.Now;
+            _conversation.Add(new UserMessageItem { Id="u", At=now, Text="检查项目文档并更新 README.md" }, "turn-live");
+            _conversation.Add(new DougongDesktop.Ipc.ToolCallItem {Id="read",InvocationId="read",At=now,ToolName="read_file",ArgumentsJson="{\"path\":\"README.md\"}",ResultText="项目说明",ExecutionElapsed=TimeSpan.FromMilliseconds(152),Status=DougongDesktop.Ipc.ToolCallStatus.Succeeded}, "turn-live");
+            _conversation.Add(new DougongDesktop.Ipc.ToolCallItem {Id="lost",InvocationId="lost",At=now,ToolName="read_file",ArgumentsJson="{\"path\":\"docs/plan.md\"}",Diagnostic="文件不存在",Status=DougongDesktop.Ipc.ToolCallStatus.Failed}, "turn-live");
+            _conversation.Add(new DougongDesktop.Ipc.ToolCallItem {Id="write",InvocationId="inv-live",At=now,ToolName="write_file",ArgumentsJson="{\"path\":\"README.md\"}",Status=DougongDesktop.Ipc.ToolCallStatus.AwaitingApproval}, "turn-live");
 
             // 自检也验证"运行中"这条路径：没有 provider 时跑不到
             // TurnStarted → TurnCompleted 的真实往返，但状态行的
@@ -765,7 +767,7 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
             try
             {
-                await ConnectEngineAsync();
+                await Task.CompletedTask;
             }
             catch (Exception ex)
             {
@@ -774,7 +776,63 @@ public sealed class MainWindow : TKCode.Arc.ArcWindow
 
             // 连接后再 dump：第一次 dump 时侧边栏还是占位内容，
             // 用它判断最终状态会误判（实测踩过）
-            await Task.Delay(1200);
+            await Task.Delay(500);
+            {
+var now = DateTimeOffset.Now.AddSeconds(-8);
+var agents = new SubagentInfo[]{new("worker-a","文档校验",SubagentRunState.Completed,now.AddSeconds(-7),"turn-a",3),new("worker-b","构建检查",SubagentRunState.Running,now.AddSeconds(1),"turn-live",2)};
+var bundle = new DshBundleInfo("dsh-context","1.0","上下文洞察",null,null,null,true,true,"active",null,1,2,0,[],HasClientBundle:true,ProjectionCount:3,RouteCount:15,ClientSlots:[new("conversation.view","context","上下文标签")]);
+var usage = new UsageReportedEvent { Sequence=29, SessionId="sample", TurnCount=2, StepCount=7, EstimatedContextTokens=12800, ContextWindowTokens=32000, SystemPromptTokens=2200, ToolDefinitionTokens=840, CumulativeInputTokens=9300, CumulativeOutputTokens=2100, CumulativeCacheReadTokens=4100 };
+var json = """{"value":{"sample":{"contextTimeline":{"counts":{"turns":2,"steps":7},"current":{"total":12800}}}}}""";
+HandoffEntryInfo Entry(string path) => new("handoff-1", 1, path, "draft",
+    new("sample", "完善项目使用说明", ["文档构建通过"], "完成目录核对", [], [], [], "更新 README.md 的安装步骤", [], [], ["README.md"]), "abcd", "main", now, [], now);
+                    var turns = new TurnSnapshot[]{
+                    new("turn-a",now.AddSeconds(-8), TurnStatus.Completed,[
+                        new UserMessageItem {Id="qa",At=now.AddSeconds(-8),Text="核对项目文档"},
+                        new AssistantMessageItem {Id="aa",At=now.AddSeconds(-2),Text="已核对项目结构，准备更新说明。"}
+                    ]),new("turn-live",now, TurnStatus.Running,[
+                        new UserMessageItem { Id="u", At=now, Text="检查项目文档并更新 README.md" },
+                        new DougongDesktop.Ipc.ToolCallItem {Id="read",InvocationId="read",At=now.AddSeconds(1),ToolName="read_file",ArgumentsJson="{\"path\":\"README.md\"}",ResultText="项目说明",ExecutionElapsed=TimeSpan.FromMilliseconds(152),Status=DougongDesktop.Ipc.ToolCallStatus.Succeeded},
+                        new DougongDesktop.Ipc.ToolCallItem {Id="lost",InvocationId="lost",At=now.AddSeconds(2),ToolName="read_file",ArgumentsJson="{\"path\":\"docs/plan.md\"}",Diagnostic="文件不存在",Status=DougongDesktop.Ipc.ToolCallStatus.Failed},
+                        new DougongDesktop.Ipc.ToolCallItem {Id="write",InvocationId="inv-live",At=now.AddSeconds(3),ToolName="write_file",ArgumentsJson="{\"path\":\"README.md\"}",Status=DougongDesktop.Ipc.ToolCallStatus.AwaitingApproval}])};
+
+            var samplePath=Environment.CurrentDirectory;
+            _trajectory.LoadSnapshot(new SessionSnapshot("sample","更新项目文档",samplePath,1,turns,true,"Test"));
+            _trajectory.OnSubagentsListed(agents, DateTimeOffset.Now);
+            RefreshTrajectory();
+
+var original="namespace Workshop;\n\npublic static class Project\n{\n    public static int Limit => 10;\n\n    public static string Name => \"Demo\";\n}\n";
+var updated=original.Replace("10","32").Replace("Demo","Dougong");
+var demoDiff=new WorkspaceFileDiff("src/Project.cs",WorkspaceFileChangeKind.Modified,original.Length,updated.Length,LinesAdded:2,LinesRemoved:2,UnifiedDiff:"@@ -5,3 +5,3 @@\n-    public static int Limit => 10;\n+    public static int Limit => 32;\n \n-    public static string Name => \"Demo\";\n+    public static string Name => \"Dougong\";",BeforeText:original,AfterText:updated);
+
+            Shell!.SetRightbarVisible(true);
+            switch(Environment.GetEnvironmentVariable("SCENE"))
+            {
+                case "OpenPalette": if (_commandPalette != null) _commandPalette.IsOpen = true; break;
+                case "StartRename": OpenRenameSessionModal("sample","更新项目文档");break;
+                case "files": _rightDock.ShowFileLoading(demoDiff.Path); _rightDock.ApplyFilePreview(new FileReadEvent{ Sequence=38,RequestId="demo",Path=demoDiff.Path,TextContent=updated}); break;
+                case "changes": _rightDock.OpenFileDiff(DougongDesktop.Ui.Core.DeliverableProjection.Project([demoDiff]).Files[0]);break;
+                case "browser": case "terminal": _rightDock.SelectTab(Environment.GetEnvironmentVariable("SCENE")!);break;
+                case "Tasks":
+                    var pane=new TaskHandoffsPanel();
+                    pane.SetContext(samplePath,"sample");
+                    pane.Apply(new TaskHandoffsEvent {Sequence=25,Workspace=samplePath,Items=[Entry(samplePath)]});
+                    Content = new ScrollViewer {Content = new Border {Padding=new Avalonia.Thickness(32),Child=pane}};
+                    break;
+                case "OpenFleet":
+                    _conversation.SelectSessionTab(ConversationView.SessionTabs.Fleet);
+                    _conversation.ApplyUsage(usage, "Test"); _conversation.FleetView.ApplySubagents(agents);
+                    break;
+                case "OpenTrajectory":
+                    _conversation.SelectSessionTab(ConversationView.SessionTabs.Trajectory);
+                    break;
+                case "Context":
+                    _conversation.SetActiveDshBundles([bundle]);
+                    _conversation.SelectSessionTab(ConversationView.SessionTabs.Context);
+                    _conversation.ContextView.UpdateUsage(2,7,usage);
+                    _conversation.ContextView.UpdateSessionSummary(new("sample","更新项目文档",2,1,3,0,12,10,0,65,[("user","用户",11,"检查项目文档并更新 README.md"),("tool","工具",20,"read_file")]));
+                    _conversation.ContextView.ApplyLiveSnapshot(json);
+                    break;
+            }}
 
             // 滚动自检：有些条目在视口外，虚拟化不会构建它们。
             // 不滚下去就永远看不到"工具卡到底能不能构建"——

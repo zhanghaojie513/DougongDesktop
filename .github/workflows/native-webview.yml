@@ -35,7 +35,21 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb xauth dbus-x11 libxkbcommon-x11-0 fonts-noto-cjk
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb xauth dbus-x11 libxkbcommon-x11-0 fonts-noto-cjk libgl1-mesa-dri libfontconfig1 libice6 libsm6 libxrender1 libxrandr2 libxi6 libxcursor1 libxinerama1
+      - name: Visual
+        run: |
+          python -m pip install pillow
+          dotnet build src/DougongDesktop.AwA.Desktop -c Release
+          dotnet build src/DougongDesktop.App -c Release
+      - if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1200x24" python audit.py
+      - if: runner.os == 'Windows'
+        run: python audit.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ runner.os }}
+          path: shots/
       - name: Windows WebView2
         if: runner.os == 'Windows'
         run: node tests/DougongDesktop.AwA.WebView.Checks/check.mjs

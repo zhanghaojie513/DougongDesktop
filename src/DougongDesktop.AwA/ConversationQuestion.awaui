@@ -1,50 +1,109 @@
 @using DougongDesktop.Ui.Core
-<Card>
-    <CardHeader><CardTitle>需要你的回答 · 已答 @Answered / @Request.Questions.Count</CardTitle></CardHeader>
-    <CardContent Class="question">
-        @if (Request.Questions.Count > 1)
-        {
-            <div class="choices">
-                @foreach (var tab in Request.Questions)
-                {
-                    <Button Class="question-tab" @key="tab.Id" aria-pressed="@(Active == tab ? "true" : "false")" Variant="@(Active == tab ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="() => Select(tab)">@(Draft.HasAnswer(tab.Id) ? "✓ " : "")@tab.Header</Button>
-                }
-            </div>
-        }
-        @if (Active is { } prompt)
-        {
+<div class="question-card" role="group" aria-label="需要你的回答">
+    <div class="question-header">
+        <div class="question-heading">
+            <Icon Document="@ArcIcons.CircleHelp" Size="@DesktopIcons.HintSize" />
+            <text class="question-title">需要你的回答</text>
+        </div>
+        <Badge Class="question-progress" Variant="@(Draft.IsComplete(Request.Questions) ? BadgeVariant.Success : BadgeVariant.Default)">已答 @Answered / @Request.Questions.Count</Badge>
+    </div>
+    @if (Request.Questions.Count > 1)
+    {
+        <div class="question-tabs" role="group" aria-label="问题切换">
+            @foreach (var tab in Request.Questions)
+            {
+                var active = Active == tab;
+                var answered = Draft.HasAnswer(tab.Id);
+                <Button Class="@TabClass(active, answered)"
+                        @key="tab.Id"
+                        Size="ControlSize.Small"
+                        aria-pressed="@(active ? "true" : "false")"
+                        aria-label="@(answered ? $"{tab.Header}（已答）" : tab.Header)"
+                        Variant="@(active ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                        @onclick="() => Select(tab)">
+                    @if (answered)
+                    {
+                        <Icon Document="@ArcIcons.CircleCheck" Size="@DesktopIcons.HintSize" />
+                    }
+                    <text class="tab-label">@tab.Header</text>
+                </Button>
+            }
+        </div>
+    }
+    @if (Active is { } prompt)
+    {
+        <div class="question-body">
             <div @key="prompt.Id" class="prompt">
-                <text class="wrap">@prompt.Header · @(prompt.MultiSelect ? "多选" : "单选")</text>
-                <text class="wrap">@prompt.Question</text>
-                @foreach (var option in prompt.Options)
+                <div class="prompt-head">
+                    <text class="prompt-question">@prompt.Question</text>
+                    <Badge Class="prompt-mode" Variant="BadgeVariant.Default">@prompt.Header · @(prompt.MultiSelect ? "多选" : "单选")</Badge>
+                </div>
+                @if (prompt.Options.Count > 0)
                 {
-                    var selected = Draft.IsSelected(prompt.Id, option.Label);
-                    <div @key="option.Label" class="option-row">
-                        <Button Class="question-option" Disabled="@(!Enabled)" aria-pressed="@(selected ? "true" : "false")" Variant="@(selected ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="() => Choose(prompt, option)">@(selected ? "✓ " + option.Label : option.Label)</Button>
-                        @if (option.Description is { Length: > 0 } description)
+                    <div class="question-options" role="group" aria-label="@($"{prompt.Header} 选项")">
+                        @foreach (var option in prompt.Options)
                         {
-                            <text class="option-desc">@description</text>
+                            var selected = Draft.IsSelected(prompt.Id, option.Label);
+                            <div @key="option.Label" class="option-row">
+                                <Button Class="@OptionClass(selected)"
+                                        Size="ControlSize.Small"
+                                        Disabled="@(!Enabled)"
+                                        aria-pressed="@(selected ? "true" : "false")"
+                                        aria-label="@(selected ? $"{option.Label}（已选中）" : option.Label)"
+                                        Variant="@(selected ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                                        @onclick="() => Choose(prompt, option)">
+                                    @if (selected)
+                                    {
+                                        <Icon Document="@ArcIcons.Check" Size="@DesktopIcons.HintSize" />
+                                    }
+                                    <text class="option-label">@option.Label</text>
+                                </Button>
+                                @if (option.Description is { Length: > 0 } description)
+                                {
+                                    <text class="option-desc">@description</text>
+                                }
+                            </div>
                         }
                     </div>
                 }
-                @if (prompt.AllowCustom)
-                {
-                    <Input Id="question-custom" aria-label="自定义答案" Disabled="@(!Enabled)" Placeholder="自定义答案" Value="@Draft.GetCustomText(prompt.Id)" ValueChanged="value => SetCustom(prompt.Id, value)" />
-                }
+            </div>
+        </div>
+        @if (prompt.AllowCustom)
+        {
+            <div @key="@("custom-" + prompt.Id)" class="question-custom-wrap">
+                <Input Id="question-custom"
+                       Class="question-custom-input h-7 min-h-7 rounded-[8px] px-2 text-xs"
+                       Size="ControlSize.Small"
+                       aria-label="自定义答案"
+                       Disabled="@(!Enabled)"
+                       Placeholder="自定义答案"
+                       Value="@Draft.GetCustomText(prompt.Id)"
+                       ValueChanged="value => SetCustom(prompt.Id, value)" />
             </div>
         }
-        <div class="choices">
-            <Button Class="question-send" Variant="ButtonVariant.Primary" @onclick="Answer" Disabled="@(!Enabled || !Draft.IsComplete(Request.Questions))">提交回答</Button>
-            <Button Class="question-cancel" Variant="ButtonVariant.Secondary" Disabled="@(!Enabled)" @onclick="Cancel">取消回答</Button>
-        </div>
-    </CardContent>
-</Card>
+    }
+    <div class="question-actions">
+        <Button Class="question-send h-7 min-h-7 px-3 rounded-[8px] text-xs" Size="ControlSize.Small" Variant="ButtonVariant.Primary" @onclick="Answer" Disabled="@(!Enabled || !Draft.IsComplete(Request.Questions))">提交回答</Button>
+        <Button Class="question-cancel h-7 min-h-7 px-3 rounded-[8px] text-xs" Size="ControlSize.Small" Variant="ButtonVariant.Secondary" Disabled="@(!Enabled)" @onclick="Cancel">取消回答</Button>
+    </div>
+</div>
 <style>
-    .question, .prompt { display: flex; flex-direction: column; gap: 8px; }
-    .choices { display: flex; flex-wrap: wrap; gap: 8px; }
-    .option-row { display: flex; flex-direction: column; gap: 2px; }
-    .option-desc { color: var(--dg-muted); font-size: var(--arc-type-sm); overflow-wrap: anywhere; }
-    .wrap { overflow-wrap: anywhere; }
+    .question-card { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; overflow: hidden; min-width: 0; width: 100%; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); font-size: var(--arc-type-xs); }
+    .question-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-2); min-width: 0; flex-shrink: 0; }
+    .question-heading { display: inline-flex; align-items: center; gap: var(--dg-space-1); min-width: 0; color: var(--dg-foreground); }
+    .question-title { font-size: var(--dg-body-size); font-weight: 600; color: var(--dg-foreground); overflow-wrap: anywhere; }
+    .question-progress, .prompt-mode { min-height: auto; padding: 0 var(--dg-space-2); flex-shrink: 0; font-size: var(--arc-type-xs); }
+    .question-tabs { display: flex; flex-wrap: wrap; gap: var(--dg-space-1); min-width: 0; flex-shrink: 0; }
+    .question-body { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: 168px; overflow-y: auto; overflow-x: hidden; width: 100%; min-width: 0; }
+    .prompt { display: flex; flex-direction: column; min-width: 0; gap: var(--dg-space-1); flex-shrink: 0; }
+    .prompt-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--dg-space-1) var(--dg-space-2); min-width: 0; }
+    .prompt-question { font-size: var(--dg-body-size); color: var(--dg-foreground); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .question-options { display: flex; flex-direction: column; min-width: 0; gap: var(--dg-space-1); }
+    .option-row { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; width: 100%; gap: var(--dg-space-1); }
+    .tab-label, .option-label { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+    .option-desc { padding-left: var(--dg-space-1); color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
+    .question-custom-wrap { min-width: 0; flex-shrink: 0; }
+    .question-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); padding-top: var(--dg-space-1); border-top: 1px solid var(--dg-border); flex-shrink: 0; }
 </style>
 @code {
     public UserQuestionRequest Request { get; set; } = null!;
@@ -53,6 +112,14 @@
     public bool Enabled { get; set; }
     private int Answered => Draft.AnsweredCount(Request.Questions);
     private UserQuestionPrompt? Active => Request.Questions.ElementAtOrDefault(Draft.ActiveIndex);
+    private static string TabClass(bool active, bool answered) => active
+        ? "question-tab is-active h-auto min-h-7 max-w-full px-2 py-1 rounded-[8px] bg-accent-subtle text-accent border-accent text-xs whitespace-normal text-left"
+        : answered
+            ? "question-tab is-answered h-auto min-h-7 max-w-full px-2 py-1 rounded-[8px] text-foreground text-xs whitespace-normal text-left"
+            : "question-tab h-auto min-h-7 max-w-full px-2 py-1 rounded-[8px] text-xs whitespace-normal text-left";
+    private static string OptionClass(bool selected) => selected
+        ? "question-option is-selected h-auto min-h-7 max-w-full px-3 py-1 rounded-[8px] bg-accent-subtle text-accent border-accent text-xs whitespace-normal justify-start text-left"
+        : "question-option h-auto min-h-7 max-w-full px-3 py-1 rounded-[8px] border-border bg-background text-foreground text-xs whitespace-normal justify-start text-left";
     private void Select(UserQuestionPrompt prompt)
     {
         Draft.ActiveIndex = Request.Questions.ToList().IndexOf(prompt);

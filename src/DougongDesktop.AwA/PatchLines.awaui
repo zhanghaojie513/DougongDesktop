@@ -1,13 +1,16 @@
 @using DougongDesktop.Ui.Core
-@foreach (var line in Lines.Index())
-{
-    <text @key="line.Index" class="@LineClass(line.Item.Kind)">@line.Item.Text</text>
-}
+<div class="patch-lines">
+    @foreach (var line in Lines.Index())
+    {
+        <text @key="line.Index" class="@LineClass(line.Item.Kind)">@line.Item.Text</text>
+    }
+</div>
 <style>
-    .patch-line { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; flex-shrink: 0; min-height: 18px; }
-    .patch-added { color: var(--arc-success); }
-    .patch-removed { color: var(--arc-danger); }
-    .patch-header { color: var(--dg-muted); font-weight: 600; background-color: var(--arc-surface-raised); }
+    .patch-lines { display: flex; flex-direction: column; gap: 1px; width: 100%; min-width: 0; }
+    .patch-line { display: block; width: 100%; min-width: 0; padding: 1px var(--dg-space-2); border-left: 2px solid transparent; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); line-height: 1.5; color: var(--dg-foreground); white-space: pre-wrap; overflow-wrap: anywhere; flex-shrink: 0; min-height: 18px; }
+    .patch-added { color: var(--arc-success); background-color: var(--arc-success-subtle); border-left-color: var(--arc-success); }
+    .patch-removed { color: var(--arc-danger); background-color: var(--arc-danger-subtle); border-left-color: var(--arc-danger); }
+    .patch-header { color: var(--arc-accent); font-weight: 600; background-color: var(--arc-accent-subtle); border-left-color: var(--arc-accent); }
 </style>
 @code {
     public IReadOnlyList<DeliverableDiffLine> Lines { get; set; } = [];

@@ -109,10 +109,11 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
 
     public void Create() => Create(null);
 
-    private void Create(string? pluginPrompt)
+    private void Create(string? pluginPrompt, bool fromHome = false)
     {
         if (!CanStartSession) return;
         _opening = Id();
+        _homeRequest = fromHome ? _opening : null;
         _pluginDraft = pluginPrompt == null ? null : new(_opening, Current, Workspace, pluginPrompt);
         Status = "正在创建会话…";
         Send(new CreateSessionCommand { RequestId = _opening, Workspace = Workspace });
@@ -502,6 +503,17 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
                     Browse("");
                 }
                 if (command is CreateSessionCommand or TaskHandoffCommand) RefreshSessions();
+                if (command is CreateSessionCommand created && created.RequestId == _homeRequest)
+                {
+                    _homeRequest = null;
+                    if (created.Workspace == Workspace && session.Items.Count == 0 &&
+                        _homeDrafts.Remove(Workspace, out var draft))
+                    {
+                        session.Draft = draft.Draft;
+                        session.DraftAttachments = draft.DraftAttachments;
+                        SubmitDraft(session, session.Draft);
+                    }
+                }
                 if (plugin != null && command is CreateSessionCommand && plugin.Workspace == Workspace &&
                     session.Items.Count == 0 && CanCompose)
                     AppendReference(session, plugin.Prompt, newLine: true);
@@ -659,6 +671,7 @@ public sealed partial class ConversationWorkspace(string initialDirectory)
         }
         Status = error;
         if (_searchRequest == command.RequestId) _searchRequest = null;
+        if (_homeRequest == command.RequestId) _homeRequest = null;
         if (_opening == command.RequestId) _opening = null;
         if (_directoryRequest == command.RequestId) _directoryRequest = null;
         if (_fileRequest == command.RequestId || _saveRequest == command.RequestId)

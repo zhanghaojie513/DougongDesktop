@@ -23,19 +23,21 @@
             }
             @foreach (var entry in VisibleRows())
             {
-                <div @key="entry.Row.Item.Id" data-message="@entry.Row.Item.Id">
+                <div @key="entry.Row.Item.Id" class="message-row" data-message="@entry.Row.Item.Id">
                     @if (entry.Header is { } header)
                     {
-                        <Button Class="work-toggle" Variant="ButtonVariant.Ghost" aria-expanded="@(entry.Visible ? "true" : "false")" @onclick="() => ToggleWork(entry)">@header</Button>
-                        @if (entry.Preview is { } preview)
-                        {
-                            <text class="muted">@preview</text>
-                        }
+                        <div class="work-heading">
+                            <Button Class="work-toggle" Variant="ButtonVariant.Ghost" aria-expanded="@(entry.Visible ? "true" : "false")" @onclick="() => ToggleWork(entry)">@header</Button>
+                            @if (entry.Preview is { } preview)
+                            {
+                                <text class="work-preview">@preview</text>
+                            }
+                        </div>
                         <ArcSpringDisclosure IsOpen="@entry.Visible" Class="work-disclosure">
                             @if (entry.Visible)
                             {
                                 <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(entry.Row.Item)">
-                                    <ConversationMessage
+                                    <ConversationMessage CopyText="@CopyText"
                                         Policy="@Policy"
                                         ReadAloud="@ReadAloud"
                                         Speaking="@(SpeakingId == entry.Row.Item.Id)"
@@ -63,7 +65,7 @@
                     else if (entry.Visible)
                     {
                         <ExtensionMenu Extensions="@Extensions" Target="@ExtensionMenu.Message(entry.Row.Item)">
-                            <ConversationMessage
+                            <ConversationMessage CopyText="@CopyText"
                                 Policy="@Policy"
                                 ReadAloud="@ReadAloud"
                                 Speaking="@(SpeakingId == entry.Row.Item.Id)"
@@ -111,8 +113,7 @@
     {
         <ConversationDeliverables @key="changes" Changes="@changes" Model="@Model" Revision="@Revision" />
     }
-    <ComposerTools Mounted="@ToolsReady" Model="@Model" Session="@Session" Revision="@Revision" OnSkill="InsertSkill" />
-    <div class="composer">
+    <div class="@(QuestionLocked ? "composer composer-question" : "composer composer-default")">
         @if (Session.DecisionNotice is { } expired)
         {
             <text class="muted" aria-live="polite">@expired</text>
@@ -120,17 +121,17 @@
         @if (Session.Decision is { } decision)
         {
             <div @key="decision.Id" class="decision">
-                <DecisionCountdown Model="@Model" ExpiresAt="@decision.ExpiresAt" Count="@Session.DecisionCount" />
                 @if (decision.Error is { } failure)
                 {
                     <text class="error" aria-live="polite">@failure</text>
                 }
                 @if (decision.Approval is { } approval)
                 {
-                    <ConversationApproval Request="@approval" Workspace="@Model" Enabled="@Model.CanRespond" />
+                    <ConversationApproval Count="@Session.DecisionCount" Request="@approval" Workspace="@Model" Enabled="@Model.CanRespond" />
                 }
                 @if (decision.Question is { } question)
                 {
+                    <DecisionCountdown Model="@Model" ExpiresAt="@decision.ExpiresAt" Count="@Session.DecisionCount" />
                     <ConversationQuestion Request="@question" Workspace="@Model" Draft="@decision.Draft" Enabled="@Model.CanRespond" />
                 }
             </div>
@@ -168,8 +169,9 @@
                 @foreach (var path in Session.DraftAttachments)
                 {
                     <div @key="path" class="attachment">
-                        <text class="attachment-path">@path</text>
-                        <Button Class="attachment-remove" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.RemoveAttachment(Session, path)">移除</Button>
+                        <Icon Document="@DesktopIcons.Paperclip" Size="@DesktopIcons.ActionSize" />
+                        <text class="attachment-path" title="@path">@Path.GetFileName(path)</text>
+                        <Button Class="attachment-remove" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.RemoveAttachment(Session, path)" title="移除附件" aria-label="移除附件"><Icon Document="@DesktopIcons.X" Size="@DesktopIcons.ActionSize" /></Button>
                     </div>
                 }
             </div>
@@ -182,22 +184,23 @@
         {
             <text class="muted">@notice</text>
         }
-        <div class="actions">
-            <Button Class="attachment-pick" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft || _picking.Value)" @onclick="PickAttachments">添加附件</Button>
-            @if (Session.DraftAttachments.Count > 0 && string.IsNullOrWhiteSpace(Draft))
-            {
-                <Button Class="attachment-send" Disabled="@(!Model.CanWriteDraft)" @onclick="SendFiles">@(QueueMode ? "附件排队" : "仅发送附件")</Button>
-            }
-            @if (Session.Running)
-            {
-                @if (!Session.Stopping && Model.CanWriteDraft && (!string.IsNullOrWhiteSpace(Draft) || Session.DraftAttachments.Count > 0))
+        @if ((Session.Decision?.Approval == null || !Model.CanRespond) && (Session.Running || SendAttachmentsOnly))
+        {
+            <div class="actions">
+                @if (SendAttachmentsOnly)
                 {
-                    <Button Class="queue-interrupt" Variant="ButtonVariant.Secondary" @onclick="Interrupt">停止并发送</Button>
+                    <Button Class="attachment-send" Disabled="@(!Model.CanWriteDraft)" @onclick="SendFiles">@(QueueMode ? "附件排队" : "仅发送附件")</Button>
                 }
-                <Button Class="conversation-stop" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanStop)" @onclick="Model.Stop">@(Session.Stopping ? "正在停止…" : "停止本轮")</Button>
-            }
-            <Button Class="conversation-latest" Variant="ButtonVariant.Ghost" @onclick="FollowLatest">跳到最新</Button>
-        </div>
+                @if (Session.Running)
+                {
+                    @if (!Session.Stopping && Model.CanWriteDraft && (!string.IsNullOrWhiteSpace(Draft) || Session.DraftAttachments.Count > 0))
+                    {
+                        <Button Class="queue-interrupt" Variant="ButtonVariant.Secondary" @onclick="Interrupt">停止并发送</Button>
+                    }
+                    <Button Class="@(QuestionLocked ? "conversation-stop h-7 min-h-7 px-3 rounded-[8px] text-xs" : "conversation-stop")" Size="@(QuestionLocked ? ControlSize.Small : ControlSize.Medium)" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanStop)" @onclick="Model.Stop">@(Session.Stopping ? "正在停止…" : "停止本轮")</Button>
+                }
+            </div>
+        }
         @if (Commands.Any() || Suggestions.Any())
         {
             <div class="skills">
@@ -211,18 +214,32 @@
                 }
             </div>
         }
-        <ChatComposer Text="@Draft" Class="conversation-input" Labels="@(QueueMode ? QueueLabels : Labels)"
-                      Placeholder="@(QueueMode ? "追加消息，按 Enter 排队" : "输入消息")" IsEnabled="@Model.CanWriteDraft"
-                      IsAttachmentEnabled="false" OnReady="@HandleComposerReady" OnTextChanged="ComposerTextChanged" OnSent="Send" />
+        @if (!QuestionLocked)
+        {
+            <div @key="Session.Id" class="@(Session.Decision?.Approval != null ? "input-box approval-locked" : "input-box")">
+                <ChatComposer Text="@Draft" Class="conversation-input" Labels="@(QueueMode ? QueueLabels : Labels)"
+                              Placeholder="@(Session.Decision?.Approval != null ? "处理审批后可继续发送" : QueueMode ? "追加消息，按 Enter 排队" : "输入消息")" IsEnabled="@Model.CanWriteDraft"
+                              IsAttachmentEnabled="false" OnReady="@HandleComposerReady" OnTextChanged="ComposerTextChanged" OnSent="Send" />
+                <ComposerTools Attach="@PickAttachments" Picking="@_picker.Busy" Latest="@FollowLatest" Mounted="@ToolsReady" Model="@Model" Session="@Session" Revision="@Revision" OnSkill="InsertSkill" />
+            </div>
+        }
     </div>
 </div>
 
 <style>
     .transcript { width: 100%; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
     .history-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; width: 100%; }
-    .history { width: 100%; min-width: 0; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; padding: var(--dg-space-5); gap: var(--dg-space-4); }
-    .composer { display: flex; flex-direction: column; gap: var(--dg-space-3); padding: var(--dg-space-4) var(--dg-space-5); border-top: 1px solid var(--dg-border); max-height: 48%; overflow-y: auto; }
+    .history { width: 100%; min-width: 0; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; padding: var(--dg-space-3) 0 var(--dg-space-5); gap: var(--dg-space-4); }
+    .work-heading { display: flex; align-items: center; gap: var(--dg-space-2); }
+    .work-preview { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dg-muted); font-size: var(--arc-type-xs); }
+    .message-row { width: 100%; min-width: 0; max-width: var(--dg-composer-width); padding: 0 var(--dg-space-5); margin: 0 auto; flex-shrink: 0; }
+    .composer { display: flex; flex-direction: column; gap: var(--dg-space-2); padding: var(--dg-space-2) var(--dg-space-5) var(--dg-space-4); width: 100%; max-width: var(--dg-composer-width); align-self: center; }
+    .composer-default { max-height: 60%; overflow-y: auto; }
+    .composer-question { flex-shrink: 0; max-height: 100%; min-height: 0; overflow: hidden; padding-top: var(--dg-space-1); padding-bottom: var(--dg-space-2); gap: var(--dg-space-1); }
+    .input-box { display: flex; flex-direction: column; flex-shrink: 0; gap: var(--dg-space-1); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-composer); padding: var(--dg-space-2) var(--dg-space-3) var(--dg-space-3); }
     .decision { display: flex; flex-direction: column; gap: var(--dg-space-2); flex-shrink: 0; }
+    .composer-question .decision { flex: 0 1 auto; min-height: 0; overflow: hidden; gap: var(--dg-space-1); }
+    .composer-question .actions, .composer-question .muted, .composer-question .error { flex-shrink: 0; }
     .queue-header { display: flex; align-items: center; justify-content: space-between; }
     .attachments { display: flex; flex-direction: column; max-height: 104px; overflow-y: auto; }
     .attachment { display: flex; align-items: center; gap: var(--dg-space-3); flex-shrink: 0; }
@@ -235,6 +252,7 @@
 </style>
 
 @code {
+    public Action<string> CopyText { get; set; } = null!;
     public ArcExtensionHost Extensions { get; set; } = null!;
     public Func<DougongDesktop.App.Platform.IVoiceRecorder> CreateRecorder { get; set; } = null!;
     public Action<string>? Inspect { get; set; }
@@ -267,6 +285,8 @@
     }
     private int _revision;
     private readonly State<int> _draftVersion = new(0);
+    private bool QuestionLocked => Session.Decision?.Question != null;
+    private bool SendAttachmentsOnly => Session.DraftAttachments.Count > 0 && string.IsNullOrWhiteSpace(Draft);
     private string Draft { get { _ = _draftVersion.Value; return Session.Draft; } }
     [State] private int _limit = 48;
     private readonly Ref<Element> _history = new();
@@ -317,31 +337,8 @@
         _boundComposer = composer;
         ComposerReady?.Invoke(composer, true);
     }
-    private readonly State<bool> _picking = new(false);
-    private async void PickAttachments()
-    {
-        if (_picking.Peek() || !Model.CanWriteDraft || Root?.Platform.Files is not { IsSupported: true } storage ||
-            Root.Host?.Dispatcher is not { } dispatcher) return;
-        var target = Session;
-        _picking.Value = true;
-        string[] paths = [];
-        string? error = null;
-        try
-        {
-            var files = await storage.OpenFilesAsync(new() { Title = "添加附件", AllowMultiple = true });
-            paths = files.Select(file => file.Path).ToArray();
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { error = ex.Message; }
-        dispatcher.Post(() =>
-        {
-            if (!IsMounted) return;
-            _picking.Value = false;
-            if (target != Session || Model.Current != target) return;
-            if (error != null) Model.AttachmentPickerFailed(target, error);
-            else if (paths.Length > 0) Model.ImportAttachments(target, paths);
-        });
-    }
+    private readonly DraftAttachmentPicker _picker = new();
+    private void PickAttachments() => _picker.Open(Root?.Host, Model, Session, () => IsMounted);
 
     private void SendFiles()
     {

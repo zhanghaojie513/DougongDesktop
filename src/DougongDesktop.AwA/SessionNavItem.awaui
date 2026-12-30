@@ -1,16 +1,172 @@
-<Button Class="session-button" Disabled="@Disabled" title="@Title"
+<Button Class="@ButtonClass" Disabled="@Disabled" title="@Tooltip"
         aria-current="@(Selected ? "page" : "false")"
-        Variant="@(Selected ? ButtonVariant.Secondary : ButtonVariant.Ghost)" @onclick="Select">@Title</Button>
+        Variant="@(Selected ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+        @onclick="Select">
+    <div class="@(Selected ? "session-icon session-icon-selected" : "session-icon")" aria-hidden="true">
+        <Icon Document="@DesktopIcons.MessageSquare" Size="@DesktopIcons.HintSize" />
+    </div>
+    <text class="session-title">@Title</text>
+    @if (NeedsResponse)
+    {
+        <Badge Class="session-badge" Variant="BadgeVariant.Danger" ShowDot="true">待答复</Badge>
+    }
+    @if (Pinned)
+    {
+        <div class="session-pin" title="已置顶">
+            <div class="session-pin-icon" aria-hidden="true">
+                <Icon Document="@ArcIcons.Pin" Size="@DesktopIcons.HintSize" />
+            </div>
+            <text class="session-pin-text">已置顶</text>
+        </div>
+    }
+    else if (!NeedsResponse && RelativeTime is { Length: > 0 } time)
+    {
+        <text class="session-time">@time</text>
+    }
+</Button>
 
-<style>
-    .session-button { width: 100%; justify-content: flex-start; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; }
+<style global>
+    #workspace-sidebar .session-button[data-slot="arc-button"] {
+        display: flex;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        height: var(--dg-nav-height);
+        min-height: var(--dg-nav-height);
+        padding: 0 var(--dg-space-2);
+        margin-bottom: 2px;
+        align-items: center;
+        justify-content: flex-start;
+        overflow: hidden;
+        border-color: transparent;
+        box-shadow: none;
+        color: var(--dg-foreground);
+        font-size: var(--dg-body-size);
+        font-weight: 400;
+    }
+    #workspace-sidebar .session-button[data-slot="arc-button"] > :first-child {
+        display: flex;
+        flex: 1 1 0%;
+        align-items: center;
+        justify-content: flex-start;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        gap: var(--dg-space-2);
+    }
+    #workspace-sidebar .session-button[data-slot="arc-button"]:hover:not(:disabled) {
+        background-color: var(--arc-ghost-raised-hover);
+        color: var(--dg-foreground);
+        box-shadow: none;
+    }
+    #workspace-sidebar .session-button[data-slot="arc-button"]:hover:not(:disabled) .session-icon {
+        color: var(--dg-foreground);
+    }
+    #workspace-sidebar .session-button[data-slot="arc-button"]:disabled {
+        color: var(--dg-muted);
+    }
+    #workspace-sidebar .session-button[aria-current="page"][data-slot="arc-button"],
+    #workspace-sidebar .session-button[aria-current="page"][data-slot="arc-button"]:hover {
+        background-color: var(--dg-bubble);
+        color: var(--dg-selected);
+        border-color: transparent;
+        box-shadow: none;
+        font-weight: 600;
+    }
+    #workspace-sidebar .session-button[aria-current="page"][data-slot="arc-button"] .session-icon,
+    #workspace-sidebar .session-button[aria-current="page"][data-slot="arc-button"] .session-time,
+    #workspace-sidebar .session-button[aria-current="page"][data-slot="arc-button"] .session-pin {
+        color: var(--dg-selected);
+    }
+    #workspace-sidebar .session-button .session-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        color: var(--dg-muted);
+    }
+    #workspace-sidebar .session-button .session-icon-selected {
+        color: var(--dg-selected);
+    }
+    #workspace-sidebar .session-button .session-title {
+        display: block;
+        flex: 1 1 0%;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        text-align: left;
+    }
+    #workspace-sidebar .session-button .session-badge {
+        min-height: auto;
+        padding: 0 var(--dg-space-2);
+        flex-shrink: 0;
+        white-space: nowrap;
+        font-size: var(--arc-type-xs);
+    }
+    #workspace-sidebar .session-button .session-pin {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+        white-space: nowrap;
+        color: var(--dg-muted);
+        font-size: var(--arc-type-xs);
+    }
+    #workspace-sidebar .session-button .session-pin-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+    #workspace-sidebar .session-button .session-pin-text {
+        white-space: nowrap;
+    }
+    #workspace-sidebar .session-button .session-time {
+        flex-shrink: 0;
+        white-space: nowrap;
+        font-size: var(--arc-type-xs);
+        color: var(--dg-muted);
+        font-variant-numeric: tabular-nums;
+    }
 </style>
 
 @code {
     public SessionSummary Session { get; set; } = null!;
     public bool Disabled { get; set; }
     public bool Selected { get; set; }
+    public bool Pinned { get; set; }
+    public bool NeedsResponse { get; set; }
     public Action<string>? OnSelect { get; set; }
+    private string ButtonClass => Selected ? "session-button session-button-selected" : "session-button";
     private string Title => string.IsNullOrWhiteSpace(Session.Title) ? Session.Id : Session.Title;
+    private string? RelativeTime => FormatRelative(Session.UpdatedAt);
+    private string Tooltip
+    {
+        get
+        {
+            var status = NeedsResponse ? "待答复" : Pinned ? "已置顶" : null;
+            return (status, RelativeTime) switch
+            {
+                ({ } s, { } t) => $"{Title} · {s} · {t}",
+                ({ } s, null) => $"{Title} · {s}",
+                (null, { } t) => $"{Title} · {t}",
+                _ => Title
+            };
+        }
+    }
     private void Select() => OnSelect?.Invoke(Session.Id);
+
+    private static string? FormatRelative(DateTimeOffset at)
+    {
+        if (at <= DateTimeOffset.UnixEpoch) return null;
+        var span = DateTimeOffset.Now - at;
+        if (span.TotalMinutes < 1) return "刚刚";
+        if (span.TotalHours < 1) return $"{(int)span.TotalMinutes}分钟";
+        if (span.TotalDays < 1) return $"{(int)span.TotalHours}小时";
+        if (span.TotalDays < 30) return $"{(int)span.TotalDays}天";
+        return at.ToLocalTime().ToString("MM-dd");
+    }
 }

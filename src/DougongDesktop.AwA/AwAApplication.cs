@@ -128,12 +128,15 @@ public sealed class AwAApplication : Application
 
         void SyncTheme()
         {
-            var dark = Probe.Appearance switch
+            var windowTheme = Probe.Appearance switch
             {
-                ProbeAppearance.Dark => true,
-                ProbeAppearance.Light => false,
-                _ => preference?.PrefersDark == true,
+                ProbeAppearance.Dark => WindowTheme.Dark,
+                ProbeAppearance.Light => WindowTheme.Light,
+                _ => WindowTheme.System,
             };
+            if (host.Window.Theme != windowTheme) host.Window.SetTheme(windowTheme);
+            var dark = windowTheme == WindowTheme.Dark ||
+                (windowTheme == WindowTheme.System && preference?.PrefersDark == true);
             var appearance = dark ? ArcAppearance.Dark : ArcAppearance.Light;
             var motion = Preferences.Reduced || reducedMotion?.PrefersReducedMotion == true
                 ? ArcMotionLevel.Reduced

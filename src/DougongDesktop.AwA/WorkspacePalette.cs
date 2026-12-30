@@ -16,6 +16,7 @@ public sealed partial class WorkspacePalette : Component
     private readonly State<string> _query = new("");
     private readonly State<int> _index = new(0);
     private readonly Ref<Element> _input = new();
+    private readonly Ref<Element> _selected = new();
     private const int PageSize = 7;
     private bool _closed;
 
@@ -33,7 +34,42 @@ public sealed partial class WorkspacePalette : Component
             $"{entry.Label} {entry.Group} {entry.Keywords}".Contains(word, StringComparison.OrdinalIgnoreCase))).ToArray();
     }
 
-    private void Search(string text) { _index.Value = 0; _query.Value = text; }
+    private void Select(int index)
+    {
+        _index.Value = index;
+        Root?.RequestAfterLayout(() =>
+        {
+            if (IsMounted && _selected.Current is { } row)
+                _ = row.GetScrollContainer()?.ScrollIntoView(row);
+        });
+    }
+
+    private void Search(string text) { _query.Value = text; Select(0); }
+
+    private static AwAUI.UI.Icon Symbol(AwAUI.Svg.SvgDocument icon) =>
+        new() { Document = icon, Size = DesktopIcons.ActionSize };
+
+    private static NodeList Option(PaletteEntry entry)
+    {
+        var icon = entry.Group switch
+        {
+            "会话" or "切换会话" => DesktopIcons.MessageSquare,
+            "工作区" => DesktopIcons.Folder,
+            "设置" => DesktopIcons.Settings,
+            "视图" => DesktopIcons.PanelLeft,
+            "外观" => DesktopIcons.Palette,
+            _ => DesktopIcons.ChevronRight
+        };
+        var nodes = new NodeList
+        {
+            Symbol(icon),
+            new Div { Class = "palette-label", Children = [new Text(entry.Label)] },
+            new Div { Class = "palette-category", Children = [new Text(entry.Group)] }
+        };
+        if (!string.IsNullOrEmpty(entry.Hint))
+            nodes.Add(new Div { Class = "palette-key", Children = [new Text(entry.Hint)] });
+        return nodes;
+    }
     private void Finish(PaletteEntry? entry = null)
     {
         if (_closed) return;
@@ -49,7 +85,7 @@ public sealed partial class WorkspacePalette : Component
         if (e.PhysicalKey is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown)) return;
         var count = Matches().Length;
         if (count > 0)
-            _index.Value = (Math.Min(_index.Peek(), count - 1) + count + (e.PhysicalKey == PhysicalKey.ArrowUp ? -1 : 1)) % count;
+            Select((Math.Min(_index.Peek(), count - 1) + count + (e.PhysicalKey == PhysicalKey.ArrowUp ? -1 : 1)) % count);
         _input.Current?.Focus();
         e.PreventDefault();
         e.StopPropagation();
@@ -67,17 +103,19 @@ public sealed partial class WorkspacePalette : Component
             var entry = matches[i];
             rows.Add(new Button
             {
+                Ref = i == active ? _selected : null,
                 Key = $"{entry.Group}:{entry.Label}:{i}",
                 Class = i == active ? "palette-row palette-current" : "palette-row",
-                Variant = i == active ? ButtonVariant.Secondary : ButtonVariant.Ghost,
+                Variant = ButtonVariant.Ghost,
                 OnClick = _ => Finish(entry),
                 Rest = new AttributeDictionary
                 {
                     ["id"] = $"palette-option-{i}",
                     ["role"] = "option",
+                    ["title"] = entry.Label,
                     ["aria-selected"] = i == active ? "true" : "false"
                 },
-                Children = [new Text(entry.Group + " · " + entry.Label), new Text(entry.Hint ?? "")]
+                Children = Option(entry)
             });
         }
         var queryRest = new AttributeDictionary
@@ -91,7 +129,7 @@ public sealed partial class WorkspacePalette : Component
             Open = true, OpenChanged = open => { if (!open) Finish(); },
             Children = [new DialogContent
             {
-                CloseLabel = "关闭命令面板", Class = "workspace-palette",
+                CloseLabel = "关闭命令面板", Class = "dg-dialog workspace-palette",
                 OnEscapeKeyDown = e =>
                 {
                     if (_query.Peek().Length == 0) return;
@@ -104,20 +142,20 @@ public sealed partial class WorkspacePalette : Component
                     new DialogTitle { Children = [new Text("命令面板")] },
                     new Input
                     {
-                        Id = "palette-query", Ref = _input,
+                        Id = "palette-query", Ref = _input, Leading = Symbol(DesktopIcons.Search),
                         Rest = queryRest,
                         Value = _query.Value, ValueChanged = Search,
                         Placeholder = "搜索命令、工作区或会话",
                         OnSubmit = _ => { if (active >= 0) Finish(matches[active]); }
                     },
                     new Div { Id = "palette-results", Class = "palette-results", Role = Role.ListBox, AriaLabel = "匹配结果", Children = rows },
-                    new Div { Class = "dg-admin-row", Children =
+                    new Div { Class = "palette-footer", Children =
                     [
                         new Text($"↑ ↓ 选择   ↵ 执行   Esc 返回   {active + 1}/{matches.Length}"),
                         new Button { Disabled = first == 0, Variant = ButtonVariant.Ghost,
-                            OnClick = _ => _index.Value = first - PageSize, Children = [new Text("上一页")] },
+                            OnClick = _ => Select(first - PageSize), Children = [new Text("上一页")] },
                         new Button { Disabled = first + PageSize >= matches.Length, Variant = ButtonVariant.Ghost,
-                            OnClick = _ => _index.Value = first + PageSize, Children = [new Text("下一页")] }
+                            OnClick = _ => Select(first + PageSize), Children = [new Text("下一页")] }
                     ] }
                 ]
             }]

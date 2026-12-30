@@ -29,7 +29,7 @@ public partial class ConversationTranscript
     private static bool IsStep(ConversationItem item) => item switch
     {
         ReasoningItem => true,
-        ToolCallItem tool => tool.Status is not (ToolCallStatus.AwaitingApproval or ToolCallStatus.Unknown)
+        ToolCallItem tool => tool.Status is not (ToolCallStatus.AwaitingApproval or ToolCallStatus.Unknown or ToolCallStatus.Failed or ToolCallStatus.Rejected)
             && !tool.MayHaveIrreversibleEffects && !SkillProjection.IsSkillToolCall(tool)
             && !tool.ToolName.Equals("present_files", StringComparison.OrdinalIgnoreCase)
             && !tool.ToolName.Equals("exit_plan_mode", StringComparison.OrdinalIgnoreCase),

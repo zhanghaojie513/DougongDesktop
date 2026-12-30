@@ -1,31 +1,67 @@
 @using AwA.Arc.Terminal
 <div class="terminal">
-    <div class="bar">
-        <StatusDot Tone="@(Running ? StatusDotTone.Success : StatusDotTone.Neutral)" Pulse="@Running" Size="StatusDotSize.Sm" />
-        <text class="terminal-status">@Status</text>
-        @if (Running)
-        {
-            <Button Class="terminal-stop" Variant="ButtonVariant.Ghost" @onclick="AskStop">退出</Button>
-            <Button Class="terminal-restart" Variant="ButtonVariant.Secondary" @onclick="AskRestart">重启</Button>
-        }
-        else
-        {
-            <Button Class="dock-start-terminal" Variant="ButtonVariant.Secondary" @onclick="Start">@(Terminal.Generation == 0 ? "启动终端" : "重新启动")</Button>
-        }
+    <div class="terminal-bar" role="toolbar" aria-label="终端操作">
+        <div class="terminal-meta">
+            <StatusDot Status="@StatusKey" Tone="@StatusTone" Shape="@StatusShape" Pulse="@Running" ShowLabel="false" Label="@StatusAccessibleLabel" Size="StatusDotSize.Sm" />
+            <text class="@StatusClass" role="status" aria-live="polite" title="@StatusTooltip">@DisplayStatus</text>
+            @if (Running)
+            {
+                <text class="terminal-size" aria-label="@($"终端尺寸 {Terminal.Columns} 列 {Terminal.Rows} 行")">@($"{Terminal.Columns}×{Terminal.Rows}")</text>
+            }
+        </div>
+        <div class="terminal-actions">
+            @if (Running)
+            {
+                <Button Class="terminal-clear terminal-action" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" title="清空屏幕输出" aria-label="清屏" @onclick="Clear">清屏</Button>
+                <Button Class="terminal-restart terminal-action" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" title="重启终端" aria-label="重启终端" @onclick="AskRestart"><Icon Document="@DesktopIcons.RefreshCw" Size="@DesktopIcons.HintSize" /><text>重启</text></Button>
+                <Button Class="terminal-stop terminal-action" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" title="退出终端" aria-label="退出终端" @onclick="AskStop"><Icon Document="@DesktopIcons.Square" Size="@DesktopIcons.HintSize" /><text>退出</text></Button>
+            }
+            else
+            {
+                @if (Terminal.Generation > 0)
+                {
+                    <Button Class="terminal-clear terminal-action" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" title="清空屏幕输出" aria-label="清屏" @onclick="Clear">清屏</Button>
+                }
+                <Button Class="dock-start-terminal terminal-action" Size="ControlSize.Small" Variant="ButtonVariant.Primary" title="@(Terminal.Generation == 0 ? "在当前目录启动终端" : "重新启动终端")" aria-label="@(Terminal.Generation == 0 ? "启动终端" : "重新启动")" @onclick="Start"><Icon Document="@(Terminal.Generation == 0 ? DesktopIcons.Terminal : DesktopIcons.RefreshCw)" Size="@DesktopIcons.HintSize" /><text>@(Terminal.Generation == 0 ? "启动终端" : "重新启动")</text></Button>
+            }
+        </div>
     </div>
-    <div class="surface" @ref="_surface">
-        <TerminalView Backend="@Terminal.Backend" ShowBorder="false" FillContainer="true" OnData="@Terminal.Write"
-                      OnViewportSizeChanged="@Terminal.Resize" />
+    @if (Error is { Length: > 0 } error)
+    {
+        <div class="terminal-alert">
+            <Alert @key="Terminal.Generation" Tone="AlertTone.Danger" Title="终端启动失败" Description="@error" Dismissible="true" OnDismiss="@Terminal.DismissError" />
+        </div>
+    }
+    <div class="terminal-surface" @ref="_surface">
+        <TerminalView Backend="@Terminal.Backend"
+                      ShowBorder="false"
+                      FillContainer="true"
+                      FontFamily="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                      MinimumContrastRatio="@SyncThemeContrast()"
+                      OnData="@Terminal.Write"
+                      OnViewportSizeChanged="@HandleViewportResize"
+                      OnLinkClick="@Terminal.OpenLink" />
+        @if (Terminal.Generation == 0 && !Running && Error is null)
+        {
+            <div class="terminal-idle" aria-hidden="true">
+                <div class="terminal-idle-icon">
+                    <Icon Document="@DesktopIcons.Terminal" Size="@DesktopIcons.NavigationSize" />
+                </div>
+                <text class="terminal-idle-title">工作区终端</text>
+                <text class="terminal-idle-path" title="@Terminal.DirectoryPath">@Terminal.DisplayDirectory</text>
+                <text class="terminal-idle-hint">点击上方「启动终端」启动交互式 Shell</text>
+            </div>
+        }
     </div>
     @if (_confirmation.Value is { } request && Running)
     {
         <Dialog Open="true" OpenChanged="OpenChanged">
-            <DialogContent CloseLabel="关闭">
+            <DialogContent Class="dg-dialog" CloseLabel="关闭">
                 <DialogHeader>
                     <DialogTitle>@(request.Restart ? "重启终端？" : "退出终端？")</DialogTitle>
                     <DialogDescription>@Terminal.DirectoryPath</DialogDescription>
                 </DialogHeader>
-                <text class="terminal-status">@(request.Restart ? "当前进程将被中断，屏幕会清空，新终端从上面的目录启动。" : "当前进程将被中断，终端输出会保留到下次启动。")</text>
+                <text class="terminal-dialog-note">@(request.Restart ? "当前进程将被中断，屏幕会清空，新终端从上面的目录启动。" : "当前进程将被中断，终端输出会保留到下次启动。")</text>
                 <DialogFooter>
                     <Button Class="terminal-cancel" Variant="ButtonVariant.Secondary" @onclick="Cancel">取消</Button>
                     <Button Class="terminal-confirm" Variant="ButtonVariant.Danger" @onclick="Confirm">@(request.Restart ? "确认重启" : "确认退出")</Button>
@@ -35,10 +71,23 @@
     }
 </div>
 <style>
-    .terminal { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-    .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px; }
-    .terminal-status { overflow-wrap: anywhere; }
-    .surface { flex: 1; min-height: 0; min-width: 0; }
+    .terminal { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background-color: var(--dg-background); }
+    .terminal-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-2); padding: var(--dg-space-2) var(--dg-space-3); border-bottom: 1px solid var(--dg-border); background-color: var(--dg-surface); flex-shrink: 0; min-width: 0; }
+    .terminal-meta { display: flex; align-items: center; gap: var(--dg-space-2); flex: 1 1 108px; min-width: 0; overflow: hidden; }
+    .terminal-status { flex: 1; min-width: 0; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--arc-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .terminal-status-live { color: var(--dg-foreground); }
+    .terminal-status-error { color: var(--arc-danger); }
+    .terminal-size { font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-muted); white-space: nowrap; flex-shrink: 0; }
+    .terminal-actions { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--dg-space-1); flex-shrink: 0; }
+    #dock-terminal .terminal-action { height: var(--dg-control-height); min-height: var(--dg-control-height); padding: 0 var(--dg-space-2); border-radius: var(--dg-radius-control); font-size: var(--arc-type-xs); gap: var(--dg-space-1); }
+    .terminal-alert { padding: var(--dg-space-2) var(--dg-space-3) 0; flex-shrink: 0; background-color: var(--dg-background); }
+    .terminal-surface { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background-color: var(--dg-background); }
+    .terminal-idle { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--dg-space-2); padding: var(--dg-space-5); text-align: center; background-color: var(--dg-background); pointer-events: none; }
+    .terminal-idle-icon { display: inline-flex; align-items: center; justify-content: center; width: var(--dg-nav-height); height: var(--dg-nav-height); border-radius: var(--dg-radius-control); border: 1px solid var(--dg-border); background-color: var(--dg-subtle); color: var(--arc-text-secondary); }
+    .terminal-idle-title { font-size: var(--dg-body-size); font-weight: 600; color: var(--dg-foreground); }
+    .terminal-idle-path { max-width: 100%; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--arc-text-secondary); overflow-wrap: anywhere; }
+    .terminal-idle-hint { font-size: var(--arc-type-xs); color: var(--dg-muted); overflow-wrap: anywhere; }
+    .terminal-dialog-note { font-size: var(--dg-body-size); color: var(--arc-text-secondary); overflow-wrap: anywhere; }
 </style>
 @code {
     public WorkspaceTerminal Terminal { get; set; } = null!;
@@ -46,32 +95,93 @@
     private sealed record Pending(int Generation, bool Restart);
     private readonly State<Pending?> _confirmation = new((Pending?)null);
     private readonly State<int> _version = new(0);
-    private string Status { get { _ = _version.Value; return Terminal.Status; } }
+    private (int Columns, int Rows)? _pendingResize;
+
+    private string DisplayStatus { get { _ = _version.Value; return Terminal.DisplayStatus; } }
     private bool Running { get { _ = _version.Value; return Terminal.Running; } }
+    private string? Error { get { _ = _version.Value; return Terminal.Error; } }
+    private string StatusKey => Running ? "online" : Error is not null ? "degraded" : "offline";
+    private StatusDotTone StatusTone => Running ? StatusDotTone.Success : Error is not null ? StatusDotTone.Danger : StatusDotTone.Neutral;
+    private StatusDotShape StatusShape => Running ? StatusDotShape.Dot : Error is not null ? StatusDotShape.Diamond : StatusDotShape.Ring;
+    private string StatusAccessibleLabel => Running ? "终端运行中" : Error is not null ? "终端启动失败" : "终端未运行";
+    private string StatusClass => Running
+        ? "terminal-status terminal-status-live"
+        : Error is not null
+            ? "terminal-status terminal-status-error"
+            : "terminal-status";
+    private string StatusTooltip => $"{DisplayStatus} · {Terminal.DirectoryPath}";
+
     protected override void OnMount() => Terminal.Changed += Refresh;
-    protected override void OnUnmount() => Terminal.Changed -= Refresh;
+    protected override void OnUnmount()
+    {
+        _pendingResize = null;
+        Terminal.Changed -= Refresh;
+    }
+
+    private double SyncThemeContrast()
+    {
+        var tokens = ArcThemeManager.Tokens;
+        Terminal.ApplyTheme(tokens);
+        return tokens.IsHighContrast ? 7.0 : tokens.IsDark ? 3.0 : 4.5;
+    }
+
     private void Refresh()
     {
-        Cancel();
+        if (!Terminal.Running) _confirmation.Value = null;
         _version.Value = _version.Peek() + 1;
     }
+
+    private void HandleViewportResize(int columns, int rows)
+    {
+        if (columns == Terminal.Columns && rows == Terminal.Rows) return;
+        var scheduled = _pendingResize is not null;
+        _pendingResize = (columns, rows);
+        if (scheduled) return;
+        if (Root?.Host?.Dispatcher is { } dispatcher) dispatcher.Post(ApplyPendingResize);
+        else ApplyPendingResize();
+    }
+
+    private void ApplyPendingResize()
+    {
+        var next = _pendingResize;
+        _pendingResize = null;
+        if (!IsMounted || next is not { } size) return;
+        Terminal.Resize(size.Columns, size.Rows);
+    }
+
+    private void Clear()
+    {
+        Terminal.ClearScreen();
+        if (Terminal.Running) Root?.RequestAfterLayout(FocusTerminalView);
+    }
+
     private void AskStop() => _confirmation.Value = new(Terminal.Generation, false);
     private void AskRestart() => _confirmation.Value = new(Terminal.Generation, true);
     private void OpenChanged(bool open) { if (!open) Cancel(); }
-    private void Cancel() => _confirmation.Value = null;
+    private void Cancel()
+    {
+        _confirmation.Value = null;
+        if (Terminal.Running) Root?.RequestAfterLayout(FocusTerminalView);
+    }
+
     private void Confirm()
     {
         var request = _confirmation.Peek();
-        Cancel();
+        _confirmation.Value = null;
         if (request != null && Root?.Host?.Dispatcher is { } dispatcher)
+        {
             Terminal.End(request.Generation, dispatcher, request.Restart);
+            if (request.Restart) Root?.RequestAfterLayout(FocusTerminalView);
+        }
     }
+
     private void Start()
     {
         if (Root?.Host?.Dispatcher is not { } dispatcher) return;
         Terminal.Start(dispatcher);
         Root?.RequestAfterLayout(FocusTerminalView);
     }
+
     private void FocusTerminalView()
     {
         if (!IsMounted || _surface.Current is not { } root) return;

@@ -1,54 +1,124 @@
 @using DougongDesktop.Ui.Core
-<Card Class="deliverables">
-    <div class="delivery-header">
-        <text class="delivery-title">@Summary.Headline</text>
-        <Button Class="delivery-dismiss" Variant="ButtonVariant.Ghost" aria-label="关闭本次交付物卡片" @onclick="() => Model.DismissDeliverables(Changes)">关闭</Button>
-    </div>
-    <div class="delivery-list">
-        @foreach (var entry in Summary.Files.Index())
-        {
-            <div @key="entry.Item.Path" class="delivery-item" data-delivery="@entry.Item.Path">
-                <div class="delivery-row">
-                    <text class="delivery-path">@entry.Item.KindLabel · @entry.Item.Path</text>
-                    <text class="delivery-stat">@entry.Item.StatSummary</text>
+<div class="deliverables-wrap">
+    <Card Class="deliverables shadow-none">
+        <div class="delivery-shell">
+            <div class="delivery-header">
+                <div class="delivery-heading">
+                    <div class="delivery-heading-icon">
+                        <Icon Document="@DesktopIcons.FileCode" Size="@DesktopIcons.HintSize" />
+                    </div>
+                    <text class="delivery-title" title="@Summary.Headline">@Summary.Headline</text>
                 </div>
-                @if (entry.Item.Note is { } note)
+                <Button Class="delivery-btn delivery-dismiss" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                        title="关闭本次交付物卡片" aria-label="关闭本次交付物卡片"
+                        @onclick="() => Model.DismissDeliverables(Changes)">
+                    <Icon Document="@DesktopIcons.X" Size="@DesktopIcons.HintSize" />
+                    <text>关闭</text>
+                </Button>
+            </div>
+            <div class="delivery-list" role="list" aria-label="本次交付物文件列表">
+                @foreach (var entry in Summary.Files.Index())
                 {
-                    <text class="delivery-note">@note</text>
-                }
-                <div class="delivery-actions">
-                    @if (entry.Item.HasInlineDiff && !entry.Item.IsBinary)
-                    {
-                        <Button Class="delivery-toggle" Variant="ButtonVariant.Ghost" aria-expanded="@(Expanded(entry.Index) ? "true" : "false")" @onclick="() => Toggle(entry.Index)">@(Expanded(entry.Index) ? "收起差异" : "展开差异")</Button>
-                    }
-                    @if (entry.Item.HasDiffTexts)
-                    {
-                        <Button Class="delivery-compare" Variant="ButtonVariant.Ghost" @onclick="() => Model.CompareDeliverable(FileAt(entry.Index))">对比</Button>
-                    }
-                    @if (entry.Item.CanOpenPreview)
-                    {
-                        <Button Class="delivery-preview" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanPreviewChange(FileAt(entry.Index)))" @onclick="() => Model.PreviewChange(FileAt(entry.Index))">预览</Button>
-                    }
-                </div>
-                @if (Expanded(entry.Index))
-                {
-                    <div class="delivery-patch">
-                        <PatchLines Lines="@entry.Item.DiffLines" />
+                    var expanded = Expanded(entry.Index);
+                    <div @key="entry.Item.Path" class="delivery-item" role="listitem" data-delivery="@entry.Item.Path">
+                        <div class="delivery-row">
+                            <div class="delivery-main">
+                                <Badge Class="delivery-kind" Variant="@KindBadgeVariant(entry.Item.Kind)">@entry.Item.KindLabel</Badge>
+                                <text class="delivery-path" title="@entry.Item.Path">@entry.Item.Path</text>
+                                @if (!entry.Item.IsBinary && (entry.Item.LinesAdded > 0 || entry.Item.LinesRemoved > 0))
+                                {
+                                    <div class="delivery-stat" aria-label="@($"新增 {entry.Item.LinesAdded} 行，删除 {entry.Item.LinesRemoved} 行")">
+                                        <text class="stat-added">+@entry.Item.LinesAdded</text>
+                                        <text class="stat-sep">/</text>
+                                        <text class="stat-removed">-@entry.Item.LinesRemoved</text>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <text class="delivery-stat">@entry.Item.StatSummary</text>
+                                }
+                            </div>
+                            <div class="delivery-actions">
+                                @if (entry.Item.HasInlineDiff && !entry.Item.IsBinary)
+                                {
+                                    <Button Class="delivery-btn delivery-toggle" Size="ControlSize.Small"
+                                            Variant="@(expanded ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                                            aria-expanded="@(expanded ? "true" : "false")"
+                                            title="@(expanded ? "收起行级差异" : "展开行级差异")"
+                                            aria-label="@(expanded ? "收起行级差异" : "展开行级差异")"
+                                            @onclick="() => Toggle(entry.Index)">
+                                        <Icon Document="@(expanded ? DesktopIcons.ChevronDown : DesktopIcons.ChevronRight)" Size="@DesktopIcons.HintSize" />
+                                        <text>@(expanded ? "收起" : "差异")</text>
+                                    </Button>
+                                }
+                                @if (entry.Item.HasDiffTexts)
+                                {
+                                    <Button Class="delivery-btn delivery-compare" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                                            title="在差异视图中对比" aria-label="@($"对比 {entry.Item.Path}")"
+                                            @onclick="() => Model.CompareDeliverable(FileAt(entry.Index))">对比</Button>
+                                }
+                                @if (entry.Item.CanOpenPreview)
+                                {
+                                    <Button Class="delivery-btn delivery-preview" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                                            Disabled="@(!Model.CanPreviewChange(FileAt(entry.Index)))"
+                                            title="@($"预览 {entry.Item.Path}")" aria-label="@($"预览 {entry.Item.Path}")"
+                                            @onclick="() => Model.PreviewChange(FileAt(entry.Index))">预览</Button>
+                                }
+                            </div>
+                        </div>
+                        @if (entry.Item.Note is { } note)
+                        {
+                            <div class="delivery-note-row">
+                                <Icon Document="@(entry.Item.IsBinary ? ArcIcons.Info : DesktopIcons.TriangleAlert)" Size="@DesktopIcons.HintSize" />
+                                <text class="delivery-note">@note</text>
+                            </div>
+                        }
+                        @if (expanded)
+                        {
+                            <div class="delivery-patch" role="region" aria-label="@($"{entry.Item.Path} 行级差异")">
+                                <div class="delivery-patch-header">
+                                    <text class="delivery-patch-meta">行级差异（@entry.Item.StatSummary）</text>
+                                    @if (!string.IsNullOrEmpty(entry.Item.RawUnifiedDiff))
+                                    {
+                                        <CopyButton Class="delivery-copy" Text="@entry.Item.RawUnifiedDiff"
+                                                    Variant="ButtonVariant.Ghost" Size="ControlSize.Small"
+                                                    title="复制差异" aria-label="@($"复制 {entry.Item.Path} 的差异")" />
+                                    }
+                                </div>
+                                <div class="delivery-patch-lines">
+                                    <PatchLines Lines="@entry.Item.DiffLines" />
+                                </div>
+                            </div>
+                        }
                     </div>
                 }
             </div>
-        }
-    </div>
-</Card>
+        </div>
+    </Card>
+</div>
 <style>
-    .deliverables { display: flex; flex-direction: column; min-width: 0; padding: var(--dg-space-2); gap: var(--dg-space-1); }
-    .delivery-header, .delivery-row, .delivery-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); }
-    .delivery-title, .delivery-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-    .delivery-title { font-weight: 600; }
-    .delivery-stat, .delivery-note { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
-    .delivery-list { display: flex; flex-direction: column; max-height: 152px; min-height: 0; overflow-y: auto; }
-    .delivery-item { display: flex; flex-direction: column; flex-shrink: 0; border-top: 1px solid var(--dg-border); padding: var(--dg-space-1); }
-    .delivery-patch { display: flex; flex-direction: column; max-height: 120px; overflow-y: auto; }
+    .deliverables-wrap { width: 100%; max-width: var(--dg-composer-width); align-self: center; padding: var(--dg-space-1) var(--dg-space-2); min-width: 0; flex-shrink: 0; }
+    .delivery-shell { display: flex; flex-direction: column; min-width: 0; padding: var(--dg-space-2) var(--dg-space-4); gap: var(--dg-space-1); }
+    .delivery-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-1); min-width: 0; }
+    .delivery-heading { display: flex; align-items: center; gap: var(--dg-space-2); flex: 1 1 140px; min-width: 0; }
+    .delivery-heading-icon { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--dg-muted); }
+    .delivery-title { flex: 1; min-width: 0; font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-foreground); overflow-wrap: anywhere; }
+    .delivery-list { display: flex; flex-direction: column; max-height: 220px; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; }
+    .delivery-item { display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; border-top: 1px solid var(--dg-border); padding: var(--dg-space-1) 0; gap: var(--dg-space-1); }
+    .delivery-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1) var(--dg-space-2); min-width: 0; }
+    .delivery-main { display: flex; align-items: center; gap: var(--dg-space-2); flex: 1 1 150px; min-width: 0; }
+    .delivery-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-foreground); }
+    .delivery-stat { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-muted); }
+    .stat-added { color: var(--arc-success); font-weight: 600; }
+    .stat-removed { color: var(--arc-danger); font-weight: 600; }
+    .stat-sep { color: var(--dg-muted); }
+    .delivery-note-row { display: flex; align-items: center; gap: var(--dg-space-1); min-width: 0; color: var(--arc-text-secondary); }
+    .delivery-note { flex: 1; min-width: 0; color: var(--arc-text-secondary); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
+    .delivery-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); flex-shrink: 0; margin-left: auto; min-width: 0; }
+    .delivery-patch { display: flex; flex-direction: column; min-width: 0; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); border: 1px solid var(--arc-border-subtle); border-radius: var(--dg-radius-control); background-color: var(--dg-background); }
+    .delivery-patch-header { display: flex; align-items: center; justify-content: space-between; gap: var(--dg-space-2); min-width: 0; }
+    .delivery-patch-meta { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--arc-type-xs); color: var(--arc-text-secondary); }
+    .delivery-patch-lines { display: flex; flex-direction: column; min-width: 0; max-height: 160px; overflow-y: auto; overflow-x: hidden; }
 </style>
 @code {
     public ConversationWorkspace Model { get; set; } = null!;
@@ -65,4 +135,10 @@
         if (!next.Add(index)) next.Remove(index);
         _expanded.Value = next;
     }
+    private static BadgeVariant KindBadgeVariant(WorkspaceFileChangeKind kind) => kind switch
+    {
+        WorkspaceFileChangeKind.Added => BadgeVariant.Success,
+        WorkspaceFileChangeKind.Deleted => BadgeVariant.Danger,
+        _ => BadgeVariant.Warning
+    };
 }

@@ -1,107 +1,195 @@
+@using AwAUI.Platform
 @using DougongDesktop.Ui.Core
 <div id="dock-files" class="panel" @ref="_panel">
-    <div class="actions">
-        <Button Class="dock-parent" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)" @onclick="Model.Parent">上一级</Button>
-        <Button Class="dock-refresh" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)" @onclick="Model.RefreshDirectory">刷新</Button>
-        @if (File is null)
-        {
-            <text class="path">@(Directory?.Path is { Length: > 0 } path ? path : "工作区根目录")</text>
-        }
-    </div>
-    <div class="actions">
-        <Input Id="file-target" Class="target" aria-label="定位文件或行列" Placeholder="路径:行:列 或当前文件行:列" Value="@_target.Value" ValueChanged="SetTarget" OnSubmit="_ => Locate()" />
-        <Button Class="file-locate" Variant="ButtonVariant.Secondary" Disabled="@(Model.Opening || Model.Saving)" @onclick="Locate">定位</Button>
-    </div>
-    @if (File is null && Directory is { Error: null } listing)
+    @if (File is null)
     {
-        <div class="actions">
-            <Button Class="directory-editor" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Editor, listing.Path, true)">编辑器打开</Button>
-            <Button Class="directory-reveal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Reveal, listing.Path, true)">文件管理器</Button>
-            <Button Class="directory-terminal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Terminal, listing.Path, true)">目录终端</Button>
+        <div class="actions directory-bar">
+            <text class="directory-name" title="@(Directory?.Path)">@(Directory?.Path is { Length: > 0 } path ? path : "工作区根目录")</text>
+            <Button Class="dock-parent" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)" @onclick="Model.Parent" title="上一级" aria-label="上一级"><Icon Document="@DesktopIcons.ArrowUp" Size="@DesktopIcons.ActionSize" /></Button>
+            <Button Class="dock-refresh" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)" @onclick="Model.RefreshDirectory" title="刷新" aria-label="刷新"><Icon Document="@DesktopIcons.RefreshCw" Size="@DesktopIcons.ActionSize" /></Button>
+            @if (Directory is { Error: null } listing)
+            {
+                <Button Class="directory-editor" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Editor, listing.Path, true)" title="编辑器打开" aria-label="编辑器打开"><Icon Document="@DesktopIcons.Code" Size="@DesktopIcons.ActionSize" /></Button>
+                <Button Class="directory-reveal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Reveal, listing.Path, true)" title="文件管理器" aria-label="文件管理器"><Icon Document="@DesktopIcons.FolderOpen" Size="@DesktopIcons.ActionSize" /></Button>
+                <Button Class="directory-terminal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Terminal, listing.Path, true)" title="目录终端" aria-label="目录终端"><Icon Document="@DesktopIcons.Terminal" Size="@DesktopIcons.ActionSize" /></Button>
+            }
+        </div>
+        <div class="actions location">
+            <Input Id="file-target" Class="target" aria-label="定位文件或行列" Placeholder="路径:行:列 或当前文件行:列" Value="@_target.Value" ValueChanged="SetTarget" OnSubmit="_ => Locate()" />
+            <Button Class="file-locate" Variant="ButtonVariant.Secondary" Disabled="@(Model.Opening || Model.Saving)" @onclick="Locate">定位</Button>
         </div>
     }
     @if (File is { } file)
     {
-        <div class="actions">
-            <Button Class="dock-close-file" Variant="ButtonVariant.Secondary" Disabled="@Model.Saving" @onclick="RequestClose">返回文件列表</Button>
-            <Button Class="dock-mention-file" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.MentionFile(file.Path)">引用到输入框</Button>
-            <Button Class="file-editor" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Editor, file.Path, false)">编辑器打开</Button>
-            <Button Class="file-default" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || file.Error != null)" @onclick="() => FileAction(DiskAction.Default, file.Path, false)">默认应用打开</Button>
-            <Button Class="file-reveal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Reveal, file.Path, false)">文件管理器</Button>
-            @if (file.Error == null && file.Truncated == null && (file.TextContent != null || file.Base64Content != null))
-            {
-                <Button Class="dock-save-as" Variant="ButtonVariant.Ghost" Disabled="@_exporting.Value" @onclick="SaveAs">另存为…</Button>
-            }
-            <text class="path">@file.Path</text>
-        </div>
-        @if (_discard.Value is { } pending && Model.CanSave && pending.Text == Model.FileDraft)
-        {
-            <Alert Tone="AlertTone.Warning" Title="未保存的修改" Description="@($"放弃对 {file.Path} 的未保存修改？此操作无法撤销。")" />
-            <div class="actions">
-                <Button Class="dock-keep-editing" Variant="ButtonVariant.Secondary" @onclick="CancelClose">继续编辑</Button>
-                <Button Class="dock-discard-file" Variant="ButtonVariant.Danger" @onclick="ConfirmClose">放弃修改</Button>
-            </div>
-        }
-        @if (_notice.Value is { } notice)
-        {
-            <text role="status" class="path">@notice</text>
-        }
-        @if (_imageError is { } imgErr)
-        {
-            <Alert Tone="AlertTone.Danger" Description="@imgErr" />
-        }
-        else if (Image is { } image)
-        {
-            <div class="body-scroll">
-                @image
-            </div>
-        }
-        else if (file.TextContent != null)
-        {
-            <div class="actions">
-                @if (file.Truncated == null && file.Error == null)
-                {
-                    <Button Class="dock-copy-all" Variant="ButtonVariant.Ghost" @onclick="CopyAll">复制全文</Button>
-                    <Button Class="dock-edit-file" Variant="ButtonVariant.Secondary" Disabled="@Model.Saving" @onclick="ToggleEditing">@(Editing ? "只读" : "编辑")</Button>
-                    @if (Editing || Model.CanSave || Model.Saving)
+        <div class="file-view">
+            <div class="actions file-header">
+                <Button Class="dock-close-file" Variant="ButtonVariant.Ghost" Disabled="@Model.Saving" @onclick="RequestClose" title="返回文件列表 (Esc)" aria-label="返回文件列表"><Icon Document="@DesktopIcons.ArrowLeft" Size="@DesktopIcons.ActionSize" /></Button>
+                <div class="file-identity">
+                    <div class="file-kind">
+                        <Icon Document="@FileIcon(file)" Size="@DesktopIcons.HintSize" />
+                    </div>
+                    <text class="file-path" title="@file.Path">@file.Path</text>
+                </div>
+                <div class="file-meta">
+                    @if (Model.Saving)
                     {
-                        <Button Class="dock-save-file" Disabled="@(!CanSave)" @onclick="Model.SaveFile">保存文件</Button>
+                        <Badge Variant="BadgeVariant.Accent" ShowDot="true" Class="file-badge">保存中</Badge>
                     }
-                }
-                @if (IsMarkdown(file.Path))
-                {
-                    <Button Class="dock-source" Variant="ButtonVariant.Ghost" @onclick="ToggleSource">@(Preview ? "源码" : "预览")</Button>
-                }
-                @if (!Preview)
-                {
-                    <Button Class="dock-find" Variant="ButtonVariant.Ghost" @onclick="ShowFind">查找</Button>
-                    <Button Class="dock-wrap" Variant="ButtonVariant.Ghost" aria-pressed="@(_wrap.Value ? "true" : "false")" @onclick="ToggleWrap">@(_wrap.Value ? "取消换行" : "自动换行")</Button>
-                }
+                    else if (Model.CanSave)
+                    {
+                        <Badge Variant="BadgeVariant.Warning" ShowDot="true" Class="file-badge">未保存</Badge>
+                    }
+                    else if (Editing)
+                    {
+                        <Badge Variant="BadgeVariant.Accent" Class="file-badge">编辑中</Badge>
+                    }
+                    else if (file.Truncated != null)
+                    {
+                        <Badge Variant="BadgeVariant.Warning" Class="file-badge">已截断</Badge>
+                    }
+                    @if (file.SizeBytes > 0)
+                    {
+                        <text class="size">@DocumentPreviewClassifier.FormatFileSize(file.SizeBytes)</text>
+                    }
+                    <Button Class="file-location-toggle" Variant="@(_showLocate.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-expanded="@(_showLocate.Value ? "true" : "false")" @onclick="ToggleLocate" title="@(_showLocate.Value ? "收起定位栏" : "定位文件或行列")" aria-label="@(_showLocate.Value ? "收起定位栏" : "定位文件或行列")">定位</Button>
+                </div>
             </div>
-            @if (Preview)
+            <div class="actions file-toolbar">
+                @if (file.TextContent != null)
+                {
+                    <div class="toolbar-group">
+                        @if (file.Truncated == null && file.Error == null)
+                        {
+                            <Button Class="dock-edit-file" Variant="@(Editing ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-pressed="@(Editing ? "true" : "false")" Disabled="@Model.Saving" @onclick="ToggleEditing" title="@(Editing ? "切换为只读模式" : "切换为编辑模式")">@(Editing ? "只读" : "编辑")</Button>
+                            @if (Editing || Model.CanSave || Model.Saving)
+                            {
+                                <Button Class="dock-save-file" Variant="ButtonVariant.Primary" IsLoading="@Model.Saving" Disabled="@(!CanSave)" @onclick="Model.SaveFile" title="@SaveShortcutHint" aria-label="保存文件">保存</Button>
+                            }
+                        }
+                        @if (IsMarkdown(file.Path))
+                        {
+                            <Button Class="dock-source" Variant="@(!Preview ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-pressed="@(!Preview ? "true" : "false")" @onclick="ToggleSource" title="@(Preview ? "查看 Markdown 源码" : "查看 Markdown 预览")">@(Preview ? "源码" : "预览")</Button>
+                        }
+                        @if (!Preview)
+                        {
+                            <Button Class="dock-find" Variant="ButtonVariant.Ghost" @onclick="ShowFind" title="@FindShortcutHint" aria-label="在文件中查找"><Icon Document="@DesktopIcons.Search" Size="@DesktopIcons.ActionSize" /></Button>
+                            <Button Class="dock-wrap" Variant="@(_wrap.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-pressed="@(_wrap.Value ? "true" : "false")" @onclick="ToggleWrap" title="@(_wrap.Value ? "取消自动换行" : "开启自动换行")" aria-label="@(_wrap.Value ? "取消自动换行" : "开启自动换行")">换行</Button>
+                        }
+                        @if (file.Truncated == null && file.Error == null)
+                        {
+                            <Button Class="dock-copy-all" Variant="ButtonVariant.Ghost" @onclick="CopyAll" title="复制全文" aria-label="复制全文"><Icon Document="@DesktopIcons.Copy" Size="@DesktopIcons.ActionSize" /></Button>
+                        }
+                    </div>
+                }
+                <div class="toolbar-group file-ops">
+                    <Button Class="dock-mention-file" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.MentionFile(file.Path)" title="引用到输入框" aria-label="引用到输入框"><Icon Document="@DesktopIcons.Paperclip" Size="@DesktopIcons.ActionSize" /></Button>
+                    <Button Class="file-editor" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Editor, file.Path, false)" title="编辑器打开" aria-label="编辑器打开"><Icon Document="@DesktopIcons.Code" Size="@DesktopIcons.ActionSize" /></Button>
+                    <Button Class="file-default" Variant="ButtonVariant.Ghost" Disabled="@(!CanOpenDefault(file))" @onclick="OpenDefaultFile" title="默认应用打开" aria-label="默认应用打开"><Icon Document="@DesktopIcons.ExternalLink" Size="@DesktopIcons.ActionSize" /></Button>
+                    <Button Class="file-reveal" Variant="ButtonVariant.Ghost" @onclick="() => FileAction(DiskAction.Reveal, file.Path, false)" title="文件管理器" aria-label="文件管理器"><Icon Document="@DesktopIcons.FolderOpen" Size="@DesktopIcons.ActionSize" /></Button>
+                    @if (file.Error == null && file.Truncated == null && (file.TextContent != null || file.Base64Content != null))
+                    {
+                        <Button Class="dock-save-as" Variant="ButtonVariant.Ghost" Disabled="@_exporting.Value" @onclick="SaveAs" title="另存为…" aria-label="另存为…"><Icon Document="@DesktopIcons.Save" Size="@DesktopIcons.ActionSize" /></Button>
+                    }
+                </div>
+            </div>
+            @if (_showLocate.Value)
             {
-                <div class="body-scroll">
-                    <Markdown Text="@Model.FileDraft" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
+                <div class="actions location file-location">
+                    <Input Id="file-target" Class="target" aria-label="定位文件或行列" Placeholder="行:列 或 路径:行:列" Value="@_target.Value" ValueChanged="SetTarget" OnSubmit="_ => Locate()" />
+                    <Button Class="file-locate" Variant="ButtonVariant.Secondary" Disabled="@(Model.Opening || Model.Saving)" @onclick="Locate">定位</Button>
                 </div>
             }
-            else
+            @if (_discard.Value is { } pending && Model.CanSave && pending.Text == Model.FileDraft)
             {
-                <div class="editor-host">
-                    <CodeEditor @key="file.Path" Class="dock-file-editor" InlineStyle="height:100%;width:100%;" Text="@Model.FileDraft"
-                                LanguageId="@(DocumentPreviewClassifier.EditorLanguageForPath(file.Path) ?? "plaintext")"
-                                ShowMinimap="@_wide.Value" StickyScroll="true" StickyScrollMaxLineCount="4"
-                                WordWrap="@_wrap.Value" IsReadOnly="@(!Editing || Model.Saving || file.Truncated != null)" OnReady="Ready" OnTextChanged="Edit" />
+                <Alert Tone="AlertTone.Warning" Class="compact-alert" Title="未保存的修改" Description="@($"放弃对 {file.Path} 的未保存修改？此操作无法撤销。")">
+                    <div class="actions discard-actions">
+                        <Button Class="dock-keep-editing" Variant="ButtonVariant.Secondary" @onclick="CancelClose">继续编辑</Button>
+                        <Button Class="dock-discard-file" Variant="ButtonVariant.Danger" @onclick="ConfirmClose">放弃修改</Button>
+                    </div>
+                </Alert>
+            }
+            @if (file.Error == null && file.Truncated is { Length: > 0 } truncatedNote)
+            {
+                <Alert Tone="AlertTone.Warning" Class="compact-alert" Description="@truncatedNote" />
+            }
+            @if (file.Error is { Length: > 0 } readError)
+            {
+                <div class="state-host">
+                    <Alert Tone="AlertTone.Danger" Class="compact-alert" Title="无法读取文件" Description="@readError" />
                 </div>
             }
-        }
-        else if (file.IsBinary)
-        {
-            <EmptyState Title="二进制文件" Description="@($"{file.SizeBytes} 字节")" />
-        }
+            else if (_imageError is { } imgErr)
+            {
+                <div class="state-host">
+                    <Alert Tone="AlertTone.Danger" Class="compact-alert" Title="图片预览失败" Description="@imgErr" />
+                </div>
+            }
+            else if (Image is { } image)
+            {
+                <div class="body-scroll image-scroll">
+                    <div class="image-stage">
+                        <div class="image-frame">
+                            @image
+                        </div>
+                        @if (ImageMeta(file) is { Length: > 0 } imageMeta)
+                        {
+                            <text class="image-caption">@imageMeta</text>
+                        }
+                    </div>
+                </div>
+            }
+            else if (file.TextContent != null)
+            {
+                @if (Preview)
+                {
+                    <div class="body-scroll markdown-scroll">
+                        <div class="markdown-body">
+                            <Markdown Text="@Model.FileDraft" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="editor-host">
+                        <CodeEditor @key="file.Path" Class="dock-file-editor" Borderless="true" InlineStyle="height:100%;width:100%;" Text="@Model.FileDraft"
+                                    LanguageId="@(DocumentPreviewClassifier.EditorLanguageForPath(file.Path) ?? "plaintext")"
+                                    ShowMinimap="@_wide.Value" StickyScroll="true" StickyScrollMaxLineCount="4"
+                                    WordWrap="@_wrap.Value" IsReadOnly="@(!Editing || Model.Saving || file.Truncated != null)" OnReady="Ready" OnTextChanged="Edit" />
+                    </div>
+                }
+            }
+            else if (file.IsBinary)
+            {
+                <div class="state-host">
+                    <EmptyState Class="compact-empty" Icon="@DesktopIcons.FileText" Title="二进制文件"
+                                Description="@BinaryDescription(file)"
+                                ActionLabel="@(CanOpenDefault(file) ? "默认应用打开" : null)"
+                                OnAction="OpenDefaultFile" />
+                </div>
+            }
+            @if (_notice.Value != null || VisibleFileStatus != null)
+            {
+                <div class="status-bar" role="status" aria-live="polite">
+                    @if (_notice.Value is { } notice)
+                    {
+                        <text class="status-text">@notice</text>
+                    }
+                    @if (VisibleFileStatus is { } fileStatus && fileStatus != _notice.Value)
+                    {
+                        <text class="status-text">@fileStatus</text>
+                    }
+                </div>
+            }
+        </div>
     }
     else if (Directory is { } directory)
     {
-        <div class="body-scroll">
+        @{ var matches = Filter(directory); }
+        <div class="location actions">
+            <Input Id="directory-filter" Class="target" aria-label="筛选当前目录" Placeholder="筛选当前目录文件…" Value="@_filter.Value" ValueChanged="SetFilter" />
+            <text class="size">@matches.Count 项</text>
+        </div>
+        <div class="body-scroll listing">
             @if (directory.Error is { } error)
             {
                 <Alert Tone="AlertTone.Danger" Description="@error" />
@@ -110,22 +198,28 @@
             {
                 <Alert Tone="AlertTone.Warning" Description="@truncated" />
             }
-            @foreach (var entry in directory.Entries)
+            @foreach (var entry in matches)
             {
-                <div @key="entry.Name" class="actions">
-                    <ExtensionMenu Extensions="@Extensions" Target="@FileTarget(entry)">
-                    <Button Class="dock-file-entry" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected)"
-                            @onclick="() => Model.SelectFile(entry)">@(entry.IsDirectory ? entry.Name + "/" : entry.Name)</Button>
-                    </ExtensionMenu>
+                <div @key="entry.Name" class="file-row">
+                    <div class="@(entry.IsDirectory ? "folder" : "document")">
+                        <Icon Document="@EntryIcon(entry)" Size="@DesktopIcons.ActionSize" />
+                    </div>
+                    <div class="entry-name">
+                        <ExtensionMenu Extensions="@Extensions" Target="@FileTarget(entry)">
+                            <Button Class="dock-file-entry" title="@entry.Name" Variant="ButtonVariant.Ghost" Disabled="@(!Model.Connected)"
+                                    @onclick="() => Model.SelectFile(entry)">@(entry.IsDirectory ? entry.Name + "/" : entry.Name)</Button>
+                        </ExtensionMenu>
+                    </div>
                     @if (!entry.IsDirectory)
                     {
-                        <Button Class="dock-mention-entry" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.MentionFile(FileTarget(entry).TargetId)">引用</Button>
+                        <text class="size">@DocumentPreviewClassifier.FormatFileSize(entry.Size)</text>
+                        <Button Class="dock-mention-entry" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft)" @onclick="() => Model.MentionFile(FileTarget(entry).TargetId)" title="引用" aria-label="引用"><Icon Document="@DesktopIcons.Paperclip" Size="@DesktopIcons.ActionSize" /></Button>
                     }
                 </div>
             }
-            @if (directory.Entries.Count == 0 && directory.Error is null)
+            @if (matches.Count == 0 && directory.Error is null)
             {
-                <EmptyState Title="目录为空" />
+                <EmptyState Title="@(directory.Entries.Count == 0 ? "目录为空" : "没有匹配项")" />
             }
         </div>
     }
@@ -133,21 +227,53 @@
     {
         <EmptyState Title="@(Model.Connected ? "正在读取目录…" : "连接引擎后查看文件")" />
     }
-    @if (FileStatus is { } status)
+    @if (File is null && FileStatus is { } status)
     {
-        <text class="path">@status</text>
+        <text role="status" aria-live="polite" class="path status-text">@status</text>
     }
 </div>
 
 <style>
-    .panel { height: 100%; min-height: 0; padding: var(--dg-space-4); display: flex; flex-direction: column; gap: var(--dg-space-3); overflow: hidden; }
-    .body-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--dg-space-3); }
-    .editor-host { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+    .panel { height: 100%; min-height: 0; padding: var(--dg-space-3); display: flex; flex-direction: column; gap: var(--dg-space-3); overflow: hidden; }
+    .body-scroll { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--dg-space-3); }
     .actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); padding-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); }
+    .file-view { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--dg-space-1); }
+    .file-header { flex-wrap: nowrap; gap: var(--dg-space-1); padding-bottom: var(--dg-space-1); }
+    .file-header [aria-expanded="true"] { background-color: var(--dg-bubble); color: var(--dg-selected); }
+    .file-identity { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--dg-space-1); overflow: hidden; }
+    .file-kind { flex-shrink: 0; display: inline-flex; align-items: center; color: var(--dg-muted); }
+    .file-path { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-foreground); }
+    .file-meta { flex-shrink: 0; display: flex; align-items: center; gap: var(--dg-space-1); }
+    .file-badge { white-space: nowrap; }
+    .file-toolbar { justify-content: space-between; gap: var(--dg-space-1); border-bottom: 0; padding-bottom: 0; }
+    .file-toolbar [aria-pressed="true"] { background-color: var(--dg-bubble); color: var(--dg-selected); }
+    .toolbar-group { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); min-width: 0; }
+    .file-location { border-bottom: 0; padding-bottom: 0; }
+    .compact-alert { padding: var(--dg-space-3); border-radius: var(--dg-radius-control); }
+    .discard-actions { border-bottom: 0; padding-bottom: 0; padding-top: var(--dg-space-1); }
+    .editor-host { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); }
+    .markdown-scroll { border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); gap: 0; }
+    .markdown-body { padding: var(--dg-space-3) var(--dg-space-4); min-width: 0; }
+    .image-scroll { align-items: center; }
+    .image-stage { width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: var(--dg-space-2); padding: var(--dg-space-1) 0; }
+    .image-frame { width: 100%; min-width: 0; padding: var(--dg-space-2); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .image-caption { font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-muted); text-align: center; overflow-wrap: anywhere; }
+    .state-host { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-start; overflow-y: auto; }
+    .compact-empty { padding: var(--dg-space-5) var(--dg-space-4); border-radius: var(--dg-radius-control); }
+    .status-bar { flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-2); padding-top: var(--dg-space-1); border-top: 1px solid var(--dg-border); }
+    .status-text { font-size: var(--arc-type-xs); color: var(--dg-muted); overflow-wrap: anywhere; }
     .path { overflow-wrap: anywhere; color: var(--dg-muted); }
     .error { overflow-wrap: anywhere; color: var(--arc-danger); }
-    .dock-file-entry { width: 100%; justify-content: flex-start; }
+    .directory-name, .entry-name { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .directory-name { font-size: var(--dg-body-size); font-weight: 600; }
+    .listing { gap: 0; }
+    .file-row { display: flex; align-items: center; flex-shrink: 0; gap: var(--dg-space-2); padding-left: var(--dg-space-2); border-radius: var(--dg-radius-control); }
+    .file-row:hover { background-color: var(--dg-subtle); }
+    .folder { color: var(--dg-selected); }
+    .document, .size { color: var(--dg-muted); }
+    .size { font-size: var(--arc-type-xs); white-space: nowrap; }
     .dock-file-editor { flex: 1; min-height: 0; width: 100%; }
+    .location { flex-wrap: nowrap; }
     .target { flex: 1; min-width: 100px; }
 </style>
 
@@ -167,9 +293,28 @@
     private FileReadEvent? File { get { _ = _version.Value; return Model.File; } }
     private DirectoryListedEvent? Directory { get { _ = _version.Value; return Model.Directory; } }
     private string? FileStatus { get { _ = _version.Value; return Model.FileStatus; } }
+    private string? VisibleFileStatus
+    {
+        get
+        {
+            var status = FileStatus;
+            if (string.IsNullOrWhiteSpace(status)) return null;
+            if (File is { } file && (status == file.Error || status == file.Truncated)) return null;
+            return status;
+        }
+    }
     private bool CanSave { get { _ = _version.Value; return Model.Connected && Model.CanSave; } }
     private bool Editing => _editing.Value;
     private AwAUI.UI.Image? Image => _image;
+    private static string SaveShortcutHint => ArcPlatformShortcuts.IsApplePlatform ? "保存文件 (⌘S)" : "保存文件 (Ctrl+S)";
+    private static string FindShortcutHint => ArcPlatformShortcuts.IsApplePlatform ? "在文件中查找 (⌘F)" : "在文件中查找 (Ctrl+F)";
+
+    private bool CanOpenDefault(FileReadEvent file) => !Model.Saving && !Model.CanSave && file.Error == null;
+    private void OpenDefaultFile()
+    {
+        if (File is { } file && CanOpenDefault(file))
+            FileAction(DiskAction.Default, file.Path, false);
+    }
 
     private const double MinimapWidthThreshold = 520;
     private readonly Ref<Element> _panel = new();
@@ -185,6 +330,7 @@
     protected override void OnMount()
     {
         Root!.LayoutCompleted += MeasurePanel;
+        Root!.Input.PreviewKeyDown += OnKeyDown;
         Model.Changed += Refresh;
         Refresh();
     }
@@ -192,11 +338,85 @@
     protected override void OnUnmount()
     {
         Root!.LayoutCompleted -= MeasurePanel;
+        Root!.Input.PreviewKeyDown -= OnKeyDown;
         Model.Changed -= Refresh;
+    }
+
+    private void OnKeyDown(KeyEvent e)
+    {
+        if (e.DefaultPrevented || e.IsRepeat || e.PhysicalKey != PhysicalKey.KeyS) return;
+        if (e.Modifiers != ArcPlatformShortcuts.PrimaryModifier()) return;
+        if (!Editing || !CanSave || _panel.Current is not { IsAttached: true } panel) return;
+        if (!ContainsElement(panel, Root?.FocusManager.FocusedElement)) return;
+        Model.SaveFile();
+        e.PreventDefault();
+        e.StopPropagation();
+    }
+
+    private static bool ContainsElement(Element container, Element? target)
+    {
+        for (var node = target; node != null; node = node.Parent)
+            if (ReferenceEquals(node, container)) return true;
+        return false;
+    }
+
+    private string? _filterPath;
+    private readonly State<string> _filter = new("");
+    private void SetFilter(string value) => _filter.Value = value;
+    private IReadOnlyList<DirectoryEntry> Filter(DirectoryListedEvent directory)
+    {
+        var query = _filter.Value.Trim();
+        return query.Length == 0 ? directory.Entries :
+            directory.Entries.Where(entry => entry.Name.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
+
+    private static AwAUI.Svg.SvgDocument EntryIcon(DirectoryEntry entry) => entry.IsDirectory ? DesktopIcons.Folder :
+        System.IO.Path.GetExtension(entry.Name).ToLowerInvariant() switch
+        {
+            ".txt" or ".md" => DesktopIcons.FileText,
+            ".cs" or ".json" or ".js" or ".ts" or ".xml" or ".css" or ".awaui" => DesktopIcons.FileCode,
+            _ => DesktopIcons.File
+        };
+
+    private static AwAUI.Svg.SvgDocument FileIcon(FileReadEvent file)
+    {
+        var kind = DocumentPreviewClassifier.Classify(
+            file.Path,
+            file.IsBinary,
+            hasImageContent: file.Base64Content is { Length: > 0 },
+            hasError: file.Error is { Length: > 0 });
+        return kind switch
+        {
+            DocumentPreviewKind.Markdown or DocumentPreviewKind.PlainText => DesktopIcons.FileText,
+            DocumentPreviewKind.Code => DesktopIcons.FileCode,
+            _ => DesktopIcons.File
+        };
+    }
+
+    private static string ImageMeta(FileReadEvent file)
+    {
+        var ext = System.IO.Path.GetExtension(file.Path).TrimStart('.').ToUpperInvariant();
+        var kind = !string.IsNullOrWhiteSpace(file.MimeType) ? file.MimeType : ext;
+        var size = file.SizeBytes > 0 ? DocumentPreviewClassifier.FormatFileSize(file.SizeBytes) : "";
+        return string.IsNullOrWhiteSpace(kind) ? size :
+            string.IsNullOrWhiteSpace(size) ? kind : $"{kind} · {size}";
+    }
+
+    private static string BinaryDescription(FileReadEvent file)
+    {
+        var ext = System.IO.Path.GetExtension(file.Path).TrimStart('.').ToUpperInvariant();
+        var kind = string.IsNullOrWhiteSpace(ext) ? "二进制文件" : $"{ext} 文件";
+        var size = DocumentPreviewClassifier.FormatFileSize(file.SizeBytes);
+        return $"{kind} · {size}。该格式暂不支持内嵌预览，可在外部应用中打开。";
     }
 
     private void Refresh()
     {
+        if (_filterPath != Model.Directory?.Path)
+        {
+            _filterPath = Model.Directory?.Path;
+            _filter.Value = "";
+        }
         if (!Model.CanSave) CancelClose();
         if (Model.File is null || _imageFile?.Path != Model.File.Path) _editing.Value = Model.CanSave;
         if (!ReferenceEquals(_imageFile, Model.File))
@@ -208,7 +428,11 @@
                 _source.Value = Model.Location != null || Model.CanSave;
                 _editor = null;
                 _shown = null;
-                if (Model.File == null && _imageFile != null) _target.Value = "";
+                if (Model.File == null && _imageFile != null)
+                {
+                    _target.Value = "";
+                    _showLocate.Value = false;
+                }
             }
             _imageFile = Model.File;
             _imageError = null;
@@ -219,7 +443,7 @@
                     _image = new AwAUI.UI.Image
                     {
                         Source = ImageSource.FromBytes(Convert.FromBase64String(data)),
-                        Style = "width:100%;max-height:480px;object-fit:contain;"
+                        Style = "width:100%;max-height:460px;object-fit:contain;"
                     };
                 }
                 catch (Exception ex)
@@ -254,9 +478,11 @@
         CancelClose();
     }
     private readonly State<string> _target = new("");
+    private readonly State<bool> _showLocate = new(false);
     private CodeEditor? _editor;
     private ConversationWorkspace.FileLocation? _shown;
     private void SetTarget(string value) => _target.Value = value;
+    private void ToggleLocate() => _showLocate.Value = !_showLocate.Peek();
     private void Locate() => Model.LocateFile(_target.Peek());
     private void Ready(CodeEditor editor)
     {

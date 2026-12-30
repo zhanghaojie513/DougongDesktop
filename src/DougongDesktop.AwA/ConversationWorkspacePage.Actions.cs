@@ -62,16 +62,7 @@ public partial class ConversationWorkspacePage
 
     private void MountDock(WorkspaceDock? dock) => _dock = dock;
     private readonly State<bool> _sidebar = new(true);
-    private string SidebarClass => _sidebar.Value ? "sidebar" : "dock-hidden";
-    private string SidebarLabel => _sidebar.Value ? "收起侧栏" : "显示侧栏";
-    private void ToggleSidebar()
-    {
-        _sidebar.Value = !_sidebar.Peek();
-        SaveVisibility();
-    }
-
     private string? _renaming;
-    private readonly Ref<Element> _inlineRenameInput = new();
     private Element? _renameOrigin;
     private readonly State<string> _title = new("");
     private string? _undoArchive;
@@ -151,8 +142,6 @@ public partial class ConversationWorkspacePage
         }
         _renaming = id;
         Refresh();
-        if (isCurrent)
-            Root?.RequestAfterLayout(() => { if (IsMounted && _renaming == id) _inlineRenameInput.Current?.Focus(); });
     }
 
     private void RenameOpenChanged(bool open) { if (!open) CancelRename(); }
@@ -192,6 +181,7 @@ public partial class ConversationWorkspacePage
         if (!Model.CanStartSession) return;
         ClosePanel();
         ClearSearch();
+        _drawer.Value = false;
         Model.Create();
     }
 
@@ -211,7 +201,7 @@ public partial class ConversationWorkspacePage
     private bool NavigateResults(PhysicalKey key)
     {
         if (key is not (PhysicalKey.ArrowUp or PhysicalKey.ArrowDown or PhysicalKey.Enter or PhysicalKey.NumpadEnter or PhysicalKey.Escape) ||
-            !_sidebar.Peek() || _results.Current is not { } list || Root?.FocusManager.FocusedElement is not { } focus)
+            !SidebarExpanded || _results.Current is not { } list || Root?.FocusManager.FocusedElement is not { } focus)
             return false;
         var inQuery = focus.Id == "session-query";
         if (!inQuery && !focus.HasClass("session-button")) return false;
@@ -240,8 +230,7 @@ public partial class ConversationWorkspacePage
 
     private void SelectDock(string pane)
     {
-        DockVisible = true;
-        SaveVisibility();
+        SetDock(true);
         _dock?.Select(pane);
     }
 
@@ -300,7 +289,9 @@ public partial class ConversationWorkspacePage
             else if (_renaming != null) CancelRename();
             else if (Active != null) ClosePanel();
             else if (_composerTools?.DismissOpenMenu() == true) { }
-            else if (DockVisible && _dock?.Selected == "files" && Model.File != null && !Model.Saving && !Model.CanSave)
+            else if (_drawer.Peek()) ToggleSidebar();
+            else if (_mobileDock.Peek()) ToggleDock();
+            else if (DockShown && _dock?.Selected == "files" && Model.File != null && !Model.Saving && !Model.CanSave)
                 Model.CloseFile();
             else return;
         }

@@ -1,0 +1,129 @@
+<div class="home" id="workspace-home">
+    <div class="welcome">
+        <div class="headline">
+            <Icon Document="@DesktopIcons.Symbol" Size="32px" />
+            <text class="slogan">探索未至之境</text>
+        </div>
+        <div class="choices">
+            <Button Class="home-folder" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartSession)" @onclick="ChooseFolder">
+                <Icon Document="@DesktopIcons.Folder" Size="@DesktopIcons.ActionSize" />
+                <text class="short">@Folder</text>
+                <Icon Document="@DesktopIcons.ChevronDown" Size="@DesktopIcons.HintSize" />
+            </Button>
+            <Button Class="home-mode" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartFromHome)" @onclick="Model.ToggleTeam">
+                <Icon Document="@DesktopIcons.Users" Size="@DesktopIcons.ActionSize" />
+                <text>@(Model.TeamEnabled ? "团队模式" : "标准模式")</text>
+            </Button>
+        </div>
+        <div class="draft-box">
+            <ChatComposer Text="@Draft" Class="home-composer" Labels="@Labels" Placeholder="描述你想构建的内容，或添加附件"
+                          IsEnabled="@Model.CanStartFromHome" IsAttachmentEnabled="false" OnReady="Ready" OnTextChanged="Edit" OnSent="Send" />
+            <div class="choices">
+                <Button Class="home-attach" aria-label="添加附件" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartFromHome || _picker.Busy)" @onclick="PickAttachments">
+                    <Icon Document="@DesktopIcons.Paperclip" Size="@DesktopIcons.NavigationSize" />
+                </Button>
+                <Button Class="home-permission" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartFromHome || Model.Permissions == null)" @onclick="Permissions">
+                    <Icon Document="@DesktopIcons.ShieldCheck" Size="@DesktopIcons.ActionSize" />
+                    <text>@(Model.Permissions?.CurrentName ?? "权限")</text>
+                </Button>
+                <div class="spacer"></div>
+                <Button Class="home-model" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartFromHome)" @onclick="Models">
+                    <text class="short">@(string.IsNullOrWhiteSpace(Model.ModelName) ? "配置模型" : Model.ModelName)</text>
+                    <Icon Document="@DesktopIcons.ChevronDown" Size="@DesktopIcons.HintSize" />
+                </Button>
+            </div>
+        </div>
+        @if (Menu == 1 && Model.Permissions is { } presets)
+        {
+            <div class="options">
+                @foreach (var option in presets.Options)
+                {
+                    <Button @key="option.Key" Variant="ButtonVariant.Ghost" Disabled="@(!option.Selectable || option.Key == presets.CurrentKey || !Model.CanStartFromHome)" @onclick="() => Permission(option.Key)">@(Confirm == option.Key ? "确认切换到" + option.Name : option.Name)</Button>
+                    <text @key="@(option.Key + "-description")" class="hint">@option.Description</text>
+                }
+            </div>
+        }
+        @if (Menu == 2)
+        {
+            <div class="options">
+                @foreach (var model in Model.Models)
+                {
+                    <Button @key="@(model.ProviderId + ":" + model.Id)" Variant="ButtonVariant.Ghost" Disabled="@(model == Model.ActiveModel || !Model.CanStartFromHome)" @onclick="() => Select(model)">@($"{model.ProviderId} · {model.DisplayName ?? model.Id}")</Button>
+                }
+                <Button Variant="ButtonVariant.Secondary" @onclick="Configure">配置模型</Button>
+            </div>
+        }
+        @if (Session.DraftAttachments.Count > 0)
+        {
+            <div class="options">
+                @foreach (var path in Session.DraftAttachments)
+                {
+                    <Button @key="path" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartFromHome)" @onclick="() => Model.RemoveAttachment(Session, path)">@("移除 " + Path.GetFileName(path))</Button>
+                }
+                @if (string.IsNullOrWhiteSpace(Draft))
+                {
+                    <Button Disabled="@(!Model.CanStartFromHome)" @onclick="SendFiles">仅发送附件</Button>
+                }
+            </div>
+        }
+        @if ((Model.ComposerError ?? Session.AttachmentNotice) is { } notice)
+        {
+            <text class="hint">@notice</text>
+        }
+    </div>
+</div>
+<style>
+    .home { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; overflow-y: auto; padding: 16px 16px 12vh; }
+    .welcome { width: 100%; max-width: var(--dg-reading-width); margin: auto 0; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+    .draft-box { display: flex; flex-direction: column; border: 1px solid var(--dg-border); border-radius: var(--dg-radius-composer); padding: 6px 8px 10px; gap: 6px; }
+    .headline { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 12px; }
+    .slogan { font-size: 24px; font-weight: 600; }
+    .choices { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+    .short { max-width: 160px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+    .spacer { flex: 1; }
+    .options { display: flex; flex-direction: column; max-height: 144px; overflow-y: auto; }
+    .hint { color: var(--dg-muted); font-size: var(--arc-type-sm); overflow-wrap: anywhere; }
+</style>
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    public ConversationSession Session { get; set; } = null!;
+    public int Revision { get; set; }
+    public Action ChooseFolder { get; set; } = null!;
+    public Action Configure { get; set; } = null!;
+    public Action<ChatComposer, bool> ComposerReady { get; set; } = null!;
+    private string Folder => new DirectoryInfo(Model.Workspace).Name;
+    private static readonly ChatComposerLabels Labels = ChatComposerLabels.FromLocalization(AwAApplication.EnsureChineseLocalization());
+    private ChatComposer? _composer;
+    private void Ready(ChatComposer composer) { _composer = composer; ComposerReady(composer, true); }
+    protected override void OnUnmount() { if (_composer != null) ComposerReady(_composer, false); }
+    [State] private int _menu = 0;
+    [State] private string _confirm = "";
+    private void Permissions() { Confirm = ""; Menu = Menu == 1 ? 0 : 1; }
+    private void Permission(string key)
+    {
+        if (Confirm != key) { Confirm = key; return; }
+        Model.SwitchPermission(key);
+        Menu = 0;
+    }
+    private void Models() => Menu = Menu == 2 ? 0 : 2;
+    private void Select(ModelInfo model) { Model.SwitchModel(model); Menu = 0; }
+    private readonly State<int> _version = new(0);
+    private string Draft { get { _ = _version.Value; return Session.Draft; } }
+    private bool _keepDraft;
+    private void Edit(string text)
+    {
+        var skip = _keepDraft && text.Length == 0;
+        _keepDraft = false;
+        if (skip || !Model.CanStartFromHome) return;
+        Session.Draft = text;
+        _version.Value = _version.Peek() + 1;
+    }
+    private void Send(ChatSendEventArgs args)
+    {
+        _keepDraft = true;
+        args.Handled = Model.StartFromHome(Session, args.Draft.Text);
+    }
+    private void SendFiles() => Model.StartFromHome(Session, "");
+    private readonly DraftAttachmentPicker _picker = new();
+    private void PickAttachments() => _picker.Open(Root?.Host, Model, Session, () => IsMounted);
+}

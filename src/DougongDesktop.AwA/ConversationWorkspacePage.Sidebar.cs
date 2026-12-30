@@ -1,3 +1,5 @@
+using AwA.Arc;
+using AwAUI.Svg;
 using AwAUI.UI;
 using DougongDesktop.Ui.Core;
 
@@ -10,21 +12,50 @@ public partial class ConversationWorkspacePage
     private bool _removing;
     private readonly State<string> _workspaceTitle = new("");
     private string? _sidebarError;
+    private string SidebarContainerClass => _drawer.Value ? SidebarClass + " sidebar-drawer" : SidebarClass;
+    private static Node SearchLeadingIcon => new Icon { Document = DesktopIcons.Search, Size = DesktopIcons.HintSize };
     private string ModeLabel => Preferences.ListMode switch
     {
         SessionListMode.Grouped => "按工作区",
         SessionListMode.WorkspaceTree => "工作区树",
         _ => "单列表"
     };
+    private SvgDocument ModeIcon => Preferences.ListMode switch
+    {
+        SessionListMode.Grouped => DesktopIcons.Folder,
+        SessionListMode.WorkspaceTree => DesktopIcons.Layers,
+        _ => DesktopIcons.List
+    };
     private string OrderLabel => Preferences.OrderBy == SessionOrderBy.Manual ? "手动排序" : "最近更新";
+    private SvgDocument OrderIcon => Preferences.OrderBy == SessionOrderBy.Manual
+        ? ArcIcons.ChevronsUpDown
+        : ArcIcons.Clock;
+    private SvgDocument FilterIcon => Preferences.ArchiveFilter == "only"
+        ? DesktopIcons.Archive
+        : ArcIcons.ListFilter;
+    private int RecentFolderCount => RecentFolders.Count();
     private string WorkspaceName(string path) => WorkspaceCatalog.DisplayNameOf(path, Preferences.WorkspaceTitles);
     private string FolderLabel(string path) =>
         Preferences.WorkspaceTitles.TryGetValue(WorkspaceCatalog.NormalizePath(path), out var name) ? $"{name} · {path}" : path;
+    private string GroupTooltip(SidebarGroup group) => group.Path.Length > 0 ? FolderLabel(group.Path) : group.Name;
     private bool Hidden(string path) => Preferences.DeletedWorkspaces.Contains(WorkspaceCatalog.NormalizePath(path));
+
+    private void CloseDrawerIfOpen()
+    {
+        if (_drawer.Peek()) _drawer.Value = false;
+    }
+
+    private void OpenPluginsFromSidebar() { CloseDrawerIfOpen(); Plugins(); }
+    private void OpenTasksFromSidebar() { CloseDrawerIfOpen(); Tasks(); }
+    private void OpenSessionDataFromSidebar() { CloseDrawerIfOpen(); SessionData(); }
+    private void OpenSettingsFromSidebar() { CloseDrawerIfOpen(); Settings(); }
+    private void VisitFromSidebar(string folder) { CloseDrawerIfOpen(); Visit(folder); }
+    private void ShowLauncherFromSidebar(string id) { CloseDrawerIfOpen(); Show(id); }
 
     private sealed record SidebarGroup(string Path, string Name, int Depth, IReadOnlyList<SessionSummary> Sessions, bool Closed)
     {
-        public string Label => $"{(Closed ? "▸" : "▾")} {Name} · {Sessions.Count}";
+        public string CountLabel => Sessions.Count.ToString();
+        public string AriaLabel => $"{Name}，{Sessions.Count} 个会话";
         public string Indent => $"padding-left: {Math.Min(Depth, 6) * 12}px";
         public ContextMenuTarget? Target => Path.Length == 0 ? null :
             new(ContextMenuSurfaces.SidebarWorkspace, Path, Name, true);
