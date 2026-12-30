@@ -16,7 +16,9 @@ for line in p.stdout:
     if 'INPUT READY' in line or 'PICK READY' in line:
         pick='PICK READY' in line
         time.sleep(2 if pick else 0.5)
-        if win:
+        if win and not pick:
+            sp.run(["powershell","-NoProfile","-File","tests/InputProbe/paste.ps1"])
+        elif win:
             keys=str(fixture)+'{ENTER}' if pick else '^v'
             sp.run(['powershell','-NoProfile','-Command',f'''$w=New-Object -ComObject WScript.Shell; $w.AppActivate("{'DGSelect' if pick else 'DGProbe'}"); Start-Sleep -Milliseconds 250; $w.SendKeys("{keys}")'''])
         elif mac:
@@ -24,8 +26,9 @@ for line in p.stdout:
             sp.run(['osascript','-e','tell application "System Events"\n'+script+'\nend tell'],timeout=10)
         elif pick:
             sp.run(['xdotool','getactivewindow','getwindowname'])
-            sp.run(['xdotool','key','ctrl+l','sleep','0.4','type',str(fixture)])
-            sp.run(['xdotool','sleep','0.5','key','Return'])
+            sp.run(['xclip','-selection','clipboard'],input=str(fixture).encode())
+            sp.run(['xdotool','key','ctrl+l','sleep','0.5','key','ctrl+a','sleep','0.2','key','ctrl+v'])
+            sp.run(['xdotool','sleep','1','key','Return','sleep','1','key','Return'])
         else:
             sp.run(['xdotool','key','ctrl+v'])
         if pick:
