@@ -2,9 +2,26 @@ namespace DougongDesktop.Presentation;
 
 public sealed partial class ConversationWorkspace
 {
+    // Home is a local draft, never a session ID sent over IPC.
+    private readonly Dictionary<string, ConversationSession> _homeDrafts = new();
+    private string? _homeRequest;
+    public ConversationSession DraftTarget => Current ?? (_homeDrafts.TryGetValue(Workspace, out var draft)
+        ? draft : _homeDrafts[Workspace] = new ConversationSession(""));
+    public bool CanStartFromHome => Current == null && CanStartSession && !Configuring;
+    public bool CanEditTarget => CanWriteDraft || CanStartFromHome;
+
+    public bool StartFromHome(ConversationSession draft, string text)
+    {
+        if (!CanStartFromHome || draft != DraftTarget ||
+            (string.IsNullOrWhiteSpace(text) && draft.DraftAttachments.Count == 0)) return false;
+        draft.Draft = text;
+        Create(null, fromHome: true);
+        return true;
+    }
+
     public bool ImportAttachments(ConversationSession target, IEnumerable<string> paths)
     {
-        if (!CanWriteDraft || Current != target) return false;
+        if (!CanEditTarget || DraftTarget != target) return false;
         var known = new HashSet<string>(target.DraftAttachments,
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var added = new List<string>();
@@ -33,14 +50,14 @@ public sealed partial class ConversationWorkspace
 
     public void AttachmentPickerFailed(ConversationSession target, string error)
     {
-        if (target != Current) return;
+        if (target != DraftTarget) return;
         target.AttachmentNotice = "无法选择附件：" + error;
         Notify();
     }
 
     public void RemoveAttachment(ConversationSession target, string path)
     {
-        if (!CanWriteDraft || Current != target) return;
+        if (!CanEditTarget || DraftTarget != target) return;
         target.DraftAttachments = target.DraftAttachments.Where(item => item != path).ToArray();
         target.AttachmentNotice = null;
         Notify();

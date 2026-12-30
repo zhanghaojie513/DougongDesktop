@@ -1,5 +1,5 @@
 $ErrorActionPreference = "Stop"
-$setup = (Get-Item artifacts/rc2/*.exe).FullName
+$setup = (Get-Item artifacts/rc3/*.exe).FullName
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\Dougong Desktop'
 $endpoint = Join-Path $HOME '.dougong-desktop\endpoint.json'
 if ((Test-Path $dir) -or (Test-Path $endpoint)) { throw "Requires a clean runner" }
@@ -28,6 +28,12 @@ try {
     }
     if (!$socket -or !$app.Responding -or !$app.MainWindowTitle.Contains('Dougong')) { throw "No responsive workspace with IPC" }
     Write-Host "PASS installed window $($app.MainWindowTitle) and bundled AgentHost IPC"
+    if ($env:DOUGONG_RC_SCREENSHOTS) {
+        Start-Sleep -Seconds 2
+        $shots = New-Item -ItemType Directory -Force -Path $env:DOUGONG_RC_SCREENSHOTS
+        python -c "import sys; from PIL import ImageGrab; ImageGrab.grab(window=int(sys.argv[1])).save(sys.argv[2])" $app.MainWindowHandle.ToInt64() (Join-Path $shots.FullName 'windows-home.png')
+        if ($LASTEXITCODE -ne 0) { throw "Window capture failed" }
+    }
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw "Close failed" }
     python scripts/rc/agent-probe.py verify $endpoint $env:DOUGONG_UI_PLUGINS
     if ($LASTEXITCODE -ne 0) { throw "Plugin activation failed" }

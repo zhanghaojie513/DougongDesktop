@@ -17,6 +17,8 @@
     <PackageReference Include="AwAUI.Arc.Terminal" />
     <PackageReference Include="AwAUI.Arc.Editor.Controls" />
     <PackageReference Include="AwAUI.WebView" />
+    <EmbeddedResource Include="../../assets/symbol.svg" LogicalName="Dougong.symbol.svg" />
+    <PackageReference Include="AwAUI.Icons.Lucide" />
     <PackageReference Include="AwAUI.UI" />
     <PackageReference Include="AwAUI.Mvvm" />
     <PackageReference Include="AwAUI.Markup" />

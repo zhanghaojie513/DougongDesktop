@@ -146,25 +146,36 @@
             }
         </div>
     }
-    <div class="row">
-        <Button Class="composer-agent" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "agents" ? "true" : "false")" Disabled="@(!Model.CanCompose)" @onclick="Agents">默认预设 · @AgentName</Button>
-        <Switch Id="composer-team" Label="团队协作" Checked="@Model.TeamEnabled" Disabled="@(!Model.CanCompose)" CheckedChanged="ChangeTeam" />
-        <Button Class="composer-model" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "models" ? "true" : "false")" Disabled="@(!Ready || Session.Running)" @onclick="Models">模型</Button>
-        <Button Class="composer-effort" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "effort" ? "true" : "false")" Disabled="@(!Ready || Session.Running || !CanSetEffort)" @onclick="Efforts">@EffortLabel</Button>
-        <Button Class="composer-permissions" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "permissions" ? "true" : "false")" Disabled="@(!Ready || Model.Permissions == null)" @onclick="Permissions">权限</Button>
-        <Button Class="composer-skills" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "skills" ? "true" : "false")" Disabled="@(!Ready || Session.Running)" @onclick="Skills">技能</Button>
-        <Button Class="composer-goal" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "goal" ? "true" : "false")" Disabled="@(!GoalReady)" @onclick="EditGoal">目标</Button>
-        <Button Class="composer-compact" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "compact" ? "true" : "false")" IsLoading="@(Session.Compaction?.Pending == true)" Disabled="@(!Model.CanCompose)" @onclick="EditCompact">压缩</Button>
+    <div class="row composer-bar">
+        <div class="row">
+            <Button Class="attachment-pick" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanWriteDraft || Picking)" @onclick="Attach" title="添加附件" aria-label="添加附件"><Icon Document="@DesktopIcons.Paperclip" Size="@DesktopIcons.ActionSize" /></Button>
+            <Button Class="composer-permissions" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "permissions" ? "true" : "false")" Disabled="@(!Ready || Model.Permissions == null)" @onclick="Permissions" title="@PermissionName" aria-label="@("切换权限 · " + PermissionName)"><Icon Document="@DesktopIcons.ShieldCheck" Size="@DesktopIcons.ActionSize" /><text class="permission-name">@PermissionName</text></Button>
+            <Button Class="composer-agent" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "agents" ? "true" : "false")" Disabled="@(!Model.CanCompose)" @onclick="Agents" title="@AgentLabel" aria-label="@AgentLabel"><Icon Document="@DesktopIcons.User" Size="@DesktopIcons.ActionSize" /></Button>
+            <Switch Id="composer-team" Label="团队协作" Checked="@Model.TeamEnabled" Disabled="@(!Model.CanCompose)" CheckedChanged="ChangeTeam" />
+        </div>
+        <div class="row">
+            <Button Class="composer-skills" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "skills" ? "true" : "false")" Disabled="@(!Ready || Session.Running)" @onclick="Skills" title="技能" aria-label="技能"><Icon Document="@DesktopIcons.Sparkles" Size="@DesktopIcons.ActionSize" /></Button>
+            <Button Class="composer-goal" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "goal" ? "true" : "false")" Disabled="@(!GoalReady)" @onclick="EditGoal" title="目标" aria-label="目标"><Icon Document="@DesktopIcons.Flag" Size="@DesktopIcons.ActionSize" /></Button>
+            <Button Class="composer-compact" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "compact" ? "true" : "false")" IsLoading="@(Session.Compaction?.Pending == true)" Disabled="@(!Model.CanCompose)" @onclick="EditCompact" title="压缩会话" aria-label="压缩会话"><Icon Document="@DesktopIcons.Shrink" Size="@DesktopIcons.ActionSize" /></Button>
+            <Button Class="composer-effort" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "effort" ? "true" : "false")" Disabled="@(!Ready || Session.Running || !CanSetEffort)" @onclick="Efforts" title="@EffortLabel" aria-label="@EffortLabel"><Icon Document="@DesktopIcons.Brain" Size="@DesktopIcons.ActionSize" /></Button>
+            <Button Class="composer-model" Variant="ButtonVariant.Ghost" aria-expanded="@(Menu == "models" ? "true" : "false")" Disabled="@(!Ready || Session.Running)" @onclick="Models" title="@ModelLabelText" aria-label="@("切换模型 · " + ModelLabelText)"><Icon Document="@DesktopIcons.Cpu" Size="@DesktopIcons.ActionSize" /><text class="model-name">@ModelLabelText</text></Button>
+            <Button Class="conversation-latest" Variant="ButtonVariant.Ghost" @onclick="Latest" title="跳到最新" aria-label="跳到最新"><Icon Document="@DesktopIcons.ArrowDown" Size="@DesktopIcons.ActionSize" /></Button>
+        </div>
     </div>
 </div>
 <style>
     .tools { display: flex; flex-direction: column; gap: var(--dg-space-1); min-width: 0; }
     .choices { display: flex; flex-direction: column; gap: var(--dg-space-2); max-height: 168px; overflow-y: auto; padding: var(--dg-space-3); background-color: var(--dg-surface); border: 1px solid var(--dg-border); border-radius: var(--arc-radius-surface); }
     .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-1); }
+    .composer-bar { justify-content: space-between; }
+    .model-name, .permission-name { max-width: 108px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .hint { font-size: var(--arc-type-xs); color: var(--dg-muted); overflow-wrap: anywhere; }
     .error { font-size: var(--arc-type-xs); color: var(--arc-danger); overflow-wrap: anywhere; }
 </style>
 @code {
+    public Action Attach { get; set; } = null!;
+    public Action Latest { get; set; } = null!;
+    public bool Picking { get; set; }
     public Action<ComposerTools, bool>? Mounted { get; set; }
     public ConversationWorkspace Model { get; set; } = null!;
     public ConversationSession Session { get; set; } = null!;
@@ -207,6 +218,9 @@
     {
         if (Session.Compaction is { Failed: true } failed && Model.Compact(failed.Instruction)) Close();
     }
+    private string AgentLabel => "默认预设 · " + AgentName;
+    private string ModelLabelText => string.IsNullOrWhiteSpace(Model.ModelName) ? "模型" : Model.ModelName;
+    private string PermissionName => Model.Permissions?.CurrentName ?? "权限";
     private string AgentName => Model.AgentPresets.FirstOrDefault(a => a.Id == Model.ActivePresetId)?.Name ?? "默认";
     private void Agents() => Toggle("agents");
     private void ChooseAgent(string? id) { Model.SelectAgent(id); Close(); }

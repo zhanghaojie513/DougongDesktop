@@ -8,7 +8,7 @@ public sealed partial class DesktopPreferences
     private JsonObject _dockSplits = new();
     private JsonObject _terminalFolders = new();
     public bool SidebarVisible { get; private set; } = true;
-    public bool DockVisible { get; private set; } = true;
+    public bool DockVisible { get; private set; }
     public bool DockMaximized { get; private set; }
 
     private void LoadDock(JsonObject doc)
@@ -16,7 +16,7 @@ public sealed partial class DesktopPreferences
         bool Flag(string key, bool fallback) =>
             doc[key] is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag : fallback;
         SidebarVisible = Flag("sidebarVisible", true);
-        DockVisible = Flag("dockVisible", true);
+        DockVisible = Flag("dockVisible", false);
         DockMaximized = DockVisible && Flag("dockMaximized", false);
         _dockLayouts = doc["arcDockLayouts"] as JsonObject ?? new();
         _dockSplits = doc["arcDockSplits"] as JsonObject ?? new();

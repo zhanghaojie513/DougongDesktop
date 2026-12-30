@@ -1,54 +1,155 @@
 <div class="task-context">
-    <div class="context-layout">
-        <text class="heading">本轮参考资料</text>
-        <text class="muted">@StatusAdapter.Value</text>
-        <Card>
-            <CardContent Class="fields">
-                <FormField Label="任务预览" Hint="发送消息时按当轮输入重新检索。">
-                    <Input Id="context-query" Value="@QueryAdapter.Value" ValueChanged="SetQuery" />
-                </FormField>
-                <FormField Label="显式关联交接（ID@@修订号）" Hint="仅关联已确认的精确修订。留空移除关联。" Error="@ErrorAdapter.Value">
-                    <Textarea Id="context-handoff" Value="@HandoffAdapter.Value" ValueChanged="SetHandoff" />
-                </FormField>
-                <Button Class="context-preview" Variant="ButtonVariant.Primary"
-                        Disabled="@(!CanPreviewAdapter.Value)" @onclick="ViewModel.Preview">更新关联并预览</Button>
-            </CardContent>
-        </Card>
-        @if (CurrentAdapter.Value is { } result)
-        {
-            @foreach (var item in result.Items)
-            {
-                <div @key="item.Key">
-                    <TaskContextMaterial Item="@item" CanExclude="@CanPreviewAdapter.Value" OnExclude="@ViewModel.Exclude" />
+    <div class="context-header">
+        <div class="context-header-inner">
+            <div class="context-title-group">
+                <div class="context-title-icon">
+                    <Icon Document="@DesktopIcons.Layers" Size="@DesktopIcons.HintSize" />
                 </div>
-            }
-            @if (result.Items.Count == 0 && result.State != "assembling")
+                <text class="heading">本轮参考资料</text>
+            </div>
+            <Badge Class="min-h-0 px-2 py-0.5 text-xs transition-none" Variant="@StateVariant(CurrentAdapter.Value)" ShowDot="@IsAssembling(CurrentAdapter.Value)">@StateLabel(CurrentAdapter.Value)</Badge>
+        </div>
+    </div>
+    <div class="context-scroll">
+        <div class="context-layout">
+            <div class="context-overview">
+                @if (CurrentAdapter.Value?.Error is not null)
+                {
+                    <Alert Class="px-3 py-2 rounded-[8px] gap-2 shadow-none" Tone="AlertTone.Danger" Description="@StatusAdapter.Value" />
+                }
+                else
+                {
+                    <text class="context-status" role="status" aria-live="polite">@StatusAdapter.Value</text>
+                }
+                @if (CurrentAdapter.Value is { Error: null, MaxChars: > 0 } budgeted)
+                {
+                    <Progress Class="w-full min-w-0" Value="@budgeted.UsedChars" Max="@budgeted.MaxChars" Size="ControlSize.Small"
+                              Tone="@BudgetTone(budgeted)" ShowLabel="false"
+                              aria-label="@($"字符预算 {budgeted.UsedChars}/{budgeted.MaxChars}")" />
+                }
+            </div>
+            <div class="context-form">
+                <FormField Class="min-w-0 gap-1" LabelNode="@FieldLabel("任务预览")" Hint="发送消息时按当轮输入重新检索。">
+                    <Input Id="context-query" Size="ControlSize.Small"
+                           Class="h-7 min-h-0 px-2.5 rounded-[8px] text-xs transition-none"
+                           Placeholder="输入任务关键词预览检索"
+                           Value="@QueryAdapter.Value" ValueChanged="SetQuery"
+                           OnSubmit="_ => ViewModel.Preview()" />
+                </FormField>
+                <FormField Class="min-w-0 gap-1" LabelNode="@FieldLabel("显式关联交接（ID@修订号）")" Hint="仅关联已确认的精确修订。留空移除关联。" Error="@ErrorAdapter.Value">
+                    <Textarea Id="context-handoff"
+                              Class="rounded-[8px] px-2.5 py-2 font-mono text-xs transition-none" Rows="2"
+                              Invalid="@(!string.IsNullOrEmpty(ErrorAdapter.Value))"
+                              Placeholder="每行一条，例如 handoff-id@@1"
+                              Value="@HandoffAdapter.Value" ValueChanged="SetHandoff" />
+                </FormField>
+                <div class="form-actions">
+                    <Button Class="context-preview h-8 min-h-0 px-3 rounded-[8px] text-xs gap-1.5 transition-transform"
+                            Size="ControlSize.Small" Variant="ButtonVariant.Primary"
+                            Disabled="@(!CanPreviewAdapter.Value)" @onclick="ViewModel.Preview">
+                        <Icon Document="@DesktopIcons.RefreshCw" Size="@DesktopIcons.HintSize" />
+                        <text>更新关联并预览</text>
+                    </Button>
+                </div>
+            </div>
+            @if (CurrentAdapter.Value is { } result)
             {
-                <EmptyState Title="没有可用资料" Description="请使用具体任务检索，或检查关联交接是否已确认。" />
+                @if (result.Items.Count > 0)
+                {
+                    <div class="context-section">
+                        <div class="section-header">
+                            <div class="section-title-group">
+                                <div class="section-icon">
+                                    <Icon Document="@ArcIcons.BookOpen" Size="@DesktopIcons.HintSize" />
+                                </div>
+                                <text class="section-title">召回资料</text>
+                            </div>
+                            <Badge Class="min-h-0 px-2 py-0.5 text-xs transition-none" Variant="BadgeVariant.Default">@result.Items.Count 项</Badge>
+                        </div>
+                        <div class="materials-list" role="list" aria-label="本轮参考资料列表">
+                            @foreach (var item in result.Items)
+                            {
+                                <div @key="item.Key" class="material-slot" role="listitem">
+                                    <TaskContextMaterial Item="@item" CanExclude="@CanPreviewAdapter.Value" OnExclude="@ViewModel.Exclude" />
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+                @if (result.Items.Count == 0 && result.State != "assembling")
+                {
+                    <EmptyState Class="px-4 py-6 rounded-[8px] shadow-none" Icon="@DesktopIcons.Search" Title="没有可用资料" Description="请使用具体任务检索，或检查关联交接是否已确认。" />
+                }
+                @if (result.Omissions.Count > 0)
+                {
+                    <div class="context-section context-section-divided">
+                        <div class="section-header">
+                            <div class="section-title-group">
+                                <div class="section-icon">
+                                    <Icon Document="@ArcIcons.FilterX" Size="@DesktopIcons.HintSize" />
+                                </div>
+                                <text class="section-title">已省略</text>
+                            </div>
+                            <Badge Class="min-h-0 px-2 py-0.5 text-xs transition-none" Variant="BadgeVariant.Default">@result.Omissions.Count 项</Badge>
+                        </div>
+                        <div class="omissions-list" role="list" aria-label="已省略资料列表">
+                            @foreach (var omission in result.Omissions)
+                            {
+                                <div @key="omission.Key" class="omission-row" role="listitem">
+                                    <text class="omission-text">省略 @(omission.Key) · @(TaskContextViewModel.OmissionReason(omission.Reason))</text>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+                @if (result.ExcludedKeys.Count > 0)
+                {
+                    <div class="exclusions-bar">
+                        <text class="exclusions-summary">已排除 @result.ExcludedKeys.Count 项</text>
+                        <Button Class="context-clear-exclusions h-7 min-h-0 px-2.5 rounded-[8px] text-xs gap-1 transition-transform"
+                                Size="ControlSize.Small" Variant="ButtonVariant.Secondary"
+                                Disabled="@(!CanPreviewAdapter.Value)" @onclick="ViewModel.ClearExclusions">
+                            <Icon Document="@ArcIcons.RotateCcw" Size="@DesktopIcons.HintSize" />
+                            <text>清除排除项</text>
+                        </Button>
+                    </div>
+                }
             }
-            @foreach (var omission in result.Omissions)
+            else
             {
-                <text @key="omission.Key">省略 @(omission.Key) · @(TaskContextViewModel.OmissionReason(omission.Reason))</text>
+                <EmptyState Class="px-4 py-6 rounded-[8px] shadow-none" Icon="@DesktopIcons.Layers" Title="尚无本轮资料" Description="每轮按当前任务重新检索，空查询不召回决策。" />
             }
-            @if (result.ExcludedKeys.Count > 0)
-            {
-                <Button Variant="ButtonVariant.Ghost" Disabled="@(!CanPreviewAdapter.Value)"
-                        @onclick="ViewModel.ClearExclusions">清除排除项</Button>
-            }
-        }
-        else
-        {
-            <EmptyState Title="尚无本轮资料" Description="每轮按当前任务重新检索，空查询不召回决策。" />
-        }
+        </div>
     </div>
 </div>
 
 <style>
-    .task-context { height: 100%; overflow-y: auto; background-color: var(--dg-background); color: var(--dg-foreground); }
-    .context-layout { display: flex; flex-direction: column; gap: 16px; padding: 20px; max-width: 720px; margin: 0 auto; }
-    .heading { font-size: var(--arc-type-xl); font-weight: 600; }
-    .muted { color: var(--dg-muted); }
-    .fields { display: flex; flex-direction: column; gap: 10px; }
+    .task-context { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; overflow: hidden; background-color: var(--dg-background); color: var(--dg-foreground); }
+    .task-context .context-header { padding: var(--dg-space-2) var(--dg-space-3); border-bottom: 1px solid var(--dg-border); background-color: var(--dg-surface); flex-shrink: 0; min-width: 0; }
+    .task-context .context-header-inner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-2); width: 100%; max-width: 720px; margin: 0 auto; min-width: 0; }
+    .task-context .context-title-group { display: flex; align-items: center; gap: var(--dg-space-2); min-width: 0; }
+    .task-context .context-title-icon { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--arc-text-secondary); }
+    .task-context .heading { font-size: var(--dg-body-size); font-weight: 600; color: var(--dg-foreground); overflow-wrap: anywhere; }
+    .task-context .context-scroll { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; }
+    .task-context .context-layout { display: flex; flex-direction: column; gap: var(--dg-space-3); padding: var(--dg-space-3); width: 100%; max-width: 720px; margin: 0 auto; min-width: 0; }
+    .task-context .context-overview { display: flex; flex-direction: column; gap: var(--dg-space-2); min-width: 0; flex-shrink: 0; }
+    .task-context .context-status { font-size: var(--arc-type-xs); line-height: 1.45; color: var(--arc-text-secondary); overflow-wrap: anywhere; min-width: 0; flex-shrink: 0; }
+    .task-context .context-form { display: flex; flex-direction: column; gap: var(--dg-space-2); padding-bottom: var(--dg-space-3); border-bottom: 1px solid var(--dg-border); min-width: 0; flex-shrink: 0; }
+    .task-context .form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); padding-top: var(--dg-space-1); min-width: 0; flex-shrink: 0; }
+    .task-context .context-section { display: flex; flex-direction: column; gap: var(--dg-space-2); min-width: 0; flex-shrink: 0; }
+    .task-context .context-section-divided { padding-top: var(--dg-space-2); border-top: 1px solid var(--dg-border); }
+    .task-context .section-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-2); min-width: 0; flex-shrink: 0; }
+    .task-context .section-title-group { display: flex; align-items: center; gap: var(--dg-space-1); min-width: 0; }
+    .task-context .section-icon { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--arc-text-secondary); }
+    .task-context .section-title { font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-foreground); }
+    .task-context .materials-list { display: flex; flex-direction: column; gap: var(--dg-space-1); min-width: 0; }
+    .task-context .material-slot { min-width: 0; flex-shrink: 0; }
+    .task-context .material-slot + .material-slot { border-top: 1px solid var(--dg-border); }
+    .task-context .omissions-list { display: flex; flex-direction: column; gap: var(--dg-space-1); min-width: 0; flex-shrink: 0; }
+    .task-context .omission-row { min-width: 0; flex-shrink: 0; }
+    .task-context .omission-text { font-size: var(--arc-type-xs); line-height: 1.45; color: var(--arc-text-secondary); overflow-wrap: anywhere; }
+    .task-context .exclusions-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-2); padding-top: var(--dg-space-2); border-top: 1px solid var(--dg-border); min-width: 0; flex-shrink: 0; }
+    .task-context .exclusions-summary { font-size: var(--arc-type-xs); color: var(--arc-text-secondary); }
 </style>
 
 @code {
@@ -76,6 +177,46 @@
 
     private void SetQuery(string value) => QueryAdapter.SetValue(value);
     private void SetHandoff(string value) => HandoffAdapter.SetValue(value);
+
+    private static AwAUI.UI.Node FieldLabel(string text) => new AwAUI.UI.Span(text)
+    {
+        Style = "color: var(--dg-foreground); font-size: var(--arc-type-xs); font-weight: 600; overflow-wrap: anywhere;"
+    };
+
+    private bool IsAssembling(TaskContextEvent? result) =>
+        result?.State == "assembling" || (result is null && StatusAdapter.Value.Contains("正在准备", StringComparison.Ordinal));
+
+    private string StateLabel(TaskContextEvent? result)
+    {
+        if (result is null) return IsAssembling(result) ? "组装中" : "未检索";
+        if (result.Error is not null) return "检索异常";
+        return result.State switch
+        {
+            "assembling" => "组装中",
+            "used" => "本轮使用",
+            _ => "预览",
+        };
+    }
+
+    private BadgeVariant StateVariant(TaskContextEvent? result)
+    {
+        if (result is null) return IsAssembling(result) ? BadgeVariant.Warning : BadgeVariant.Default;
+        if (result.Error is not null) return BadgeVariant.Danger;
+        return result.State switch
+        {
+            "assembling" => BadgeVariant.Warning,
+            "used" => BadgeVariant.Success,
+            _ => BadgeVariant.Default,
+        };
+    }
+
+    private static ProgressTone BudgetTone(TaskContextEvent result)
+    {
+        var ratio = result.MaxChars > 0 ? (double)result.UsedChars / result.MaxChars : 0;
+        if (ratio >= 0.9) return ProgressTone.Danger;
+        if (ratio >= 0.7) return ProgressTone.Warning;
+        return ProgressTone.Accent;
+    }
 
     protected override void OnUnmount()
     {

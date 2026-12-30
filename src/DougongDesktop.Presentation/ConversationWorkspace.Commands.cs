@@ -17,7 +17,7 @@ public sealed partial class ConversationWorkspace
 
     public void ToggleTeam()
     {
-        if (CanCompose)
+        if (CanCompose || CanStartFromHome)
             Configure(new UpdateBuiltInPluginsConfigCommand { RequestId = Id(), AgentTeamEnabled = !TeamEnabled });
     }
 

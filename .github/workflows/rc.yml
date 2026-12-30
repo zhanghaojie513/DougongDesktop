@@ -13,6 +13,8 @@ jobs:
         os: [windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    env:
+      DOUGONG_RC_SCREENSHOTS: artifacts/rc-smoke
     steps:
       - uses: actions/checkout@v5
         with:
@@ -27,10 +29,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang zlib1g-dev libwebkit2gtk-4.1-0 libxkbcommon-x11-0 xvfb xauth dbus-x11 fonts-noto-cjk openbox xdotool lsof
+          sudo apt-get install -y clang zlib1g-dev libwebkit2gtk-4.1-0 libxkbcommon-x11-0 xvfb xauth dbus-x11 fonts-noto-cjk openbox xdotool lsof imagemagick
       - name: Prepare Inno Setup
         if: runner.os == 'Windows'
         run: |
+          python -m pip install "pillow>=11.2.1"
           if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y }
       - run: python scripts/rc/package.py
       - name: Install and test Windows
@@ -39,7 +42,7 @@ jobs:
       - name: Install and test Linux
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y ./artifacts/rc2/*.deb
+          sudo apt-get install -y ./artifacts/rc3/*.deb
           timeout 120 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" bash scripts/rc/linux-smoke.sh
           sudo apt-get remove -y dougong-desktop
           test ! -f /opt/dougong-desktop/DougongDesktop.AwA.Desktop
@@ -56,8 +59,14 @@ jobs:
       - name: AwAUI.Headless
         if: always()
         run: dotnet run -c Release --project tests/DougongDesktop.AwA.Headless.Checks
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Screenshots-${{ runner.os }}
+          path: artifacts/rc-smoke/*.png
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
         with:
           name: DougongDesktop-${{ matrix.os }}
-          path: artifacts/rc2/*
+          path: artifacts/rc3/*
           if-no-files-found: error

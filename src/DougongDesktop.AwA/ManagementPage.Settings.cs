@@ -184,7 +184,7 @@ public sealed partial class ManagementPage
     {
         var profiles = config.Profiles ?? [];
         var selected = profiles.FirstOrDefault(x => x.ProviderId == _profile);
-        content.Add(Note(config.IsConfigured ? $"当前使用 {config.ActiveProviderId} · {config.Model}" : "尚未配置模型服务"));
+        var current = config.IsConfigured ? $"当前使用 {config.ActiveProviderId} · {config.Model}" : "尚未配置模型服务";
         var source = selected?.ApiKeySource ?? (_profile == config.ActiveProviderId ? config.ApiKeySource : null);
         var sourceLabel = source switch
         {
@@ -194,7 +194,7 @@ public sealed partial class ManagementPage
             { } label when label.StartsWith("环境变量", StringComparison.Ordinal) => "环境变量",
             _ => "未配置"
         };
-        content.Add(Note("密钥来源 · " + sourceLabel));
+        content.Add(Row(Note(current), Note("密钥来源 · " + sourceLabel)));
         if (config.ContextWindowTokens > 0 || config.MaxOutputTokens > 0)
             content.Add(Note($"当前模型 · 上下文 {config.ContextWindowTokens} · 最大输出 {config.MaxOutputTokens} tokens"));
         var choices = new List<Node>();

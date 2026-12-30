@@ -3,7 +3,7 @@
     <text class="monitor-summary">@summary</text>
 }
 <style>
-    .monitor-summary { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
+    .monitor-summary { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 @code {
     public Func<string> Read { get; set; } = null!;

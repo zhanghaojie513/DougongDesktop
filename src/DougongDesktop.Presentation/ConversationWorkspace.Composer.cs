@@ -62,7 +62,7 @@ public sealed partial class ConversationWorkspace
 
     public void SwitchModel(ModelInfo model)
     {
-        if (CanCompose && Models.Contains(model) && model != ActiveModel)
+        if ((CanCompose || CanStartFromHome) && Models.Contains(model) && model != ActiveModel)
             Configure(new UpdateProviderConfigCommand { RequestId = Id(), Model = model.Id, ProviderId = model.ProviderId });
     }
 

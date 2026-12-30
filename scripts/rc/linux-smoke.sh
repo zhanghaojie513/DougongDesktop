@@ -23,8 +23,16 @@ done
 lsof -nP -a -p "$pid" -iTCP:"$port" -sTCP:ESTABLISHED
 xdotool windowactivate --sync "$window" windowsize "$window" 1100 750
 sleep 1
+capture() {
+  if [[ -n ${DOUGONG_RC_SCREENSHOTS:-} ]]; then
+    mkdir -p "$DOUGONG_RC_SCREENSHOTS"
+    import -window "$window" "$DOUGONG_RC_SCREENSHOTS/linux-$1.png"
+  fi
+}
+capture home
 xdotool key ctrl+k
 sleep 1
+capture palette
 xdotool key Escape
 sleep 1
 xdotool key alt+F4

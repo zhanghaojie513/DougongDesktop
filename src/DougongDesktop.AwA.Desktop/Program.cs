@@ -56,7 +56,7 @@ internal static class Program
         using var builder = AwAppBuilder.Create()
             .UseAppId("com.dougong.desktop.awaui")
             .UsePlatformWebView()
-            .UseGpuRenderer(!args.Contains("--software"))
+            .UseGpuRenderer(PlatformWebView.PreferGpu(args))
             .ConfigureHost((host, context) =>
             {
                 app.ConfigureHost(

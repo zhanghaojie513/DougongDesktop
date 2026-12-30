@@ -1,35 +1,76 @@
 <Dialog Open="true" OpenChanged="OpenChanged">
-    <DialogContent CloseLabel="关闭反馈">
-        <DialogHeader>
-            <DialogTitle>会话反馈</DialogTitle>
-            <DialogDescription>仅写入本地诊断。请选择分类或填写说明，请勿包含密钥。</DialogDescription>
+    <DialogContent Class="dg-dialog feedback-dialog" CloseLabel="关闭反馈">
+        <DialogHeader Class="feedback-header">
+            <DialogTitle Class="feedback-title">
+                <Icon Document="@DesktopIcons.MessageSquare" Size="@DesktopIcons.ActionSize" />
+                <text>会话反馈</text>
+            </DialogTitle>
+            <DialogDescription Class="feedback-desc">仅写入本地诊断。请选择分类或填写说明，请勿包含密钥。</DialogDescription>
         </DialogHeader>
-        <div class="categories">
-            @foreach (var item in Categories)
+        <div class="feedback-body">
+            <div class="categories" role="group" aria-label="反馈分类">
+                @foreach (var item in Categories)
+                {
+                    var active = Category == item.Key;
+                    <Button @key="item.Key"
+                            Class="@($"feedback-chip category-{item.Key} whitespace-normal")"
+                            Size="ControlSize.Small"
+                            Disabled="@Sending"
+                            aria-pressed="@(active ? "true" : "false")"
+                            aria-label="@(active ? $"{item.Label}（已选中）" : item.Label)"
+                            Variant="@(active ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                            @onclick="() => Select(item.Key)">
+                        @if (active)
+                        {
+                            <Icon Document="@ArcIcons.Check" Size="@DesktopIcons.HintSize" />
+                        }
+                        <text class="chip-label">@item.Label</text>
+                    </Button>
+                }
+            </div>
+            <Textarea Id="session-comment"
+                      Class="feedback-comment"
+                      Rows="3"
+                      aria-label="反馈说明（可选）"
+                      Value="@Comment"
+                      ValueChanged="Edit"
+                      Disabled="@Sending"
+                      Placeholder="反馈说明（可选）" />
+            @if (Submitted && Result is { Sending: false } result)
             {
-                var active = Category == item.Key;
-                <Button @key="item.Key" Class="@("category-" + item.Key)" Disabled="@Sending"
-                    aria-pressed="@(active ? "true" : "false")"
-                    Variant="@(active ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
-                    @onclick="() => Select(item.Key)">@(active ? "✓ " + item.Label : item.Label)</Button>
+                <div class="@(result.Error != null ? "feedback-status is-error" : "feedback-status is-ok")" role="status" aria-live="polite">
+                    <Icon Document="@(result.Error != null ? DesktopIcons.TriangleAlert : ArcIcons.CircleCheck)" Size="@DesktopIcons.HintSize" />
+                    <text class="@(result.Error != null ? "feedback-error" : "feedback-ok")">@(result.Error ?? "反馈已发送至本地引擎")</text>
+                </div>
             }
         </div>
-        <Textarea Id="session-comment" aria-label="反馈说明（可选）" Value="@Comment" ValueChanged="Edit" Disabled="@Sending" Placeholder="反馈说明（可选）" />
-        @if (Submitted && Result is { Sending: false } result)
-        {
-            <text class="@(result.Error != null ? "feedback-error" : "feedback-ok")" aria-live="polite">@(result.Error ?? "反馈已发送至本地引擎")</text>
-        }
-        <DialogFooter>
-            <Button Class="session-feedback-close" Variant="ButtonVariant.Ghost" @onclick="Close">关闭</Button>
-            <Button Class="session-feedback-submit" Variant="ButtonVariant.Primary" Disabled="@(!CanSubmit)" @onclick="Submit">@(Sending ? "发送中…" : "提交反馈")</Button>
+        <DialogFooter Class="feedback-footer">
+            <Button Class="session-feedback-close" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" @onclick="Close">关闭</Button>
+            <Button Class="session-feedback-submit" Size="ControlSize.Small" Variant="ButtonVariant.Primary" Disabled="@(!CanSubmit)" aria-busy="@(Sending ? "true" : "false")" @onclick="Submit">@(Sending ? "发送中…" : "提交反馈")</Button>
         </DialogFooter>
     </DialogContent>
 </Dialog>
 
 <style>
-    .categories { display: flex; flex-wrap: wrap; gap: 6px; }
-    .feedback-error { color: var(--arc-danger); overflow-wrap: anywhere; }
-    .feedback-ok { color: var(--arc-success); overflow-wrap: anywhere; }
+    .dg-dialog.feedback-dialog { gap: var(--dg-space-3); max-height: min(520px, 88vh); overflow: hidden; }
+    .feedback-header { gap: var(--dg-space-1); flex-shrink: 0; }
+    .feedback-title { display: flex; align-items: center; gap: var(--dg-space-2); font-size: var(--arc-type-base); font-weight: 600; }
+    .feedback-desc { font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
+    .feedback-body { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--dg-space-3); }
+    .categories { display: flex; flex-wrap: wrap; gap: var(--dg-space-2); min-width: 0; }
+    .categories .feedback-chip[data-slot="arc-button"] { height: auto; min-height: var(--dg-action-height); max-width: 100%; padding: var(--dg-space-1) var(--dg-space-3); border-radius: var(--arc-radius-pill); border-color: var(--dg-border); background-color: var(--dg-surface); color: var(--dg-foreground); font-size: var(--arc-type-xs); gap: var(--dg-space-1); white-space: normal; text-align: left; }
+    .categories .feedback-chip[aria-pressed="true"] { background-color: var(--dg-bubble); border-color: var(--dg-selected); color: var(--dg-selected); }
+    .categories .feedback-chip[data-disabled] { background-color: var(--dg-subtle); color: var(--dg-muted); opacity: 0.6; }
+    .categories .feedback-chip > span { min-width: 0; max-width: 100%; justify-content: flex-start; }
+    .chip-label { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+    .feedback-comment { min-width: 0; width: 100%; border-radius: var(--dg-radius-control); font-size: var(--dg-body-size); max-height: 160px; overflow-y: auto; }
+    .feedback-status { display: flex; align-items: flex-start; gap: var(--dg-space-2); min-width: 0; font-size: var(--arc-type-xs); }
+    .feedback-status.is-error { color: var(--arc-danger); }
+    .feedback-status.is-ok { color: var(--arc-success); }
+    .feedback-error { color: var(--arc-danger); min-width: 0; overflow-wrap: anywhere; }
+    .feedback-ok { color: var(--arc-success); min-width: 0; overflow-wrap: anywhere; }
+    .feedback-footer { flex-shrink: 0; display: flex; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--dg-space-2); padding-top: var(--dg-space-2); border-top: 1px solid var(--dg-border); }
+    .dg-dialog .feedback-footer [data-slot="arc-button"] { height: var(--dg-action-height); min-height: var(--dg-control-height); padding: 0 var(--dg-space-4); border-radius: var(--dg-radius-control); font-size: var(--arc-type-xs); }
 </style>
 
 @code {
