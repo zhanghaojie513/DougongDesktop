@@ -1305,7 +1305,26 @@ Check(errors.Count == 0, string.Join(Environment.NewLine, errors));
 void Press(string css) => Click(Find(e => e.HasClass(css)));
 void Fill(string id, string value)
 {
-    Click(Find(e => e.Id == id));
+    var input = Find(e => e.Id == id);
+    // Dialog focus restoration can reveal its trigger after the initial scroll.
+    // Re-resolve the live input and viewport before dispatching a single click.
+    var timer = System.Diagnostics.Stopwatch.StartNew();
+    while (input.GetScrollContainer() is { Element: { } owner } scroll)
+    {
+        var rect = input.GetBoundingClientRect();
+        var viewport = owner.GetBoundingClientRect();
+        var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+        if (rect.Top >= viewport.Top && rect.Bottom <= viewport.Bottom &&
+            host.Root.Input.HitTester?.HitTest(center) == input) break;
+        Check(timer.Elapsed < TimeSpan.FromSeconds(2),
+            $"Input #{id} not reachable at {rect} in {viewport}, offset={scroll.OffsetY}");
+        _ = scroll.ScrollTo(0, scroll.OffsetY + center.Y - viewport.Y - viewport.Height / 2, ScrollAnimation.Instant);
+        Thread.Sleep(5);
+        Frame();
+        input = Find(e => e.Id == id);
+    }
+    Click(input);
+    Check(host.Root.FocusManager.FocusedElement == input, $"Input #{id} did not receive focus");
     window.TypeKey(PhysicalKey.KeyA, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
     window.TypeText(value);
     Frame();
@@ -1846,21 +1865,50 @@ Check(commands.Last() is InstallDshBundleCommand { Registry: "https://example.te
     "Install lost the inspected identity");
 Reply(new CommandFailedEvent { Sequence = 32, RequestId = commands.Last().RequestId, Reason = CommandFailureReason.Failed, Message = "安装失败" });
 Check(HasText("安装失败"), "Plugin install failure missing");
-Press("admin-Mcp");
-Reply(new McpServersListedEvent { Sequence = 33, RequestId = commands.Last().RequestId, Servers = [new("m", "测试连接器", "stdio", "example")] });
-window.Resize(new Size(640, 480), 1);
-Frame();
-CheckResultVisible("mcp-add");
-CancelTarget("测试连接器 · m");
-Fill("mcp-name", "文档");
-Fill("mcp-target", "example");
-Press("mcp-transport-stdio");
-Press("mcp-transport-sse");
-Fill("mcp-target", "https://example.test");
-Press("mcp-transport-stdio");
-Press("mcp-add");
-Check(commands.Last() is SaveMcpServerCommand { Server.CommandOrUrl: "example" }, "Transport switch lost or mixed MCP drafts");
-Reply(new McpServersListedEvent { Sequence = 34, RequestId = commands.Last().RequestId, Servers = [new("m", "测试连接器", "stdio", "example")] });
+var mcpRounds = args.Contains("--stress-mcp") ? 64 : 2;
+void CheckTransportDraft(string transport, string expected)
+{
+    Check(Find(e => e.HasClass("mcp-transport-" + transport)).GetAttribute("aria-pressed") == "true",
+        $"MCP transport did not switch to {transport}");
+    Check(Find(e => e.Id == "mcp-target") is InputElement field && field.Value == expected,
+        $"MCP {transport} draft was lost or replaced");
+}
+for (var round = 0; round < mcpRounds; round++)
+{
+    Press(round == 0 ? "admin-Mcp" : "admin-refresh");
+    var list = new McpServersListedEvent { Sequence = 33, RequestId = commands.Last().RequestId,
+        Servers = [new("m", "测试连接器", "stdio", "example")] };
+    Reply(list);
+    window.Resize(new Size(640, 480), 1);
+    Frame();
+    CheckResultVisible("mcp-add");
+    CancelTarget("测试连接器 · m");
+    const string remote = "https://example.test";
+    Fill("mcp-name", "文档");
+    Check(Find(e => e.Id == "mcp-name") is InputElement { Value: "文档" }, "MCP name missing after dialog cancellation");
+    Fill("mcp-target", "example");
+    Press("mcp-transport-stdio");
+    CheckTransportDraft("stdio", "example");
+    Press("mcp-transport-sse");
+    CheckTransportDraft("sse", "");
+    Fill("mcp-target", remote);
+    Press("mcp-transport-stdio");
+    CheckTransportDraft("stdio", "example");
+    var saveRemote = round % 2 != 0;
+    if (saveRemote)
+    {
+        Press("mcp-transport-sse");
+        CheckTransportDraft("sse", remote);
+    }
+    var beforeSave = commands.Count;
+    Press("mcp-add");
+    var saves = commands.Skip(beforeSave).OfType<SaveMcpServerCommand>().ToArray();
+    Check(saves.Length == 1 && saves[0].Server is { Id: "", Name: "文档" } server &&
+        server.Transport == (saveRemote ? "sse" : "stdio") && server.CommandOrUrl == (saveRemote ? remote : "example"),
+        $"MCP round {round + 1}: expected one matching save, got {saves.Length}");
+    Reply(list with { Sequence = 34, RequestId = saves[0].RequestId });
+}
+Console.WriteLine($"MCP draft save PASS · {mcpRounds} rounds");
 window.Resize(options.Size, 1);
 Frame();
 Press("mcp-toggle");
@@ -5106,6 +5154,9 @@ void Click(Element element, PointerButtons button = PointerButtons.Left)
     }
     Check(rect.Y >= 0 && rect.Bottom <= options.Size.Height, $"Click target outside viewport: {rect} (viewport {host.Root.ViewportSize})");
     var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+    if (element is InputElement)
+        Check(host.Root.Input.HitTester?.HitTest(center) == element,
+            $"Input #{element.Id} not hittable at {center} in {element.GetScrollContainer()?.Element?.GetBoundingClientRect()}, attached={element.IsAttached}, offset={element.GetScrollContainer()?.OffsetY}");
     window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, center,
         button, button, KeyModifiers.None, TimeSpan.Zero));
     window.SendPointer(new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1, center,
