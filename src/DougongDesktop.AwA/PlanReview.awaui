@@ -1,0 +1,108 @@
+<div class="@(Item is PlanItem && Ready ? "review review-plain" : "review")" role="group" aria-label="计划评审">
+    <div class="review-header">
+        <div class="review-heading">
+            <Icon Document="@ArcIcons.ListChecks" Size="@DesktopIcons.HintSize" />
+            <text class="review-title">计划评审</text>
+        </div>
+        <Badge Class="review-status" Variant="@StatusVariant">@Status</Badge>
+    </div>
+    @if (Item is PlanItem plan && Ready)
+    {
+        <AgentPlan Class="review-agent-plan" Steps="@Steps(plan)" Status="@AgentPlanStatus.Draft" Labels="@Labels"
+                   OnApproved="ApproveSteps" OnKeepPlanningRequested="Revise" CanKeepPlanning="true" />
+    }
+    else
+    {
+        <ScrollArea Class="review-body" MaxHeight="var(--dg-card-body-limit)" ShowFadeMask="true" FadeSizePx="12">
+            <div class="review-markdown">
+                <Markdown Text="@Text" Services="@AwAApplication.MarkdownServices" IsPaced="false" />
+            </div>
+        </ScrollArea>
+        @if (Ready)
+        {
+            <div class="review-actions">
+                <Button Class="review-approve" Size="ControlSize.Small" Variant="ButtonVariant.Primary" @onclick="Approve">批准并开始实施</Button>
+                <Button Class="review-revise" Size="ControlSize.Small" Variant="ButtonVariant.Secondary" @onclick="Revise">提出修改意见</Button>
+            </div>
+        }
+    }
+</div>
+<style>
+    .review { min-width: 0; width: 100%; max-width: 100%; display: flex; flex-direction: column; padding: var(--dg-card-padding); gap: var(--dg-space-2); background-color: var(--dg-surface); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); }
+    .review-plain { padding: 0; background-color: transparent; border: 0; border-radius: 0; }
+    .review-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-2); min-width: 0; flex-shrink: 0; }
+    .review-heading { display: inline-flex; align-items: center; gap: var(--dg-space-1); min-width: 0; color: var(--dg-foreground); }
+    .review-title { font-size: var(--dg-body-size); font-weight: 600; color: var(--dg-foreground); overflow-wrap: anywhere; }
+    .review-status { min-height: auto; padding: 0 var(--dg-space-2); flex-shrink: 0; font-size: var(--arc-type-xs); }
+    .review-agent-plan { min-width: 0; max-width: 100%; }
+    .review-body { width: 100%; min-width: 0; }
+    .review-markdown { min-width: 0; overflow-wrap: anywhere; }
+    .review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); padding-top: var(--dg-space-2); border-top: 1px solid var(--dg-border); flex-shrink: 0; }
+    .review-actions [data-slot="arc-button"] { height: var(--dg-action-height); min-height: var(--dg-control-height); padding: 0 var(--dg-space-3); border-radius: var(--dg-radius-control); font-size: var(--arc-type-xs); }
+</style>
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    public ConversationSession Session { get; set; } = null!;
+    public ConversationItem Item { get; set; } = null!;
+    public string Text { get; set; } = "";
+    public int Revision { get; set; }
+    private bool Ready => Model.CanReview(Session, Item);
+    private string Status => Session.Reviews.GetValueOrDefault(Item.Id) ??
+        (Session.LatestPlan != Item ? "历史计划" :
+        Item is PlanItem p && p.Steps.All(s => s.Status == "completed") ? "已完成" :
+        Item is PlanItem active && active.Steps.Any(s => s.Status != "pending") ? "执行中" :
+        Ready ? "待确认" : "等待会话空闲");
+    private BadgeVariant StatusVariant => Status switch
+    {
+        "已批准" or "已完成" => BadgeVariant.Success,
+        "待修改" or "执行中" => BadgeVariant.Warning,
+        "待确认" => BadgeVariant.Secondary,
+        _ => BadgeVariant.Default,
+    };
+    private PlanItem? _source;
+    private AgentPlanStep[] _steps = [];
+    private AgentPlanStep[] Steps(PlanItem plan)
+    {
+        if (_source != plan)
+        {
+            _source = plan;
+            _steps = plan.Steps.Select((s, i) => new AgentPlanStep($"{plan.Id}-{i}", s.Content)).ToArray();
+        }
+        return _steps;
+    }
+    private static readonly AgentPlanLabels Labels = CreateLabels();
+    private static AgentPlanLabels CreateLabels()
+    {
+        var l = AgentPlanLabels.FromLocalization(AwAApplication.EnsureChineseLocalization());
+        return new()
+        {
+            Heading = "实施步骤", HeadingSeparator = l.HeadingSeparator, StepCount = count => $"{count} 步",
+            Position = l.Position, PlanName = l.PlanName, StepsName = "计划步骤", ActivityName = l.ActivityName,
+            TitlePlaceholder = "填写步骤", TitleName = i => $"步骤 {i}",
+            MoveName = (i, title) => $"移动步骤 {i} {title}", RemoveName = (i, title) => $"移除步骤 {i} {title}",
+            EditHint = "可编辑、删除或调整顺序", EmptyPlan = "请添加步骤或提出修改意见",
+            AddStep = "添加步骤", KeepPlanning = "提出修改意见", Approve = "批准并开始实施",
+            Pause = l.Pause, Resume = l.Resume, Retry = l.Retry, Skip = l.Skip, StartOver = l.StartOver,
+            Suggested = l.Suggested, AddedByAgent = l.AddedByAgent, FailedPrefix = l.FailedPrefix, SkippedTag = l.SkippedTag,
+            StatePending = l.StatePending, StateActive = l.StateActive, StateDone = l.StateDone,
+            StateFailed = l.StateFailed, StateSkipped = l.StateSkipped,
+            Working = l.Working, Paused = l.Paused, Failed = l.Failed, DoneIn = l.DoneIn,
+            ProgressName = l.ProgressName, ProgressValue = l.ProgressValue, Duration = l.Duration,
+            AnnounceRenamed = l.AnnounceRenamed, AnnounceMoved = l.AnnounceMoved, AnnounceRemoved = l.AnnounceRemoved,
+            AnnounceRemovedEmpty = l.AnnounceRemovedEmpty, AnnounceAdded = l.AnnounceAdded,
+            AnnouncePlanning = l.AnnouncePlanning, AnnounceSuggested = l.AnnounceSuggested,
+            AnnounceApproved = l.AnnounceApproved, AnnounceSimulated = l.AnnounceSimulated,
+            AnnounceDone = l.AnnounceDone, AnnounceInserted = l.AnnounceInserted, AnnounceFailed = l.AnnounceFailed,
+            AnnounceRetrying = l.AnnounceRetrying, AnnounceSkipped = l.AnnounceSkipped,
+            AnnouncePaused = l.AnnouncePaused, AnnounceResumed = l.AnnounceResumed,
+            AnnounceFinished = l.AnnounceFinished, AnnounceBackToDraft = l.AnnounceBackToDraft
+        };
+    }
+    private void Revise() => Model.RevisePlan(Session, Item);
+    private void Approve() => Model.ApprovePlan(Session, Item);
+    private void ApproveSteps(IReadOnlyList<AgentPlanStep> steps)
+    {
+        _steps = steps.ToArray();
+        Model.ApprovePlan(Session, Item, string.Join("\n", steps.Select((step, i) => $"{i + 1}. {step.Title}")));
+    }
+}

@@ -17,6 +17,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="../../native/cua-macos/main.swift" Link="native/cua-macos/main.swift" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../native/voice-macos/main.swift" Link="native/voice-macos/main.swift" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="dsh-sidecar\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

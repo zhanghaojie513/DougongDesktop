@@ -426,7 +426,7 @@ public sealed class ScheduleTaskTool(string defaultWorkspace, string? storePath 
     }
 
     private static ValueTask<AgentToolResult> Ok(object payload) =>
-        ValueTask.FromResult(new AgentToolResult(JsonSerializer.SerializeToElement(payload, DesktopProtocol.Json)));
+        ValueTask.FromResult(new AgentToolResult(JsonSerializer.SerializeToElement(payload, FrameworkJson.Options)));
 
     private static string? GetStr(JsonElement el, string key) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String
@@ -518,7 +518,7 @@ public sealed class SubagentControlTool(SubagentRegistry registry) : IAgentTool
     }
 
     private static ValueTask<AgentToolResult> Json(object payload) =>
-        ValueTask.FromResult(new AgentToolResult(JsonSerializer.SerializeToElement(payload, DesktopProtocol.Json)));
+        ValueTask.FromResult(new AgentToolResult(JsonSerializer.SerializeToElement(payload, FrameworkJson.Options)));
 }
 
 /// <summary>
@@ -1006,7 +1006,7 @@ public sealed class OfficeDocumentTool(string workspace) : IAgentTool
     }
 
     private static AgentToolResult Json(object payload) =>
-        new(JsonSerializer.SerializeToElement(payload, DesktopProtocol.Json));
+        new(JsonSerializer.SerializeToElement(payload, FrameworkJson.Options));
 }
 
 
@@ -1689,7 +1689,7 @@ public sealed class PluginManagerAgentTool(
     }
 
     private static AgentToolResult Json(object payload) =>
-        new(JsonSerializer.SerializeToElement(payload, DesktopProtocol.Json));
+        new(JsonSerializer.SerializeToElement(payload, FrameworkJson.Options));
 }
 
 
@@ -1794,7 +1794,7 @@ public sealed class PluginMarketAgentTool(DshMarketService market, DshPluginMana
     }
 
     private static AgentToolResult Json(object payload) =>
-        new(JsonSerializer.SerializeToElement(payload, DesktopProtocol.Json));
+        new(JsonSerializer.SerializeToElement(payload, FrameworkJson.Options));
 }
 
 
@@ -1833,7 +1833,7 @@ public sealed class McpBridgeTool(McpDiscoveredTool tool) : IAgentTool
                 server = tool.ServerName,
                 tool = tool.RemoteName,
                 error = ex.Message,
-            }, DesktopProtocol.Json));
+            }, FrameworkJson.Options));
         }
     }
 }
@@ -2244,7 +2244,7 @@ public sealed class RalphLoopTool(
     }
 
     private static AgentToolResult Json(object payload) =>
-        new(JsonSerializer.SerializeToElement(payload, DesktopProtocol.Json));
+        new(JsonSerializer.SerializeToElement(payload, FrameworkJson.Options));
 }
 
 /// <summary>
@@ -2529,7 +2529,7 @@ public sealed class ComputerUseTool(
             new UserQuestionRequest(
                 RequestId: reqId,
                 SessionId: sessionId,
-                TurnId: "cua",
+                TurnId: SessionRuntime.DecisionTurn(sessionId) ?? "cua",
                 InvocationId: reqId,
                 Questions: [question],
                 ExpiresAt: DateTimeOffset.UtcNow.AddMinutes(5)),
@@ -2586,7 +2586,7 @@ public sealed class ComputerUseTool(
     }
 
     private static AgentToolResult Json(object payload) =>
-        new(JsonSerializer.SerializeToElement(payload, DesktopProtocol.Json));
+        new(JsonSerializer.SerializeToElement(payload, FrameworkJson.Options));
 }
 
 /// <summary>
@@ -3206,7 +3206,7 @@ public sealed class CordisInspectTool(
                 if (!string.IsNullOrWhiteSpace(nameFilter))
                 {
                     items = items.Where(item =>
-                        JsonSerializer.Serialize(item, DesktopProtocol.Json).Contains(nameFilter, StringComparison.OrdinalIgnoreCase)).ToArray();
+                        JsonSerializer.Serialize(item, FrameworkJson.Options).Contains(nameFilter, StringComparison.OrdinalIgnoreCase)).ToArray();
                 }
                 var page = items.Skip(offset).Take(limit).ToArray();
                 int? nextOffset = offset + page.Length < items.Length ? offset + page.Length : null;
@@ -3237,7 +3237,7 @@ public sealed class CordisInspectTool(
         if (!string.IsNullOrWhiteSpace(nameFilter))
         {
             filtered = all.Where(item =>
-                JsonSerializer.Serialize(item, DesktopProtocol.Json).Contains(nameFilter, StringComparison.OrdinalIgnoreCase));
+                JsonSerializer.Serialize(item, FrameworkJson.Options).Contains(nameFilter, StringComparison.OrdinalIgnoreCase));
         }
         var materialized = filtered.ToArray();
         var page = materialized.Skip(offset).Take(limit).ToArray();
@@ -3262,7 +3262,7 @@ public sealed class CordisInspectTool(
             ? n : null;
 
     private static AgentToolResult Json(object payload) =>
-        new(JsonSerializer.SerializeToElement(payload, DesktopProtocol.Json));
+        new(JsonSerializer.SerializeToElement(payload, FrameworkJson.Options));
 }
 
 /// <summary>
@@ -3412,7 +3412,7 @@ public sealed class AgentPresetManageTool(
             ? v.GetBoolean() : null;
 
     private static AgentToolResult Json(object payload) =>
-        new(JsonSerializer.SerializeToElement(payload, DesktopProtocol.Json));
+        new(JsonSerializer.SerializeToElement(payload, FrameworkJson.Options));
 }
 
 /// <summary>
@@ -3443,6 +3443,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
     private readonly object _execStateLock = new();
     private CancellationTokenSource? _activeExecCts;
     private int _activeExecId;
+    private (string Session, string Turn)? _activeDecisionScope;
     private int _activeToolCalls;
     private readonly System.Collections.Concurrent.ConcurrentBag<string> _activeToolsUsed = [];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Task, byte> _inFlightCallbacks = new();
@@ -3598,6 +3599,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
             lock (_execStateLock)
             {
                 _activeExecId = id;
+                _activeDecisionScope = SessionRuntime.CurrentDecisionScope;
                 _activeExecCts = execCts;
             }
             Interlocked.Exchange(ref _activeToolCalls, 0);
@@ -3630,7 +3632,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
                         error = $"PTC 脚本执行超过 {clampedTimeout}ms 超时上限，已终止沙箱与在途回调。",
                         toolCallsCount = Volatile.Read(ref _activeToolCalls),
                         toolsUsed = _activeToolsUsed.Distinct(StringComparer.Ordinal).OrderBy(x => x).ToArray(),
-                    }, DesktopProtocol.Json);
+                    }, FrameworkJson.Options);
                 }
 
                 if (line is null)
@@ -3644,7 +3646,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
                         error = "PTC Node 沙箱进程意外退出，下次调用将自动重建干净沙箱。",
                         toolCallsCount = Volatile.Read(ref _activeToolCalls),
                         toolsUsed = _activeToolsUsed.Distinct(StringComparer.Ordinal).OrderBy(x => x).ToArray(),
-                    }, DesktopProtocol.Json);
+                    }, FrameworkJson.Options);
                 }
 
                 var trimmed = line.Trim();
@@ -3682,7 +3684,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
                     error,
                     toolCallsCount = Volatile.Read(ref _activeToolCalls),
                     toolsUsed = _activeToolsUsed.Distinct(StringComparer.Ordinal).OrderBy(x => x).ToArray(),
-                }, DesktopProtocol.Json);
+                }, FrameworkJson.Options);
             }
         }
         catch (Exception) when (!ct.IsCancellationRequested)
@@ -3697,6 +3699,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
             lock (_execStateLock)
             {
                 _activeExecId = 0;
+                _activeDecisionScope = null;
                 _activeExecCts = null;
             }
             execCts?.Dispose();
@@ -3784,11 +3787,13 @@ public sealed class PtcExecutorSession : IAsyncDisposable
             }
 
             // 绑定单次执行上下文令牌与执行号：已结束或超时的脚本回调立刻被拒绝且绝不污染后续统计
+            (string Session, string Turn)? scope;
             int currentExecId;
             CancellationToken execToken;
             lock (_execStateLock)
             {
                 currentExecId = _activeExecId;
+                scope = _activeDecisionScope;
                 execToken = _activeExecCts?.Token ?? CancellationToken.None;
             }
 
@@ -3850,7 +3855,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
             Interlocked.Increment(ref _activeToolCalls);
             _activeToolsUsed.Add(toolName);
 
-            var outcome = await _dispatcher.DispatchAsync(inv, ct).ConfigureAwait(false);
+            var outcome = await SessionRuntime.DispatchInScopeAsync(scope, _dispatcher, inv, ct).ConfigureAwait(false);
             if (outcome.Outcome == ToolCallOutcome.Succeeded && outcome.Result is not null)
             {
                 await WriteJsonResponseAsync(ctx.Response, 200, new
@@ -3888,7 +3893,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
     {
         res.StatusCode = statusCode;
         res.ContentType = "application/json; charset=utf-8";
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, DesktopProtocol.Json);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, FrameworkJson.Options);
         await res.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
         res.Close();
     }
@@ -4064,7 +4069,7 @@ public sealed class PtcExecutorTool(PtcExecutorSession session) : IAgentTool
             ? cEl.GetString()
             : null;
         if (string.IsNullOrWhiteSpace(code))
-            return new AgentToolResult(JsonSerializer.SerializeToElement(new { ok = false, error = "ptc_execute 必须提供非空 code。" }, DesktopProtocol.Json));
+            return new AgentToolResult(JsonSerializer.SerializeToElement(new { ok = false, error = "ptc_execute 必须提供非空 code。" }, FrameworkJson.Options));
 
         var reset = args.ValueKind == JsonValueKind.Object
             && args.TryGetProperty("reset", out var rEl)

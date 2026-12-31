@@ -38,6 +38,25 @@ namespace DougongDesktop.Framework;
 /// </remarks>
 public sealed class SessionRuntime : IAsyncDisposable
 {
+    // The SDK dispatcher lives for the session, while IPC cards belong to one turn.
+    // Scope the routing ID to the originating async flow, including parallel tools.
+    private static readonly AsyncLocal<(string Session, string Turn)?> DecisionScope = new();
+    internal static string? DecisionTurn(string sessionId) =>
+        DecisionScope.Value is { } scope && scope.Session == sessionId ? scope.Turn : null;
+
+    // The PTC listener outlives a turn. Bind each callback to its execution instead
+    // of the execution context inherited when the listener was first started.
+    internal static (string Session, string Turn)? CurrentDecisionScope => DecisionScope.Value;
+
+    internal static async ValueTask<ToolDispatchResult> DispatchInScopeAsync(
+        (string Session, string Turn)? scope, IToolDispatcher dispatcher, ToolInvocation invocation, CancellationToken ct)
+    {
+        var previous = DecisionScope.Value;
+        DecisionScope.Value = scope;
+        try { return await dispatcher.DispatchAsync(invocation, ct).ConfigureAwait(false); }
+        finally { DecisionScope.Value = previous; }
+    }
+
     private readonly IAgentRuntime _runtime;
     private readonly List<TurnSnapshot> _turns = [];
     private readonly object _sync = new();
@@ -63,7 +82,8 @@ public sealed class SessionRuntime : IAsyncDisposable
     private readonly Func<string, CancellationToken, ValueTask<string>>? _summarizer;
     private readonly int _contextWindowTokens;
     private readonly int _requestOutputReserve;
-    private readonly List<CompactionCheckpoint> _manualCompactions = [];
+    private readonly string? _compactionPath;
+    private volatile ManualCompaction? _manualCompaction;
     private int _cumulativeInputTokens;
     private int _cumulativeOutputTokens;
     private int _cumulativeCacheReadTokens;
@@ -104,7 +124,8 @@ public sealed class SessionRuntime : IAsyncDisposable
         UsageReportedEvent? initialUsage = null,
         IReadOnlyList<TurnUsageInfo>? initialTurnUsages = null,
         string? agentPresetId = null,
-        string? agentPresetName = null)
+        string? agentPresetName = null,
+        string? compactionPath = null)
     {
         SessionId = sessionId;
         Title = title;
@@ -112,6 +133,8 @@ public sealed class SessionRuntime : IAsyncDisposable
         ModelName = modelName;
         AgentPresetId = agentPresetId;
         AgentPresetName = agentPresetName;
+        _compactionPath = compactionPath;
+        _manualCompaction = ManualCompaction.Load(compactionPath);
         _runtime = runtime;
         _nextSequence = nextSequence;
         _goal = goal ?? new SessionGoal();
@@ -345,6 +368,19 @@ public sealed class SessionRuntime : IAsyncDisposable
         get { lock (_sync) return [.. _turns]; }
     }
 
+    // The live JsonlAgentStore holds an exclusive lease. Snapshot its committed records
+    // through the store, then let the SDK enforce tool-call pairing on this private copy.
+    internal async Task CopyCommittedAsync(Stream destination, CancellationToken ct)
+    {
+        if (_store == null) throw new InvalidOperationException("会话没有持久化日志。");
+        await using var writer = new StreamWriter(destination, new System.Text.UTF8Encoding(false), leaveOpen: true);
+        await foreach (var record in _store.ReadCommittedAsync(ct))
+        {
+            var line = JsonSerializer.Serialize(new { record.Sequence, Kind = record.Kind.ToString(), record.Payload });
+            await writer.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
+        }
+    }
+
     internal async Task<IReadOnlyList<StoreRecord>> SnapshotCommittedRecordsAsync(CancellationToken ct)
     {
         if (_store == null) return [];
@@ -353,6 +389,46 @@ public sealed class SessionRuntime : IAsyncDisposable
             list.Add(record with { Payload = record.Payload.Clone() });
         return list;
     }
+
+    // UI item IDs and event sequence numbers are not durable log offsets.
+    // Match the ordered message stream, including repeated text, before allowing a cut.
+    public async Task<MessageBoundary> ResolveBranchAsync(BranchMessageCommand command, CancellationToken ct)
+    {
+        var source = Snapshot();
+        var store = _store ?? throw new InvalidOperationException("会话没有持久化日志。");
+        if (source.IsRunning || source.Id != command.SessionId || string.IsNullOrWhiteSpace(command.ItemId))
+            throw new InvalidOperationException("请在原会话结束本轮后重新选择消息。");
+        var rows = source.Turns.SelectMany(turn => turn.Items.Select(item => (turn.Id, Item: item))).ToArray();
+        var target = Array.FindIndex(rows, row => row.Id == command.TurnId && row.Item.Id == command.ItemId);
+        if (target < 0 || rows[target].Item is not (UserMessageItem or AssistantMessageItem { IsStreaming: false }))
+            throw new InvalidOperationException("分叉消息不存在或尚未完成。");
+
+        long previous = 0;
+        int cursor = 0;
+        await foreach (var record in store.ReadCommittedAsync(ct))
+        {
+            if (record.Sequence != ++previous) break;
+            if (record.Kind is not (StoreRecordKind.UserInput or StoreRecordKind.ModelResponse)) continue;
+            var payload = record.Payload;
+            var text = payload.ValueKind == JsonValueKind.String ? payload.GetString() :
+                payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("text", out var value) &&
+                value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            if (record.Kind == StoreRecordKind.ModelResponse && string.IsNullOrEmpty(text)) continue;
+            while (cursor < target && rows[cursor].Item is not (UserMessageItem or AssistantMessageItem)) cursor++;
+            bool matches = rows[cursor].Item switch
+            {
+                UserMessageItem user => record.Kind == StoreRecordKind.UserInput &&
+                    (text == user.Text || text?.StartsWith(user.Text + "\n\n", StringComparison.Ordinal) == true),
+                AssistantMessageItem assistant => record.Kind == StoreRecordKind.ModelResponse && text == assistant.Text,
+                _ => false
+            };
+            if (!matches) break;
+            if (cursor == target) return new(record.Sequence, target + 1);
+            cursor++;
+        }
+        throw new InvalidOperationException("找不到与该消息一致的日志记录，请重新打开会话再试。");
+    }
+
     public SessionSnapshot Snapshot()
     {
         lock (_sync)
@@ -491,6 +567,8 @@ public sealed class SessionRuntime : IAsyncDisposable
             UpdatedAt = DateTimeOffset.Now;
         }
 
+        var previousScope = DecisionScope.Value;
+        TurnCompletedEvent completion;
         _currentTurn = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _currentAssistantItemId = null;
         _currentReasoningItemId = null;
@@ -589,6 +667,7 @@ public sealed class SessionRuntime : IAsyncDisposable
             var sawTurnCacheWrite = false;
             var turnIndex = Math.Max(0, _turns.Count - 1);
 
+            DecisionScope.Value = (SessionId, turnId);
             TaskContext?.BeginTurn(turnId, userInput, e => emit(e with { Sequence = NextSequence() }));
             await foreach (var evt in _runtime.RunAsync(request, _currentTurn.Token)
                                .ConfigureAwait(false))
@@ -789,49 +868,52 @@ public sealed class SessionRuntime : IAsyncDisposable
             var finalized = CompleteTurn(turnId, status);
             await EmitFinalizedItemsAsync(finalized, emit).ConfigureAwait(false);
 
-            await emit(new TurnCompletedEvent
+            completion = new TurnCompletedEvent
             {
                 Sequence = NextSequence(),
                 SessionId = SessionId,
                 TurnId = turnId,
                 Status = status,
                 Diagnostic = diagnostic,
-            }).ConfigureAwait(false);
+            };
         }
         catch (OperationCanceledException)
         {
             var finalized = CompleteTurn(turnId, TurnStatus.Cancelled);
             await EmitFinalizedItemsAsync(finalized, emit).ConfigureAwait(false);
-            await emit(new TurnCompletedEvent
+            completion = new TurnCompletedEvent
             {
                 Sequence = NextSequence(),
                 SessionId = SessionId,
                 TurnId = turnId,
                 Status = TurnStatus.Cancelled,
                 Diagnostic = "已取消。",
-            }).ConfigureAwait(false);
+            };
         }
         catch (Exception ex)
         {
             var finalized = CompleteTurn(turnId, TurnStatus.Failed);
             await EmitFinalizedItemsAsync(finalized, emit).ConfigureAwait(false);
-            await emit(new TurnCompletedEvent
+            completion = new TurnCompletedEvent
             {
                 Sequence = NextSequence(),
                 SessionId = SessionId,
                 TurnId = turnId,
                 Status = TurnStatus.Failed,
                 Diagnostic = $"{ex.GetType().Name}: {ex.Message}",
-            }).ConfigureAwait(false);
+            };
         }
         finally
         {
+            DecisionScope.Value = previousScope;
             TaskContext?.EndTurn();
             _currentTurn?.Dispose();
             _currentTurn = null;
             UpdatedAt = DateTimeOffset.Now;
             _onMetadataChanged?.Invoke(this);
         }
+        // A listener may start the next queued turn as soon as it receives this event.
+        await emit(completion).ConfigureAwait(false);
     }
 
     public void Cancel()
@@ -1230,7 +1312,8 @@ public sealed class SessionRuntime : IAsyncDisposable
             };
         }
 
-        var history = await BuildHistoryAsync(cancellationToken).ConfigureAwait(false);
+        var raw = await RawHistoryAsync(cancellationToken).ConfigureAwait(false);
+        var history = ApplyManualCompaction(raw);
         if (history.Count < 4)
         {
             return new SessionCompactedEvent
@@ -1251,25 +1334,14 @@ public sealed class SessionRuntime : IAsyncDisposable
             preservedHead: preservedHead,
             preservedTail: preservedTail,
             triggerRatio: 0.75,
-            retainRatio: 0.01);
+            retainRatio: 1d / Math.Max(2, window));
         var plan = compactor.Plan(new CompactionInput(history, window, reserve, 0), force: true);
-        var manualLastIndex = history.Count - preservedTail - 1;
-        if (manualLastIndex > preservedHead
-            && (plan is null || (plan.LastIndex - plan.FirstIndex + 1) < (manualLastIndex - preservedHead + 1)))
+        // Leave whole tool batches in the retained suffix. Never leave an orphan tool result.
+        if (plan != null)
         {
-            var estBefore = plan?.EstimatedTokensBefore > 0
-                ? plan.EstimatedTokensBefore
-                : history.Sum(m => Math.Max(4, (m.Content?.Length ?? 0) / 3));
-            var tailEst = history.Skip(manualLastIndex + 1).Sum(m => Math.Max(4, (m.Content?.Length ?? 0) / 3));
-            var headEst = history.Take(preservedHead).Sum(m => Math.Max(4, (m.Content?.Length ?? 0) / 3));
-            var estAfter = headEst + tailEst + 200;
-            plan = new CompactionPlan(
-                FirstIndex: preservedHead,
-                LastIndex: manualLastIndex,
-                PreservedHeadCount: preservedHead,
-                EstimatedTokensBefore: estBefore,
-                EstimatedTokensAfter: estAfter,
-                Reason: "manual /compact");
+            var last = Math.Min(plan.LastIndex, history.Count - preservedTail - 1);
+            while (last >= preservedHead && history[last + 1].Role == AgentRole.Tool) last--;
+            plan = plan with { FirstIndex = preservedHead, LastIndex = last, PreservedHeadCount = preservedHead };
         }
         if (plan is null || plan.LastIndex <= plan.FirstIndex)
         {
@@ -1323,8 +1395,12 @@ public sealed class SessionRuntime : IAsyncDisposable
         var removedCount = compacted is not null
             ? Math.Max(0, history.Count - compacted.Count)
             : Math.Max(0, plan.LastIndex - plan.FirstIndex + 1);
-        lock (_sync)
-            _manualCompactions.Add(checkpoint);
+        if (compacted == null || string.IsNullOrWhiteSpace(checkpoint.Summary))
+            throw new InvalidOperationException("无可用摘要，已保留原历史。");
+        var lastIndex = checkpoint.LastIndex + raw.Count - history.Count;
+        var saved = new ManualCompaction(lastIndex, checkpoint.Summary, HistoryFingerprint(raw, lastIndex));
+        if (_compactionPath != null) saved.Save(_compactionPath);
+        _manualCompaction = saved;
 
         var afterTokens = plan.EstimatedTokensAfter > 0
             ? plan.EstimatedTokensAfter
@@ -1355,6 +1431,27 @@ public sealed class SessionRuntime : IAsyncDisposable
     /// </remarks>
     public async Task<IReadOnlyList<AgentMessage>> BuildHistoryAsync(CancellationToken cancellationToken)
     {
+        var history = await RawHistoryAsync(cancellationToken).ConfigureAwait(false);
+        return ApplyManualCompaction(history);
+    }
+
+    private static string HistoryFingerprint(IReadOnlyList<AgentMessage> history, int last) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(history.Take(last + 1))));
+
+    private IReadOnlyList<AgentMessage> ApplyManualCompaction(IReadOnlyList<AgentMessage> history)
+    {
+        var saved = _manualCompaction;
+        if (saved == null || saved.LastIndex < 2 || saved.LastIndex >= history.Count ||
+            string.IsNullOrWhiteSpace(saved.Summary) || saved.PrefixHash != HistoryFingerprint(history, saved.LastIndex))
+            return history;
+        var checkpoint = new CompactionCheckpoint(CompactionPhase.Completed, 1, 1,
+            saved.LastIndex, 1, saved.LastIndex, saved.Summary, null);
+        return CompactionApply.TryApply(history, checkpoint) ?? history;
+    }
+
+    private async Task<IReadOnlyList<AgentMessage>> RawHistoryAsync(CancellationToken cancellationToken)
+    {
         IReadOnlyList<AgentMessage> raw = [];
         if (_store is not null)
         {
@@ -1373,21 +1470,6 @@ public sealed class SessionRuntime : IAsyncDisposable
 
         if (raw.Count == 0)
             raw = BuildHistory();
-
-        CompactionCheckpoint[] checkpoints;
-        lock (_sync) checkpoints = [.. _manualCompactions];
-        if (checkpoints.Length > 0 && raw.Count > 0)
-        {
-            var current = raw;
-            foreach (var cp in checkpoints)
-            {
-                if (cp.Phase != CompactionPhase.Completed || current.Count == 0) continue;
-                var applied = CompactionApply.TryApply(current, cp);
-                if (applied is { Count: > 0 })
-                    current = applied;
-            }
-            return current;
-        }
 
         return raw;
     }
@@ -1536,3 +1618,5 @@ public sealed class SessionRuntime : IAsyncDisposable
 
     private static string NextItemId() => $"item-{Guid.NewGuid():N}"[..13];
 }
+
+public sealed record MessageBoundary(long Sequence, int ItemCount);

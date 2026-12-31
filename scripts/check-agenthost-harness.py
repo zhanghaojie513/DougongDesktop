@@ -22,16 +22,33 @@ class Model(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers['Content-Length']))
         body = json.loads(raw.decode('utf-8')) if raw else {}
         msgs = body.get('messages', [])
-        has_tool_result = any(m.get('role') == 'tool' for m in msgs)
+        self.server.last_messages = msgs
+        # The host can append workspace reminders after the user's request.
+        last_tool = max((i for i, m in enumerate(msgs) if m.get('role') == 'tool'), default=-1)
+        ptc = any(m.get('role') == 'user' and 'CHECK_PTC_' in str(m) for m in msgs[last_tool+1:])
+        results = [m for m in msgs if m.get('role') == 'tool']
+        retry = any('CHECK_READ_RETRY' in json.dumps(m) for m in msgs)
         want_tool_fail = any('TRIGGER_TOOL_FAILURE' in json.dumps(m) for m in msgs)
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
-        if want_tool_fail and not has_tool_result:
+        write = any('CHECK_WRITE_ROUTE' in json.dumps(m) for m in msgs)
+        ask = any('CHECK_QUESTION_ROUTE' in json.dumps(m) for m in msgs)
+        if ptc or (retry and len(results) < 2) or ((want_tool_fail or write or ask) and not results):
+            name, args = 'read_file', {'path': 'does-not-exist-harness-probe.txt'}
+            if ptc:
+                name = 'ptc_execute'
+                args = {'code': "return await Promise.all([tools.read_file({path:'a.txt'}),tools.read_file({path:'b.txt'})]);"}
+            elif retry:
+                args = {'path': 'retry.txt'}
+            elif write:
+                name, args = 'write_file', {'path': 'route.txt', 'content': 'approved'}
+            elif ask:
+                name, args = 'ask_user_question', {'questions': [{'question': 'Choose', 'options': [{'label': 'A'}, {'label': 'B'}]}]}
             rows = [
                 dict(choices=[dict(index=0, delta=dict(tool_calls=[dict(
-                    index=0, id='call_harness_probe', type='function',
-                    function=dict(name='read_file', arguments='{"path":"does-not-exist-harness-probe.txt"}'))]),
+                    index=0, id=f'call_harness_probe_{len(msgs)}', type='function',
+                    function=dict(name=name, arguments=json.dumps(args)))]),
                     finish_reason=None)]),
                 dict(choices=[dict(index=0, delta={}, finish_reason='tool_calls')],
                      usage=dict(prompt_tokens=30, completion_tokens=8, total_tokens=38))
@@ -57,11 +74,13 @@ def wait(read):
 
 
 @contextmanager
-def launch(home, server, enabled=True):
+def launch(home, server, enabled=True, policy=None):
     env = dict(os.environ, HOME=str(home), DOTNET_CLI_HOME=str(home), DOUGONG_SESSION_DIR=str(home/'sessions'),
                DOUGONG_PROVIDER_BASE=f'http://127.0.0.1:{server.server_port}/v1',
                DOUGONG_PROVIDER_MODEL='fixture', DOUGONG_PROVIDER_PROTOCOL='openai',
                DOUGONG_PROVIDER_KEY='PRIVATE_KEY', DOUGONG_HARNESS_CAPTURE=str(int(enabled)))
+    if policy:
+        env['DOUGONG_APPROVAL_POLICY'] = policy
     endpoint = home/'.dougong-desktop/endpoint.json'
     process = subprocess.Popen(['dotnet', host, '--workspace', home], cwd=home, env=env, stderr=subprocess.DEVNULL)
     try:
@@ -78,16 +97,52 @@ def launch(home, server, enabled=True):
             raise
 
 
-def turn(home, port, prompt="PRIVATE_PROMPT"):
+def turn(home, port, prompt="PRIVATE_PROMPT", reopen=None):
     with socket.create_connection(('127.0.0.1', port), timeout=20) as conn, conn.makefile('rb') as reader:
+        turn_id = None
+        received = set()
+        parallel = []
+        statuses = []
         def exchange(command, expected):
+            nonlocal turn_id
             conn.sendall((json.dumps(command)+'\n').encode())
             for line in reader:
                 event = json.loads(line)
+                if event['method'] == 'item/updated' and 'toolName' in event['item']:
+                    item = event['item']
+                    status = item['status'].lower()
+                    if status in ('rejected', 'failed', 'succeeded'):
+                        statuses.append(status)
+                    if prompt == 'CHECK_READ_RETRY' and status == 'failed':
+                        (home/'retry.txt').write_text('retry succeeded')
+                if event['method'] == 'turn/started':
+                    turn_id = event['turnId']
+                if event['method'] in ('approval/requested', 'question/requested'):
+                    request = event['request']
+                    assert turn_id and (request['sessionId'], request['turnId']) == (session, turn_id), event['method']
+                    received.add(event['method'])
+                if event['method'] == 'question/requested':
+                    req_id = request['requestId']
+                    cancel = prompt == 'CHECK_QUESTION_ROUTE_CANCEL'
+                    answers = [] if cancel else [dict(questionId=request['questions'][0]['id'], selectedOptions=['B'])]
+                    reply = dict(method='question/respond', requestId='answer-' + req_id,
+                                 response=dict(requestId=req_id, answers=answers, cancelled=cancel))
+                    conn.sendall((json.dumps(reply)+'\n').encode())
+                    continue
                 if event['method'] == 'approval/requested':
                     req_id = event['request']['requestId']
+                    if prompt == 'CHECK_PTC' and request['toolName'] == 'read_file':
+                        parallel.append(req_id)
+                        # Holding the first decision proves both calls really overlap.
+                        if len(parallel) % 2:
+                            continue
+                        first = parallel[-2]
+                        answer = dict(method='approval/respond', requestId='apr-' + first,
+                                      response=dict(requestId=first, decision='AllowOnce'))
+                        conn.sendall((json.dumps(answer)+'\n').encode())
+                    decision = 'Deny' if prompt == 'CHECK_WRITE_ROUTE_DENY' else 'AllowOnce'
                     reply = dict(method='approval/respond', requestId='apr-' + req_id,
-                                 response=dict(requestId=req_id, decision='AllowOnce', reason='harness probe'))
+                                 response=dict(requestId=req_id, decision=decision, reason='harness probe'))
                     conn.sendall((json.dumps(reply)+'\n').encode())
                     continue
                 if event['method'] == expected:
@@ -95,12 +150,68 @@ def turn(home, port, prompt="PRIVATE_PROMPT"):
                 if event['method'] == 'error':
                     raise AssertionError(event)
             raise AssertionError('Disconnected')
-        session = exchange(dict(method='session/create', requestId='create', workspace=str(home)),
-                           'session/opened')['snapshot']['id']
-        result = exchange(dict(method='turn/start', requestId='turn', sessionId=session, input=prompt),
-                          'turn/completed')
-        assert result['status'].lower() == 'completed', result
+        def run(text):
+            nonlocal turn_id
+            turn_id = None
+            event = exchange(dict(method='turn/start', requestId=text, sessionId=session, input=text),
+                             'turn/completed')
+            assert event['status'].lower() == 'completed', event
+
+        if reopen:
+            session = reopen
+            exchange(dict(method='session/open', sessionId=session, requestId='open'), 'session/opened')
+        else:
+            session = exchange(dict(method='session/create', requestId='create', workspace=str(home)),
+                               'session/opened')['snapshot']['id']
+        if prompt == 'CHECK_PTC':
+            for index in (1, 2):
+                run(f'CHECK_PTC_{index}')
+                assert len(set(parallel)) == index * 2, parallel
+            return session
+        if prompt == 'CHECK_COMPACT':
+            for text in ('FIRST_MESSAGE', 'MIDDLE_REMOVED', 'KEEP_LAST', 'LAST_MESSAGE'):
+                run(text)
+            result = exchange(dict(method='session/compact', requestId='compact', sessionId=session),
+                              'session/compacted')
+            assert result.get('applied') and result.get('summary'), result
+            return session
+        run(prompt)
+        if prompt == 'CHECK_WRITE_ROUTE_DENY':
+            assert 'approval/requested' in received and not (home/'route.txt').exists()
+        if prompt == 'CHECK_WRITE_ROUTE':
+            assert 'approval/requested' in received and (home/'route.txt').read_text() == 'approved'
+        if prompt == 'CHECK_READ_RETRY':
+            assert statuses == ['failed', 'succeeded'], statuses
+        if prompt.startswith('CHECK_WRITE_ROUTE'):
+            assert statuses == (['rejected'] if prompt.endswith('_DENY') else ['succeeded']), statuses
+        if prompt.startswith('CHECK_QUESTION_ROUTE'):
+            assert 'question/requested' in received
+        if prompt == 'CHECK_LIVE_HANDOFF':
+            check_live_handoff(exchange, home, session)
         return session
+
+
+def check_live_handoff(exchange, home, session):
+    # Keep the original store leased throughout preparation, verification and resume.
+    def handoff(operation, expected='handoff/result', **fields):
+        result = exchange(dict(method='handoff/command', workspace=str(home), operation=operation,
+                               requestId='check-' + operation, **fields), expected)
+        assert not result.get('error'), result.get('error')
+        return result
+
+    draft = handoff('prepare', sourceSessionId=session)['selected']
+    content = draft['content']
+    assert content['sourceSessionId'] == session and 'CHECK_LIVE_HANDOFF' in content['goal']
+    content.update(completionCriteria=['verify continuity'], remainingWork=['continue'],
+                   nextStep='confirm continuity')
+    committed = handoff('commit', handoffId=draft['handoffId'], revision=draft['revision'],
+                        content=content)['selected']
+    ref = dict(handoffId=committed['handoffId'], revision=committed['revision'])
+    report = handoff('inspect', **ref)['inspection']
+    assert not any('原会话来源已不可复核' in w for w in report['warnings'])
+    opened = handoff('resume', 'session/opened', reviewToken=report['reviewToken'],
+                     acceptDifferences=True, **ref)
+    assert opened['snapshot']['id'] != session and opened['handoffInput']
 
 
 def send_feedback(port, session_id, item_id, rating, reason):
@@ -226,7 +337,7 @@ def test(home, server):
     with launch(home, server, False) as port:
         turn(home, port)
     assert status.read_bytes() == old
-    print('PASS AgentHost IPC, usage, content exclusion, 0.3.0-alpha.3 orchestrator/claim-dedup/redaction, shutdown, recovery, damaged backup and opt-out')
+    print('PASS AgentHost IPC, usage, content exclusion, 0.3.0-alpha.4 orchestrator/claim-dedup/redaction, shutdown, recovery, damaged backup and opt-out')
 
 
 if __name__ == '__main__':
@@ -236,5 +347,37 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             test(Path(tmp), server)
+            with tempfile.TemporaryDirectory() as isolated:
+                root = Path(isolated)
+                with launch(root, server, False, policy='AskAlways') as port:
+                    turn(root, port, 'CHECK_WRITE_ROUTE_DENY')
+                    turn(root, port, 'CHECK_WRITE_ROUTE')
+                    turn(root, port, 'CHECK_QUESTION_ROUTE')
+                    turn(root, port, 'CHECK_QUESTION_ROUTE_CANCEL')
+                    turn(root, port, 'CHECK_READ_RETRY')
+                    turn(root, port, 'CHECK_LIVE_HANDOFF')
+                    session = turn(root, port, 'CHECK_COMPACT')
+                with launch(root, server, False) as port:
+                    turn(root, port, 'AFTER_RESTART', reopen=session)
+                    history = json.dumps(server.last_messages, ensure_ascii=False)
+                    assert '已压缩' in history and 'LAST_MESSAGE' in history and 'MIDDLE_REMOVED' not in history
+                    turn(root, port, 'CHECK_COMPACT', reopen=session)
+                with launch(root, server, False) as port:
+                    turn(root, port, 'AFTER_SECOND_RESTART', reopen=session)
+                    history = json.dumps(server.last_messages, ensure_ascii=False)
+                    assert history.count('已压缩') == 1 and 'MIDDLE_REMOVED' not in history
+                snapshot, = root.rglob(session + '.compact.json')
+                snapshot.write_text('{broken')
+                with launch(root, server, False) as port:
+                    turn(root, port, 'AFTER_CORRUPTION', reopen=session)
+                    assert 'MIDDLE_REMOVED' in str(server.last_messages)
+                print('PASS repeated manual compaction, restart and damaged snapshot fallback')
+                (root/'.dougong-desktop/agent-presets.json').write_text(json.dumps({'activePresetId':'builtin-ptc'}))
+                for name in ('a.txt', 'b.txt'):
+                    (root/name).write_text(name)
+                with launch(root, server, False, policy='AskAlways') as port:
+                    turn(root, port, 'CHECK_PTC')
+                print('PASS two turns of parallel PTC approval routing')
+                print('PASS desktop approval, question routing, read retry and live handoff')
         finally:
             server.shutdown()

@@ -1,0 +1,45 @@
+<div class="approval-card" role="group" aria-label="工具审批">
+    <DecisionCountdown Model="@Workspace" ExpiresAt="@Request.ExpiresAt" Count="@Count" Title="@("需要批准 · " + Request.ToolName)" />
+    @if (Request.MayHaveIrreversibleEffects)
+    {
+        <div class="risk">
+            <Icon Document="@DesktopIcons.TriangleAlert" Size="@DesktopIcons.HintSize" />
+            <text>此操作可能无法撤销</text>
+        </div>
+    }
+    <ScrollArea Class="arguments" MaxHeight="@(ExpandArgs ? "var(--dg-card-body-limit)" : "76px")" ShowFadeMask="true" FadeSizePx="12">
+        <text class="summary">@Request.Summary</text>
+        <text class="summary arguments-text">@Request.ArgumentsJson</text>
+    </ScrollArea>
+    @if (IsLongArguments)
+    {
+        <Button Class="approval-expand-args" Variant="ButtonVariant.Ghost" aria-expanded="@(ExpandArgs ? "true" : "false")" @onclick="ToggleArgs">@(ExpandArgs ? "收起参数" : "展开全部参数")</Button>
+    }
+    <div class="approval-actions">
+        <Button Class="allow-once" Disabled="@(!Enabled)" @onclick="Allow">仅允许本次</Button>
+        <Button Class="allow-session" Disabled="@(!Enabled)" Variant="ButtonVariant.Secondary" @onclick="AllowSession">本会话允许</Button>
+        <Button Class="deny-once" Disabled="@(!Enabled)" Variant="ButtonVariant.Secondary" @onclick="Deny">拒绝</Button>
+        <Button Class="deny-stop" Disabled="@(!Enabled)" Variant="ButtonVariant.Danger" @onclick="DenyAndStop">拒绝并停止</Button>
+    </div>
+</div>
+<style>
+    .approval-card { min-height: 0; display: flex; flex-direction: column; gap: var(--dg-space-2); min-width: 0; padding: var(--dg-card-padding); border: 1px solid var(--arc-warning); border-radius: var(--dg-radius-control); background-color: var(--arc-warning-subtle); font-size: var(--arc-type-xs); }
+    .risk { display: flex; align-items: center; gap: var(--dg-space-1); color: var(--arc-danger); }
+    .arguments { width: 100%; min-height: 44px; flex: 0 1 auto; }
+    .summary { overflow-wrap: anywhere; color: var(--dg-muted); }
+    .arguments-text { font-family: var(--dg-font-mono); white-space: pre-wrap; color: var(--dg-foreground); }
+    .approval-actions { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: var(--dg-space-2); }
+</style>
+@code {
+    public ApprovalRequest Request { get; set; } = null!;
+    public ConversationWorkspace Workspace { get; set; } = null!;
+    public int Count { get; set; }
+    public bool Enabled { get; set; }
+    [State] private bool _expandArgs;
+    private bool IsLongArguments => (Request.ArgumentsJson?.Length ?? 0) > 220 || (Request.ArgumentsJson?.Count(c => c == '\n') ?? 0) >= 5;
+    private void ToggleArgs() => ExpandArgs = !ExpandArgs;
+    private void Allow() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowOnce);
+    private void AllowSession() => Workspace.Approve(Request.RequestId, ApprovalDecision.AllowForSession);
+    internal void Deny() => Workspace.Approve(Request.RequestId, ApprovalDecision.Deny);
+    private void DenyAndStop() => Workspace.Approve(Request.RequestId, ApprovalDecision.DenyAndStop);
+}

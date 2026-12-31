@@ -62,6 +62,7 @@ public sealed class IpcServer : IAsyncDisposable
     public IpcServer(SessionComposer composer, EngineOptions options, string workspace)
     {
         _composer = composer;
+        _composer.AttachHandoffSourceLookup(id => _sessions.GetValueOrDefault(id));
         _options = options;
         _workspace = workspace;
         _dshSidecar = new DshSidecarBridge(_dshPlugins, workspace, shellHandler: ExecuteDshPluginShellAsync);
@@ -230,7 +231,7 @@ public sealed class IpcServer : IAsyncDisposable
         ClientCommand? command;
         try
         {
-            command = json.Deserialize<ClientCommand>(DesktopProtocol.Json);
+            command = IpcSerializer.ReadCommand(json);
         }
         catch (JsonException ex)
         {
@@ -296,6 +297,18 @@ public sealed class IpcServer : IAsyncDisposable
 
                 case DeleteSessionCommand del:
                     await DeleteSessionAsync(del, connection, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case BranchMessageCommand point:
+                    if (!_sessions.TryGetValue(point.SessionId, out var sourceRuntime))
+                    {
+                        await SendErrorAsync(connection, "请重新打开源会话后分叉。", cancellationToken,
+                            requestId: point.RequestId, reason: CommandFailureReason.Invalid, failedMethod: "session/branch-message");
+                        break;
+                    }
+                    var boundary = await sourceRuntime.ResolveBranchAsync(point, cancellationToken).ConfigureAwait(false);
+                    await BranchSessionAsync(new BranchSessionCommand { SessionId = point.SessionId, RequestId = point.RequestId },
+                        connection, cancellationToken, boundary).ConfigureAwait(false);
                     break;
 
                 case BranchSessionCommand branch:
@@ -366,7 +379,7 @@ public sealed class IpcServer : IAsyncDisposable
 
                 case GetCuaStatusCommand getCuaCmd:
                     await connection.SendAsync(
-                        await _computerUse.GetStatusAsync(NextStatusSequence(), getCuaCmd.RequestId, cancellationToken).ConfigureAwait(false),
+                        await _computerUse.GetStatusAsync(NextStatusSequence(), getCuaCmd.RequestId, cancellationToken, getCuaCmd.IncludeRunningApps).ConfigureAwait(false),
                         cancellationToken).ConfigureAwait(false);
                     break;
 
@@ -377,8 +390,15 @@ public sealed class IpcServer : IAsyncDisposable
                     break;
 
                 case SetCuaAppAuthorizationCommand setCuaAuthCmd:
+                    ArgumentException.ThrowIfNullOrWhiteSpace(setCuaAuthCmd.BundleId);
                     if (setCuaAuthCmd.Authorized)
+                    {
+                        if (!OperatingSystem.IsMacOS())
+                            throw new PlatformNotSupportedException("电脑操作仅支持 macOS。");
+                        if (ComputerUseService.IsBlockedBundleId(setCuaAuthCmd.BundleId))
+                            throw new InvalidOperationException("此应用受保护，无法授权。");
                         _computerUse.GrantAppAuthorization(null, setCuaAuthCmd.BundleId, setCuaAuthCmd.AppName, persistent: true);
+                    }
                     else
                         _computerUse.RevokeAppAuthorization(setCuaAuthCmd.BundleId);
                     await connection.SendAsync(
@@ -441,8 +461,8 @@ public sealed class IpcServer : IAsyncDisposable
                     }
                     break;
 
-                case ListModelsCommand:
-                    await connection.SendAsync(BuildModelsEvent(), cancellationToken)
+                case ListModelsCommand listModels:
+                    await connection.SendAsync(BuildModelsEvent() with { RequestId = listModels.RequestId }, cancellationToken)
                         .ConfigureAwait(false);
                     break;
 
@@ -687,6 +707,12 @@ public sealed class IpcServer : IAsyncDisposable
                             OutputDelta = delta,
                         }, cancellationToken).ConfigureAwait(false);
                     }
+                    else
+                    {
+                        await SendErrorAsync(connection, $"会话不存在：{readJob.SessionId}", cancellationToken,
+                            requestId: readJob.RequestId, reason: CommandFailureReason.Invalid,
+                            failedMethod: "job/read").ConfigureAwait(false);
+                    }
                     break;
 
                 case StopJobCommand stopJob:
@@ -701,6 +727,12 @@ public sealed class IpcServer : IAsyncDisposable
                             SessionId = stopJob.SessionId,
                             Jobs = stopJobSession.ListJobs(),
                         }, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await SendErrorAsync(connection, $"会话不存在：{stopJob.SessionId}", cancellationToken,
+                            requestId: stopJob.RequestId, reason: CommandFailureReason.Invalid,
+                            failedMethod: "job/stop").ConfigureAwait(false);
                     }
                     break;
 
@@ -2480,13 +2512,14 @@ public sealed class IpcServer : IAsyncDisposable
                     var existing = await EnsureSessionLoadedAsync(id, connection, ct).ConfigureAwait(false)
                         ?? throw new InvalidOperationException("接续会话暂不可用。");
                     string? resumeInput = null;
+                    TaskContextEvent? replayContext = null;
                     if (existing.Snapshot().Turns.Count == 0)
                     {
                         if (existing.IsRunning) throw new InvalidOperationException("接续会话正在准备，请等待当前回合。");
                         // A partially created empty session is not evidence that its required context was installed.
                         var replayPlan = await _composer.BuildHandoffResumeAsync(command, ct).ConfigureAwait(false);
                         var context = existing.TaskContext ?? throw new InvalidOperationException("接续会话缺少上下文，请重试。");
-                        await context.ConfigureHandoffAsync(new TaskContextCommand
+                        replayContext = await context.ConfigureHandoffAsync(new TaskContextCommand
                         {
                             RequestId = command.RequestId, SessionId = id, Workspace = replayPlan.Workspace,
                             Handoffs = [replayPlan.ContextLink ?? throw new InvalidOperationException("交接关联不可用。")],
@@ -2501,6 +2534,8 @@ public sealed class IpcServer : IAsyncDisposable
                         LatestUsage = existing.LatestUsageSnapshot(),
                         TurnUsages = existing.TurnUsagesSnapshot(),
                     }, ct).ConfigureAwait(false);
+                    if (replayContext is not null)
+                        await connection.SendAsync(replayContext with { Sequence = NextStatusSequence() }, ct).ConfigureAwait(false);
                     return;
                 }
                 var plan = await _composer.BuildHandoffResumeAsync(command, ct).ConfigureAwait(false);
@@ -2705,7 +2740,7 @@ public sealed class IpcServer : IAsyncDisposable
     }
 
     private async Task BranchSessionAsync(
-        BranchSessionCommand command, IpcConnection connection, CancellationToken cancellationToken)
+        BranchSessionCommand command, IpcConnection connection, CancellationToken cancellationToken, MessageBoundary? boundary = null)
     {
         if (!_sessions.ContainsKey(command.SessionId)
             && !SessionIndexStore.Exists(_options.SessionDirectory, command.SessionId))
@@ -2727,7 +2762,7 @@ public sealed class IpcServer : IAsyncDisposable
             newId,
             command.Title,
             _workspace,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, boundary, _sessions.GetValueOrDefault(command.SessionId)).ConfigureAwait(false);
 
         await PushSessionListAsync(connection, null, cancellationToken).ConfigureAwait(false);
 
@@ -3746,7 +3781,12 @@ public sealed class IpcServer : IAsyncDisposable
                     IntervalMinutes = Math.Clamp(cmd.Task.IntervalMinutes, 1, 10080),
                 };
                 var idx = updated.FindIndex(t => string.Equals(t.Id, id, StringComparison.Ordinal));
-                if (idx >= 0) updated[idx] = normalized;
+                if (idx >= 0)
+                {
+                    var latest = updated[idx];
+                    updated[idx] = normalized with { LastRunAt = latest.LastRunAt,
+                        LastRunSessionId = latest.LastRunSessionId, LastStatus = latest.LastStatus };
+                }
                 else updated.Add(normalized);
                 ScheduledTaskStore.Save(updated);
             }
@@ -3849,6 +3889,7 @@ public sealed class IpcServer : IAsyncDisposable
             if (!_composer.IsConfigured)
             {
                 UpdateTaskRunRecord(task.Id, DateTimeOffset.Now, null, "跳过：模型未配置");
+                await BroadcastScheduledTasksAsync().ConfigureAwait(false);
                 return;
             }
 
@@ -3889,7 +3930,13 @@ public sealed class IpcServer : IAsyncDisposable
                 evt => _client is { } c ? c.SendAsync(evt, CancellationToken.None) : Task.CompletedTask,
                 ct).ConfigureAwait(false);
 
-            UpdateTaskRunRecord(task.Id, DateTimeOffset.Now, sessionId, "已完成");
+            var status = runtime.Turns.LastOrDefault()?.Status switch
+            {
+                TurnStatus.Completed => "已完成",
+                TurnStatus.Cancelled => "已取消",
+                _ => "失败，请查看执行会话",
+            };
+            UpdateTaskRunRecord(task.Id, DateTimeOffset.Now, sessionId, status);
             await BroadcastScheduledTasksAsync().ConfigureAwait(false);
             if (_client is { } connAfter)
                 await PushSessionListAsync(connAfter, null, CancellationToken.None).ConfigureAwait(false);
@@ -3897,7 +3944,7 @@ public sealed class IpcServer : IAsyncDisposable
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[host] 定时任务 {task.Name} 执行失败：{ex.Message}");
-            UpdateTaskRunRecord(task.Id, DateTimeOffset.Now, task.LastRunSessionId, $"失败：{ex.Message}");
+            UpdateTaskRunRecord(task.Id, DateTimeOffset.Now, null, $"失败：{ex.Message}");
             await BroadcastScheduledTasksAsync().ConfigureAwait(false);
         }
         finally

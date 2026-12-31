@@ -782,7 +782,7 @@ public sealed class VoiceInputService : IDisposable
             if (File.Exists(_configPath))
             {
                 var json = File.ReadAllText(_configPath, Utf8NoBom);
-                var parsed = JsonSerializer.Deserialize<PersistedVoiceConfig>(json, DesktopProtocol.Json);
+                var parsed = JsonSerializer.Deserialize<PersistedVoiceConfig>(json, FrameworkJson.Options);
                 if (parsed is not null)
                     return parsed with { Provider = NormalizeProvider(parsed.Provider) };
             }
@@ -794,7 +794,7 @@ public sealed class VoiceInputService : IDisposable
     private void SaveConfig(PersistedVoiceConfig cfg)
     {
         Directory.CreateDirectory(_dataRoot);
-        var json = JsonSerializer.Serialize(cfg, new JsonSerializerOptions(DesktopProtocol.Json) { WriteIndented = true });
+        var json = JsonSerializer.Serialize(cfg, FrameworkJson.IndentedOptions);
         File.WriteAllText(_configPath, json, Utf8NoBom);
     }
 

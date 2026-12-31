@@ -9,6 +9,20 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="BrowserNavigationState.cs" />
+    <Compile Remove="DocumentPreviewKind.cs" />
+    <Compile Remove="Columns.cs" />
+    <Compile Remove="TrajectoryProjection.cs" />
+    <Compile Remove="ProcessActivity.cs" />
+    <Compile Remove="ChatPresentation.cs" />
+    <Compile Remove="UserQuestionState.cs" />
+    <Compile Remove="TurnRail.cs" />
+    <Compile Remove="ProcessFold.cs" />
+    <Compile Remove="ReasoningPreview.cs" />
+    <Compile Remove="WorkspaceCatalog.cs" />
+    <Compile Remove="DeliverableProjection.cs" />
+    <ProjectReference Include="../DougongDesktop.Presentation/DougongDesktop.Presentation.csproj" />
+    <ProjectReference Include="../DougongDesktop.Packages/DougongDesktop.Packages.csproj" />
     <!-- 只依赖 Avalonia 的控件模板与集合抽象，不引 Arc：
          slot 机制不该知道用了哪套组件库。 -->
     <PackageReference Include="Avalonia" />

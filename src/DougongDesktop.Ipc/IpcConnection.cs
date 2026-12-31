@@ -59,15 +59,14 @@ public sealed class IpcConnection : IAsyncDisposable
     /// </para>
     /// </remarks>
     public Task SendAsync(ServerEvent message, CancellationToken ct = default) =>
-        SendRawAsync(message, typeof(ServerEvent), ct);
+        SendRawAsync(JsonSerializer.Serialize(message, DesktopJsonContext.Default.ServerEvent), ct);
 
     /// <summary>发送一条命令。理由同 <see cref="SendAsync(ServerEvent, CancellationToken)"/>。</summary>
     public Task SendAsync(ClientCommand message, CancellationToken ct = default) =>
-        SendRawAsync(message, typeof(ClientCommand), ct);
+        SendRawAsync(JsonSerializer.Serialize(message, DesktopJsonContext.Default.ClientCommand), ct);
 
-    private async Task SendRawAsync(object message, Type declaredType, CancellationToken ct)
+    private async Task SendRawAsync(string json, CancellationToken ct)
     {
-        var json = JsonSerializer.Serialize(message, declaredType, DesktopProtocol.Json);
         var bytes = Encoding.UTF8.GetBytes(json + "\n");
 
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
@@ -233,10 +232,10 @@ public sealed class IpcConnection : IAsyncDisposable
 public static class IpcSerializer
 {
     public static ClientCommand? ReadCommand(JsonElement element) =>
-        element.Deserialize<ClientCommand>(DesktopProtocol.Json);
+        element.Deserialize(DesktopJsonContext.Default.ClientCommand);
 
     public static ServerEvent? ReadEvent(JsonElement element) =>
-        element.Deserialize<ServerEvent>(DesktopProtocol.Json);
+        element.Deserialize(DesktopJsonContext.Default.ServerEvent);
 
     /// <summary>
     /// 这条 <see cref="JsonException"/> 是不是"判别器不认识"。

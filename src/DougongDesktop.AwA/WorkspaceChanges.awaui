@@ -1,0 +1,157 @@
+@using DougongDesktop.Ui.Core
+<div id="dock-changes" class="changes">
+    @if (Model.CanSave || Model.Saving)
+    {
+        <Alert Class="changes-alert" Tone="AlertTone.Warning" Description="请先在文件页保存或放弃修改，再预览其他文件。" />
+    }
+    @if (Current?.Diff is { } diff)
+    {
+        <div class="diff-actions" role="toolbar" aria-label="差异文件操作">
+            <Button Class="changes-btn diff-back" Size="ControlSize.Small" Variant="ButtonVariant.Secondary"
+                    title="返回改动列表" aria-label="返回改动列表" @onclick="Model.CloseDiff">
+                <Icon Document="@DesktopIcons.ArrowLeft" Size="@DesktopIcons.HintSize" />
+                <text>返回</text>
+            </Button>
+            <div class="diff-actions-spacer"></div>
+            @if (diff.Kind != WorkspaceFileChangeKind.Deleted)
+            {
+                <Button Class="changes-btn preview-diff" Size="ControlSize.Small"
+                        Disabled="@(!Model.CanPreviewChange(diff))"
+                        title="在文件页预览" aria-label="预览文件"
+                        @onclick="() => Model.PreviewChange(diff)">
+                    <Icon Document="@DesktopIcons.FileText" Size="@DesktopIcons.HintSize" />
+                    <text>预览</text>
+                </Button>
+                <Button Class="changes-btn changes-btn-icon diff-editor-open" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                        title="编辑器打开" aria-label="编辑器打开"
+                        @onclick="() => FileAction(DiskAction.Editor, diff.Path, false)">
+                    <Icon Document="@DesktopIcons.Code" Size="@DesktopIcons.ActionSize" />
+                </Button>
+                <Button Class="changes-btn changes-btn-icon diff-reveal" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                        title="文件管理器" aria-label="文件管理器"
+                        @onclick="() => FileAction(DiskAction.Reveal, diff.Path, false)">
+                    <Icon Document="@DesktopIcons.FolderOpen" Size="@DesktopIcons.ActionSize" />
+                </Button>
+            }
+        </div>
+        <WorkspaceDiffView @key="diff.Path" File="@diff" Options="@OptionsFor(diff)" />
+    }
+    else if (Current?.Changes is { HasChanges: true } changes)
+    {
+        @if (changes.Files is { Count: > 0 } files)
+        {
+            @{ var totalAdded = files.Sum(f => f.LinesAdded); var totalRemoved = files.Sum(f => f.LinesRemoved); }
+            <div class="changes-summary">
+                <text class="summary-title" title="@SummaryTooltip(files)">共 @files.Count 个改动文件</text>
+                @if (totalAdded > 0 || totalRemoved > 0)
+                {
+                    <div class="summary-stats" aria-label="@($"共新增 {totalAdded} 行，删除 {totalRemoved} 行")">
+                        <text class="stat-added">+@totalAdded</text>
+                        <text class="stat-removed">-@totalRemoved</text>
+                    </div>
+                }
+            </div>
+            <div class="changes-scroll" role="list" aria-label="改动文件列表">
+                @foreach (var file in files)
+                {
+                    <div @key="file.Path" class="change-row" role="listitem">
+                        <Badge Class="change-kind" Variant="@KindBadgeVariant(file.Kind)">@KindLabel(file.Kind)</Badge>
+                        <Button Class="changes-btn dock-diff-file" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                                title="@file.Path" aria-label="@($"查看 {file.Path} 的差异")"
+                                @onclick="() => Model.OpenDiff(file)">
+                            <text class="change-path">@file.Path</text>
+                        </Button>
+                        @if (FileStat(file) is { Length: > 0 } stat)
+                        {
+                            <text class="change-stat">@stat</text>
+                        }
+                        @if (file.Kind != WorkspaceFileChangeKind.Deleted)
+                        {
+                            <Button Class="changes-btn preview-change" Size="ControlSize.Small" Variant="ButtonVariant.Secondary"
+                                    Disabled="@(!Model.CanPreviewChange(file))"
+                                    title="@($"预览 {file.Path}")" aria-label="@($"预览 {file.Path}")"
+                                    @onclick="() => Model.PreviewChange(file)">预览</Button>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="changes-scroll">
+                <text class="changes-raw">@changes.Diff</text>
+            </div>
+        }
+    }
+    else
+    {
+        <EmptyState Class="changes-empty" Icon="@DesktopIcons.FileText" Title="本回合暂无文件改动" Description="回合结束后这里会显示工作区的文件改动。" />
+    }
+</div>
+<style>
+    .changes { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; overflow: hidden; padding: var(--dg-space-2) var(--dg-space-3); gap: var(--dg-space-2); }
+    .changes-alert { padding: var(--dg-space-2) var(--dg-space-3); gap: var(--dg-space-2); border-radius: var(--dg-radius-control); box-shadow: none; flex-shrink: 0; }
+    .diff-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); padding-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); flex-shrink: 0; min-width: 0; }
+    .diff-actions-spacer { flex: 1; min-width: 0; }
+    .changes .changes-btn { height: var(--dg-control-height); min-height: var(--dg-control-height); padding: 0 var(--dg-space-2); border-radius: var(--dg-radius-control); font-size: var(--arc-type-xs); gap: var(--dg-space-1); }
+    .changes .changes-btn-icon { width: var(--dg-control-height); padding: 0; }
+    .changes-summary { display: flex; align-items: center; justify-content: space-between; gap: var(--dg-space-2); padding-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); flex-shrink: 0; min-width: 0; }
+    .summary-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-foreground); }
+    .summary-stats { display: inline-flex; align-items: center; gap: var(--dg-space-1); flex-shrink: 0; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); }
+    .stat-added { color: var(--arc-success); font-weight: 600; }
+    .stat-removed { color: var(--arc-danger); font-weight: 600; }
+    .changes-scroll { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--dg-space-1); }
+    .change-row { display: flex; align-items: center; flex-shrink: 0; gap: var(--dg-space-1); padding: 2px var(--dg-space-1); border-radius: var(--dg-radius-control); min-width: 0; }
+    .change-row:hover { background-color: var(--dg-subtle); }
+    .change-kind { min-height: auto; padding: 0 var(--dg-space-2); flex-shrink: 0; font-size: var(--arc-type-xs); }
+    .change-row .dock-diff-file { flex: 1; flex-shrink: 1; min-width: 0; justify-content: flex-start; overflow: hidden; padding: 0 var(--dg-space-1); }
+    .change-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-foreground); }
+    .change-stat { flex-shrink: 0; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-muted); }
+    .changes-raw { font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dg-foreground); }
+    .changes-empty { padding: var(--dg-space-6) var(--dg-space-4); border-radius: var(--dg-radius-control); }
+</style>
+@code {
+    public Action<DiskAction, string, bool> FileAction { get; set; } = null!;
+    public Func<WorkspaceFileDiff, WorkspaceDiffView.ViewOptions> OptionsFor { get; set; } = null!;
+    public ConversationWorkspace Model { get; set; } = null!;
+    private readonly State<int> _version = new(0);
+    private ConversationSession? Current { get { _ = _version.Value; return Model.Current; } }
+    protected override void OnMount() => Model.Changed += Refresh;
+    protected override void OnUnmount() => Model.Changed -= Refresh;
+    private void Refresh() => _version.Value = _version.Peek() + 1;
+
+    private static string KindLabel(WorkspaceFileChangeKind kind) => kind switch
+    {
+        WorkspaceFileChangeKind.Added => "新增",
+        WorkspaceFileChangeKind.Deleted => "删除",
+        _ => "修改",
+    };
+
+    private static BadgeVariant KindBadgeVariant(WorkspaceFileChangeKind kind) => kind switch
+    {
+        WorkspaceFileChangeKind.Added => BadgeVariant.Success,
+        WorkspaceFileChangeKind.Deleted => BadgeVariant.Danger,
+        _ => BadgeVariant.Warning,
+    };
+
+    private static string? FileStat(WorkspaceFileDiff file)
+    {
+        if (file.IsBinary) return "二进制";
+        if (file.LinesAdded > 0 || file.LinesRemoved > 0) return $"+{file.LinesAdded}/-{file.LinesRemoved}";
+        return (file.BeforeLength, file.AfterLength) switch
+        {
+            (null, { } after) => DocumentPreviewClassifier.FormatFileSize(after),
+            ({ } before, null) => $"原 {DocumentPreviewClassifier.FormatFileSize(before)}",
+            ({ } before, { } after) => $"{DocumentPreviewClassifier.FormatFileSize(before)} → {DocumentPreviewClassifier.FormatFileSize(after)}",
+            _ => null,
+        };
+    }
+
+    private static string SummaryTooltip(IReadOnlyList<WorkspaceFileDiff> files)
+    {
+        var added = files.Count(f => f.Kind == WorkspaceFileChangeKind.Added);
+        var modified = files.Count(f => f.Kind == WorkspaceFileChangeKind.Modified);
+        var deleted = files.Count(f => f.Kind == WorkspaceFileChangeKind.Deleted);
+        return $"共 {files.Count} 个改动文件（+{added} 新增 · ~{modified} 修改 · -{deleted} 删除）";
+    }
+}

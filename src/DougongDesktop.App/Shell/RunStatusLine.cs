@@ -181,25 +181,5 @@ public sealed class RunStatusLine : UserControl
     /// 就只能靠"源码里有没有 Math.Floor"这种字符串匹配，而那证明不了
     /// 实际输出对不对——这个项目已经栽过几次。
     /// </remarks>
-    public static string FormatElapsed(TimeSpan elapsed)
-    {
-        if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
-
-        // 照 dsh 的 formatRunDuration（`message-chrome.ts:54-64`）：
-        //  1. 向下取整（源码 55 行 `Math.floor`），不是四舍五入
-        //  2. 最小 1 秒（`RunningStatus.tsx:34` 的 `Math.max(1000, ...)`）
-        //  3. 有小时档，秒始终显示
-        var ms = Math.Max(1000, (long)elapsed.TotalMilliseconds);
-        var total = (int)(ms / 1000);
-        var hours = total / 3600;
-        var minutes = total / 60 % 60;
-        var seconds = total % 60;
-
-        var parts = new List<string>();
-        if (hours > 0) parts.Add($"{hours} 小时");
-        if (total >= 60) parts.Add($"{minutes} 分");
-        parts.Add($"{seconds} 秒");
-
-        return "深度求索中，用时 " + string.Join(" ", parts);
-    }
+    public static string FormatElapsed(TimeSpan elapsed) => ChatPresentation.FormatElapsed(elapsed);
 }

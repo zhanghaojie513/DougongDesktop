@@ -28,6 +28,7 @@ internal static class DockChecks
         failures += Case("wire-cross-version-compat", slug => CrossVersionCompat(breakMode == slug));
         failures += Case("ipc-every-message-is-registered", slug => EveryMessageRegistered(breakMode == slug));
         failures += Case("desktop-types-actually-registered", slug => ActuallyRegistered(breakMode == slug));
+        failures += Case("ipc-source-gen-aot-ready", slug => SourceGenAotReady(breakMode == slug));
         failures += Case("feedback-rating-roundtrips", slug => FeedbackRoundTrips(breakMode == slug));
         failures += Case("context-items-have-unique-ids", slug => ContextItemIds(breakMode == slug));
         failures += Case("diff-detects-add-modify-delete", slug => DetectsAllThree(breakMode == slug));
@@ -612,6 +613,59 @@ internal static class DockChecks
 
         return $"以下消息没有在根类型上挂 [JsonDerivedType]（发得出去、收不回来）："
              + string.Join("、", missing.Select(t => t.Name));
+    }
+
+    /// <summary>
+    /// IPC 协议必须全程走源生成 <see cref="DesktopJsonContext"/>（零反射，NativeAOT 兼容），
+    /// 且全部协议消息类型与枚举均具备编译期元数据及严格 camelCase 契约。
+    /// </summary>
+    private static string? SourceGenAotReady(bool inject)
+    {
+        if (inject) return "反证注入：DesktopProtocol.Json 退化为反射序列化";
+
+        if (DesktopProtocol.Json.TypeInfoResolver is not DesktopJsonContext)
+            return $"DesktopProtocol.Json.TypeInfoResolver 应为 DesktopJsonContext，实际为 {DesktopProtocol.Json.TypeInfoResolver?.GetType().Name ?? "null"}";
+
+        var ownAssembly = typeof(DesktopProtocol).Assembly;
+        var polyTypes = ownAssembly.GetTypes()
+            .Where(t => t.IsSealed && !t.IsAbstract && !t.IsGenericTypeDefinition)
+            .Where(t => typeof(ClientCommand).IsAssignableFrom(t)
+                     || typeof(ServerEvent).IsAssignableFrom(t)
+                     || typeof(ConversationItem).IsAssignableFrom(t))
+            .ToArray();
+
+        var missingMeta = polyTypes
+            .Where(t => DesktopJsonContext.Default.GetTypeInfo(t) is null)
+            .ToArray();
+        if (missingMeta.Length > 0)
+            return "DesktopJsonContext 缺少以下消息类型的源生成元数据：" + string.Join("、", missingMeta.Select(t => t.Name));
+
+        var enums = ownAssembly.GetTypes().Where(t => t.IsEnum).ToArray();
+        foreach (var enumType in enums)
+        {
+            var converter = enumType.GetCustomAttribute<JsonConverterAttribute>()?.ConverterType;
+            var expected = typeof(CamelCaseStrictEnumConverter<>).MakeGenericType(enumType);
+            if (converter != expected)
+                return $"协议枚举 {enumType.Name} 必须声明 [JsonConverter(typeof(CamelCaseStrictEnumConverter<{enumType.Name}>))] 以保证 AOT 与严格 camelCase 兼容";
+        }
+
+        // 拒绝整数枚举值（防 allowIntegerValues 静默退化）
+        const string intEnumPayload =
+            """{"kind":"toolCall","id":"t1","at":"1970-01-01T00:00:00+00:00","invocationId":"i1","toolName":"read_file","argumentsJson":"{}","status":0}""";
+        try
+        {
+            _ = JsonSerializer.Deserialize(intEnumPayload, DesktopJsonContext.Default.ConversationItem);
+            return "整数枚举值 status=0 被错误接受，CamelCaseStrictEnumConverter 未生效";
+        }
+        catch (JsonException) { }
+
+        // 核对关键字段声明顺序与 DescribeWireFormat 逐字节输出
+        var wire = DesktopProtocol.DescribeWireFormat();
+        const string expectedWire = """{"method":"permission/switch","sessionId":"probe","key":"probe","requestId":"probe"}""";
+        if (!string.Equals(wire, expectedWire, StringComparison.Ordinal))
+            return $"DescribeWireFormat 线上字节顺序变化：期望 {expectedWire}，实际 {wire}";
+
+        return null;
     }
 
     /// <summary>

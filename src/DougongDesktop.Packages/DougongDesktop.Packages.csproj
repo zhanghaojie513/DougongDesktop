@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Using Remove="DougongDesktop.Ipc" />
+    <InternalsVisibleTo Include="DougongDesktop.Ui.Core" />
+  </ItemGroup>
+</Project>

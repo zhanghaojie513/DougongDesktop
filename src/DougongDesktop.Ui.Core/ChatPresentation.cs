@@ -87,6 +87,29 @@ public enum StepGroupingKind
 /// </remarks>
 public static class ChatPresentation
 {
+    /// <summary>运行中的整轮耗时，包含等待用户答复的时间。</summary>
+    public static string FormatElapsed(TimeSpan elapsed)
+    {
+        if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
+
+        // 照 dsh 的 formatRunDuration（`message-chrome.ts:54-64`）：
+        //  1. 向下取整（源码 55 行 `Math.floor`），不是四舍五入
+        //  2. 最小 1 秒（`RunningStatus.tsx:34` 的 `Math.max(1000, ...)`）
+        //  3. 有小时档，秒始终显示
+        var ms = Math.Max(1000, (long)elapsed.TotalMilliseconds);
+        var total = ms / 1000;
+        var hours = total / 3600;
+        var minutes = total / 60 % 60;
+        var seconds = total % 60;
+
+        var parts = new List<string>();
+        if (hours > 0) parts.Add($"{hours} 小时");
+        if (total >= 60) parts.Add($"{minutes} 分");
+        parts.Add($"{seconds} 秒");
+
+        return "深度求索中，用时 " + string.Join(" ", parts);
+    }
+
     /// <summary>默认详情模式。<b>桌面端是 <c>standard</c></b>。</summary>
     /// <remarks>
     /// README 原文（"Defaults and saving preferences"）：

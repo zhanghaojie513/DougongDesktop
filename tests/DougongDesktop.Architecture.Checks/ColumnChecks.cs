@@ -393,7 +393,7 @@ internal static class ColumnChecks
         // 这些文件是与平台无关的：出现文件/进程调用就说明抽象漏了
         var mustBePure = new (string File, string Why)[]
         {
-            ("src/DougongDesktop.App/Services/EngineClient.cs",
+            ("src/DougongDesktop.Client/EngineClient.cs",
                 "纯网络客户端，端点发现应由 IEngineLocator 负责"),
             ("src/DougongDesktop.Ui.Core/AppSettings.cs",
                 "只是 JSON + 存储抽象，不该知道存到哪"),

@@ -1,0 +1,178 @@
+@using DougongDesktop.Ui.Core
+<div class="job-bar-wrap">
+    <div class="job-bar" role="region" aria-label="后台任务">
+        <div class="job-header">
+            <Button Class="job-btn tray-toggle" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                    aria-expanded="@(Expanded ? "true" : "false")"
+                    title="@(Expanded ? "收起后台任务列表" : "展开后台任务列表")"
+                    @onclick="Toggle">
+                <Icon Document="@(Expanded ? DesktopIcons.ChevronDown : DesktopIcons.ChevronRight)" Size="@DesktopIcons.HintSize" />
+                <Icon Document="@DesktopIcons.Terminal" Size="@DesktopIcons.HintSize" />
+                <text class="job-summary">后台任务 · @Tasks.Jobs.RunningCount 运行中 / @Tasks.Jobs.TotalCount</text>
+                <text class="job-toggle-hint">@(Expanded ? "收起" : "展开")</text>
+            </Button>
+            <Button Class="job-btn tray-refresh" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                    Disabled="@Busy" title="刷新后台任务" aria-label="刷新后台任务" @onclick="Model.ListJobs">
+                <Icon Document="@DesktopIcons.RefreshCw" Size="@DesktopIcons.HintSize" />
+                <text>刷新</text>
+            </Button>
+        </div>
+        @if (Tasks.JobError is { } error)
+        {
+            <div class="job-error" role="alert" aria-live="polite">
+                <Icon Document="@DesktopIcons.TriangleAlert" Size="@DesktopIcons.HintSize" />
+                <text class="job-error-text">@error</text>
+            </div>
+        }
+        @if (Expanded)
+        {
+            <div class="job-list" role="list" aria-label="后台任务列表">
+                @foreach (var entry in Tasks.Jobs.Entries)
+                {
+                    var running = entry.Info.State == BackgroundJobState.Running;
+                    <div class="job-entry" role="listitem" @key="entry.Info.Id">
+                        <div class="job-entry-row">
+                            <div class="job-main">
+                                <Badge Class="job-state" Variant="@JobStateBadgeVariant(entry.Info)" ShowDot="@running">@BackgroundJobStore.FormatState(entry.Info)</Badge>
+                                <text class="job-command" title="@entry.Info.Command">@entry.Info.Command</text>
+                                @if (entry.Info.TotalBytes > 0)
+                                {
+                                    <text class="job-bytes">@BackgroundJobStore.FormatBytes(entry.Info.TotalBytes)</text>
+                                }
+                            </div>
+                            <div class="job-actions">
+                                <Button Class="job-btn tray-output" Size="ControlSize.Small"
+                                        Variant="@(entry.IsExpanded ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                                        aria-expanded="@(entry.IsExpanded ? "true" : "false")"
+                                        title="@(entry.IsExpanded ? "收起任务输出" : "查看任务输出")"
+                                        @onclick="() => Output(entry)">
+                                    <Icon Document="@(entry.IsExpanded ? DesktopIcons.ChevronDown : DesktopIcons.ChevronRight)" Size="@DesktopIcons.HintSize" />
+                                    <text>@(entry.IsExpanded ? "收起输出" : "查看输出")</text>
+                                </Button>
+                                @if (running)
+                                {
+                                    @if (Confirm == entry.Info.Id)
+                                    {
+                                        <Button Class="job-btn tray-confirm" Size="ControlSize.Small" Variant="ButtonVariant.Danger"
+                                                Disabled="@Busy" @onclick="() => Stop(entry.Info.Id)">
+                                            <Icon Document="@DesktopIcons.Square" Size="@DesktopIcons.HintSize" />
+                                            <text>确认停止</text>
+                                        </Button>
+                                        <Button Class="job-btn tray-cancel" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" @onclick="Cancel">
+                                            <Icon Document="@DesktopIcons.X" Size="@DesktopIcons.HintSize" />
+                                            <text>取消</text>
+                                        </Button>
+                                    }
+                                    else
+                                    {
+                                        <Button Class="job-btn tray-stop" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                                                Disabled="@Busy" title="停止此后台任务" @onclick="() => Ask(entry.Info.Id)">停止任务</Button>
+                                    }
+                                }
+                            </div>
+                        </div>
+                        @if (entry.Info.Diagnostic is { } diagnostic)
+                        {
+                            <div class="job-diagnostic">
+                                <Icon Document="@DesktopIcons.TriangleAlert" Size="@DesktopIcons.HintSize" />
+                                <text class="job-diagnostic-text">@diagnostic</text>
+                            </div>
+                        }
+                        @if (entry.IsExpanded)
+                        {
+                            <div class="job-output-panel" role="region" aria-label="@($"{entry.Info.Command} 流式输出")">
+                                <div class="job-output-header">
+                                    <div class="job-output-title">
+                                        <text class="job-output-meta">流式输出</text>
+                                        @if (entry.Info.OmittedBytes > 0)
+                                        {
+                                            <Badge Class="job-omitted" Variant="BadgeVariant.Warning">已省略 @BackgroundJobStore.FormatBytes(entry.Info.OmittedBytes)</Badge>
+                                        }
+                                    </div>
+                                    <CopyButton Class="job-copy" Text="@entry.Output"
+                                                Variant="ButtonVariant.Ghost" Size="ControlSize.Small"
+                                                Disabled="@(entry.Output.Length == 0)"
+                                                title="复制输出" aria-label="复制任务输出" />
+                                </div>
+                                <div class="job-output-scroll">
+                                    <text class="@(entry.Output.Length > 0 ? "job-output" : "job-output job-output-empty")">@(entry.Output.Length > 0 ? entry.Output : "暂无输出")</text>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</div>
+<style>
+    .job-bar-wrap { width: 100%; max-width: var(--dg-composer-width); align-self: center; padding: 0 var(--dg-space-5); min-width: 0; flex-shrink: 0; }
+    .job-bar { display: flex; flex-direction: column; gap: var(--dg-space-1); padding: var(--dg-card-padding); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); min-width: 0; }
+    .job-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-1); min-width: 0; }
+    .job-summary { font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-foreground); }
+    .job-toggle-hint { font-size: var(--arc-type-xs); color: var(--dg-muted); }
+    .job-error { display: flex; align-items: flex-start; gap: var(--dg-space-1); padding: var(--dg-space-1) var(--dg-space-2); border-radius: var(--dg-radius-control); background-color: var(--arc-danger-subtle); color: var(--arc-danger); font-size: var(--arc-type-xs); min-width: 0; }
+    .job-error-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .job-list { display: flex; flex-direction: column; overflow-y: auto; overflow-x: hidden; max-height: 220px; min-width: 0; }
+    .job-entry { display: flex; flex-direction: column; flex-shrink: 0; border-top: 1px solid var(--dg-border); padding: var(--dg-space-1) 0; gap: var(--dg-space-1); min-width: 0; }
+    .job-entry-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1) var(--dg-space-2); min-width: 0; }
+    .job-main { display: flex; align-items: center; gap: var(--dg-space-2); flex: 1 1 140px; min-width: 0; }
+    .job-command { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-foreground); }
+    .job-bytes { flex-shrink: 0; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-muted); }
+    .job-actions { display: flex; align-items: center; gap: var(--dg-space-1); flex-wrap: wrap; flex-shrink: 0; margin-left: auto; min-width: 0; }
+    .job-diagnostic { display: flex; align-items: flex-start; gap: var(--dg-space-1); color: var(--arc-warning); font-size: var(--arc-type-xs); min-width: 0; }
+    .job-diagnostic-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .job-output-panel { display: flex; flex-direction: column; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); border: 1px solid var(--arc-border-subtle); border-radius: var(--dg-radius-control); background-color: var(--dg-background); min-width: 0; }
+    .job-output-header { display: flex; align-items: center; justify-content: space-between; gap: var(--dg-space-2); min-width: 0; }
+    .job-output-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); min-width: 0; }
+    .job-output-meta { font-size: var(--arc-type-xs); color: var(--arc-text-secondary); }
+    .job-output-scroll { max-height: 156px; overflow-y: auto; overflow-x: hidden; min-width: 0; }
+    .job-output { display: block; width: 100%; min-width: 0; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); line-height: 1.5; color: var(--dg-foreground); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .job-output-empty { color: var(--dg-muted); }
+</style>
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    public ConversationSession Session { get; set; } = null!;
+    public int Revision { get; set; }
+    private SessionTasks Tasks => Session.Tasks;
+    private bool Busy => !Model.Connected || Model.Opening || Tasks.JobRequest != null;
+    [State] private bool _expanded;
+    [State] private string _confirm = "";
+    private IDisposable? _timer;
+    private void Ask(string id) => Confirm = id;
+    private void Cancel() => Confirm = "";
+    private void Stop(string id)
+    {
+        if (Session == Model.Current && id == Confirm) Model.StopJob(id);
+        Cancel();
+    }
+    private void Output(BackgroundJobEntry entry)
+    {
+        if (Session != Model.Current) return;
+        if (Tasks.Jobs.ToggleExpanded(entry.Info.Id)) Model.ReadOutput(entry.Info.Id);
+        Invalidate();
+    }
+    private void Toggle()
+    {
+        Expanded = !Expanded;
+        Cancel();
+        _timer?.Dispose();
+        if (Expanded) Schedule();
+    }
+    private void Schedule() => _timer = Root?.Clock?.Schedule(TimeSpan.FromSeconds(2), Poll);
+    private void Poll()
+    {
+        if (!IsMounted || !Expanded || Session != Model.Current) return;
+        Model.PollJobs(Session);
+        Schedule();
+    }
+    protected override void OnUnmount() => _timer?.Dispose();
+    private static BadgeVariant JobStateBadgeVariant(BackgroundJobInfo job) => job.State switch
+    {
+        BackgroundJobState.Running => BadgeVariant.Warning,
+        BackgroundJobState.Finished when job.ExitCode is null or 0 => BadgeVariant.Success,
+        BackgroundJobState.Finished => BadgeVariant.Danger,
+        BackgroundJobState.Rejected => BadgeVariant.Warning,
+        _ => BadgeVariant.Secondary
+    };
+}

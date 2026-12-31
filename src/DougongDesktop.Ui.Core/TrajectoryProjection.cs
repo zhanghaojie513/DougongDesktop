@@ -657,6 +657,18 @@ public sealed class TrajectorySessionStore
     private string? _modelName;
 
     public string? ModelName => _modelName;
+    public int TurnCount => _turns.Count;
+
+    // The engine registry is shared by all sessions. Only a known parent turn establishes membership.
+    public IEnumerable<TrajectorySubagentRecord> Members => _subagents.Values.Where(record =>
+        record.Info.ParentTurnId is { Length: > 0 } parent && _turnById.ContainsKey(parent));
+
+    internal void RestoreMembers(IEnumerable<TrajectorySubagentRecord> records)
+    {
+        foreach (var record in records)
+            if (record.Info.ParentTurnId is { } parent && _turnById.ContainsKey(parent))
+                _subagents[record.Info.Id] = record;
+    }
 
     public void SetModelName(string? modelName)
     {

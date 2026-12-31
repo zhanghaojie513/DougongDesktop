@@ -21,8 +21,12 @@ namespace DougongDesktop.Ui.Core;
 /// "内核不感知 UI"的整条约束，而 UI 插件天生要感知 UI。两套各自演进。
 /// </para>
 /// </remarks>
-public sealed class UiExtensionLoader : IDisposable
+public sealed class UiExtensionLoader : IDisposable, IPackageActivation
 {
+    IReadOnlyList<IPackageExtension> IPackageActivation.Loaded => Loaded;
+    void IPackageActivation.Unload(IPackageExtension extension) => Unload((LoadedExtension)extension);
+    ExtensionLoadResult IPackageActivation.LoadOne(string assemblyPath) => LoadOne(assemblyPath);
+
     private readonly SlotRegistry _slots;
     private readonly Action<string> _log;
     private readonly List<LoadedExtension> _loaded = [];
@@ -110,7 +114,7 @@ public sealed class UiExtensionLoader : IDisposable
             Assembly assembly;
             try
             {
-                assembly = context.LoadFromAssemblyPath(assemblyPath);
+                assembly = context.LoadManagedPlugin(assemblyPath);
             }
             catch (BadImageFormatException)
             {
@@ -333,6 +337,14 @@ public sealed class UiExtensionLoader : IDisposable
         private readonly AssemblyDependencyResolver _resolver = new(assemblyPath);
         private readonly string? _assemblyDir = Path.GetDirectoryName(assemblyPath);
 
+        // Windows 的文件映射会阻止覆盖或卸载，旧会话仍持有插件时也要释放安装目录。
+        public Assembly LoadManagedPlugin(string path)
+        {
+            if (!OperatingSystem.IsWindows()) return LoadFromAssemblyPath(path);
+            using var stream = File.OpenRead(path);
+            return LoadFromStream(stream);
+        }
+
         protected override Assembly? Load(AssemblyName assemblyName)
         {
             // 宿主已加载的一律共用，否则跨 ALC 类型同一性丢失
@@ -344,13 +356,13 @@ public sealed class UiExtensionLoader : IDisposable
             // NuGet 包自带的私有依赖优先在包目录内解析进独立可回收 ALC
             var resolved = _resolver.ResolveAssemblyToPath(assemblyName);
             if (resolved is not null && File.Exists(resolved))
-                return LoadFromAssemblyPath(resolved);
+                return LoadManagedPlugin(resolved);
 
             if (!string.IsNullOrEmpty(_assemblyDir) && !string.IsNullOrEmpty(assemblyName.Name))
             {
                 var sibling = Path.Combine(_assemblyDir, assemblyName.Name + ".dll");
                 if (File.Exists(sibling))
-                    return LoadFromAssemblyPath(sibling);
+                    return LoadManagedPlugin(sibling);
             }
 
             return null;
@@ -481,52 +493,4 @@ public sealed record LoadedExtension(
     IDisposable Handle,
     string AssemblyFile,
     SlotOccupantOrigin Origin,
-    string? SourcePath = null);
-
-/// <summary>单个 dll 的加载结果。</summary>
-public sealed record ExtensionLoadResult(
-    string AssemblyFile,
-    ExtensionLoadStatus Status,
-    string? ExtensionId = null,
-    string? DisplayName = null,
-    string? Reason = null,
-    IReadOnlyList<string>? AmbiguousTypeNames = null)
-{
-    /// <summary>
-    /// 是否值得让用户看到。
-    /// </summary>
-    /// <remarks>
-    /// <see cref="ExtensionLoadStatus.Skipped"/> 返回 false：依赖库被扫到是正常的，
-    /// 显示出来只会让用户以为出了问题。
-    /// </remarks>
-    public bool IsUserVisible => Status != ExtensionLoadStatus.Skipped;
-
-    public static ExtensionLoadResult Loaded(string file, string id, string name) =>
-        new(file, ExtensionLoadStatus.Loaded, id, name);
-
-    public static ExtensionLoadResult Skipped(string file, string reason) =>
-        new(file, ExtensionLoadStatus.Skipped, Reason: reason);
-
-    public static ExtensionLoadResult Failed(string file, string reason) =>
-        new(file, ExtensionLoadStatus.Failed, Reason: reason);
-
-    public static ExtensionLoadResult Rejected(string file, string reason) =>
-        new(file, ExtensionLoadStatus.Rejected, Reason: reason);
-
-    public static ExtensionLoadResult Ambiguous(string file, IReadOnlyList<string> types) =>
-        new(file, ExtensionLoadStatus.Ambiguous,
-            Reason: "程序集内有多个 IDesktopUiExtension 实现，需显式指定",
-            AmbiguousTypeNames: types);
-}
-
-public enum ExtensionLoadStatus
-{
-    Loaded,
-    /// <summary>不是插件（依赖库或非 .NET 程序集）。</summary>
-    Skipped,
-    Failed,
-    /// <summary>违反约束被拒（如占用保留 key）。</summary>
-    Rejected,
-    /// <summary>一个 dll 多个实现，需显式指定。</summary>
-    Ambiguous,
-}
+    string? SourcePath = null) : IPackageExtension;
