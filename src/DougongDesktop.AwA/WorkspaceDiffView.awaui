@@ -1,0 +1,215 @@
+@using DougongDesktop.Ui.Core
+<div class="diff-view">
+    <div class="diff-header">
+        <Badge Class="diff-kind" Variant="@KindBadgeVariant">@KindLabel</Badge>
+        <text class="file-name" title="@File.Path">@File.Path</text>
+        @if (HasSnapshots && !Options.Patch.Value && _hunkCount.Value is { } hunks)
+        {
+            <text class="diff-hunks">@(hunks > 0 ? $"{hunks} 处" : "无差异")</text>
+        }
+        <div class="diff-stats" aria-label="@StatsAriaLabel">
+            @if (HasLineStats)
+            {
+                <text class="stat-added">+@File.LinesAdded</text>
+                <text class="stat-removed">-@File.LinesRemoved</text>
+            }
+            else if (SecondaryStat is { Length: > 0 } stat)
+            {
+                <text class="stat-meta">@stat</text>
+            }
+        </div>
+    </div>
+    @if (File.Truncated is { } note)
+    {
+        <Alert Class="diff-alert" Tone="AlertTone.Warning" Description="@note" />
+    }
+    @if (File.IsBinary)
+    {
+        <EmptyState Class="diff-empty" Icon="@DesktopIcons.File" Title="二进制文件" Description="@BinaryDescription" />
+    }
+    else if (HasSnapshots || HasUnifiedDiff)
+    {
+        <div class="diff-controls" role="toolbar" aria-label="差异阅读工具栏">
+            @if (HasSnapshots)
+            {
+                <Button Class="diff-btn diff-layout" Size="ControlSize.Small"
+                        Variant="@(Options.Paired.Value && !Options.Patch.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                        aria-pressed="@(Options.Paired.Value && !Options.Patch.Value ? "true" : "false")"
+                        title="@(Options.Paired.Value ? "切换为行内对比" : "切换为并排对比")"
+                        aria-label="@(Options.Paired.Value ? "切换为行内对比" : "切换为并排对比")"
+                        @onclick="ToggleLayout">
+                    <Icon Document="@(Options.Paired.Value ? DesktopIcons.List : DesktopIcons.PanelRight)" Size="@DesktopIcons.HintSize" />
+                    <text>@(Options.Paired.Value ? "行内" : "并排")</text>
+                </Button>
+                @if (!Options.Patch.Value)
+                {
+                    <Button Class="diff-btn diff-btn-icon diff-previous" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                            title="上一处改动 (Shift+F7)" aria-label="上一处改动" @onclick="Previous">
+                        <Icon Document="@DesktopIcons.ArrowUp" Size="@DesktopIcons.HintSize" />
+                    </Button>
+                    <Button Class="diff-btn diff-btn-icon diff-next" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                            title="下一处改动 (F7)" aria-label="下一处改动" @onclick="Next">
+                        <Icon Document="@DesktopIcons.ArrowDown" Size="@DesktopIcons.HintSize" />
+                    </Button>
+                    <Button Class="diff-btn diff-collapse" Size="ControlSize.Small"
+                            Variant="@(Options.Collapse.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                            aria-pressed="@(Options.Collapse.Value ? "true" : "false")"
+                            title="@(Options.Collapse.Value ? "展开所有未改动行" : "折叠未改动行")"
+                            aria-label="@(Options.Collapse.Value ? "展开所有未改动行" : "折叠未改动行")"
+                            @onclick="ToggleCollapse">
+                        <Icon Document="@(Options.Collapse.Value ? DesktopIcons.Maximize2 : DesktopIcons.Minimize2)" Size="@DesktopIcons.HintSize" />
+                        <text>@(Options.Collapse.Value ? "展开" : "折叠")</text>
+                    </Button>
+                }
+                @if (HasUnifiedDiff)
+                {
+                    <Button Class="diff-btn diff-patch" Size="ControlSize.Small"
+                            Variant="@(Options.Patch.Value ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                            aria-pressed="@(Options.Patch.Value ? "true" : "false")"
+                            title="@(Options.Patch.Value ? "返回差异对比" : "查看统一补丁")"
+                            aria-label="@(Options.Patch.Value ? "返回差异对比" : "查看统一补丁")"
+                            @onclick="TogglePatch">
+                        <Icon Document="@(Options.Patch.Value ? DesktopIcons.FileCode : DesktopIcons.FileText)" Size="@DesktopIcons.HintSize" />
+                        <text>@(Options.Patch.Value ? "对比" : "补丁")</text>
+                    </Button>
+                }
+            }
+            else
+            {
+                <text class="diff-mode-hint">统一补丁</text>
+            }
+            @if (HasUnifiedDiff)
+            {
+                <Button Class="diff-btn diff-btn-icon diff-copy" Size="ControlSize.Small" Variant="ButtonVariant.Ghost"
+                        title="复制统一补丁" aria-label="复制统一补丁" @onclick="CopyPatch">
+                    <Icon Document="@DesktopIcons.Copy" Size="@DesktopIcons.HintSize" />
+                </Button>
+            }
+        </div>
+        @if (_notice.Value is { } notice)
+        {
+            <text role="status" aria-live="polite" class="diff-notice">@notice</text>
+        }
+        @if (HasSnapshots && !Options.Patch.Value)
+        {
+            <div class="diff-host" role="region" aria-label="@($"{File.Path} 差异对比")">
+                <DiffEditor Class="dock-diff-editor min-h-0" OriginalText="@(File.BeforeText ?? string.Empty)" ModifiedText="@(File.AfterText ?? string.Empty)"
+                            LanguageId="@Language" IsReadOnly="true" IgnoreTrimWhitespace="false" RenderSideBySide="@Options.Paired.Value"
+                            HideUnchangedRegions="@Options.Collapse.Value" OnReady="Ready" OnDiffComputed="Computed" InlineStyle="height:100%;width:100%;" />
+            </div>
+        }
+        else
+        {
+            <div class="patch" role="region" aria-label="@($"{File.Path} 统一补丁")">
+                <PatchLines Lines="@DeliverableProjection.ParseUnifiedDiff(File.UnifiedDiff)" />
+            </div>
+        }
+    }
+    else if (File.Truncated == null)
+    {
+        <EmptyState Class="diff-empty" Icon="@DesktopIcons.FileText" Title="没有可显示的文本差异" Description="文件内容未发生变化或暂无可对比快照。" />
+    }
+</div>
+<style>
+    .diff-view { display: flex; flex-direction: column; gap: var(--dg-space-2); flex: 1; min-height: 0; min-width: 0; }
+    .diff-header { display: flex; align-items: center; gap: var(--dg-space-2); min-width: 0; flex-shrink: 0; }
+    .diff-kind { min-height: auto; padding: 0 var(--dg-space-2); flex-shrink: 0; font-size: var(--arc-type-xs); }
+    .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-foreground); }
+    .diff-stats { display: inline-flex; align-items: center; gap: var(--dg-space-1); flex-shrink: 0; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); }
+    .stat-added { color: var(--arc-success); font-weight: 600; }
+    .stat-removed { color: var(--arc-danger); font-weight: 600; }
+    .stat-meta { color: var(--dg-muted); }
+    .diff-alert { padding: var(--dg-space-2) var(--dg-space-3); gap: var(--dg-space-2); border-radius: var(--dg-radius-control); box-shadow: none; flex-shrink: 0; }
+    .diff-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-1); padding-bottom: var(--dg-space-2); border-bottom: 1px solid var(--dg-border); min-width: 0; flex-shrink: 0; }
+    .diff-mode-hint { flex: 1; min-width: 0; font-size: var(--arc-type-xs); color: var(--dg-muted); }
+    .diff-hunks { margin-left: auto; flex-shrink: 0; white-space: nowrap; font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--dg-muted); }
+    .diff-notice { font-size: var(--arc-type-xs); color: var(--dg-muted); overflow-wrap: anywhere; flex-shrink: 0; }
+    .diff-host { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .dock-diff-editor { flex: 1; min-height: 0; width: 100%; border-radius: var(--dg-radius-control); }
+    .patch { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: var(--dg-space-3); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-background); font-size: var(--arc-type-xs); }
+    .diff-empty { padding: var(--dg-space-6) var(--dg-space-4); border-radius: var(--dg-radius-control); }
+</style>
+@code {
+    public WorkspaceFileDiff File { get; set; } = null!;
+    private DiffEditor? _editor;
+    public sealed class ViewOptions
+    {
+        internal readonly State<bool> Paired = new(false);
+        internal readonly State<bool> Collapse = new(true);
+        internal readonly State<bool> Patch = new(false);
+    }
+    public ViewOptions Options { get; set; } = new();
+    private readonly State<int?> _hunkCount = new((int?)null);
+    private readonly State<string?> _notice = new((string?)null);
+
+    private bool HasSnapshots => (File.BeforeText != null || File.Kind == WorkspaceFileChangeKind.Added)
+        && (File.AfterText != null || File.Kind == WorkspaceFileChangeKind.Deleted);
+    private bool HasUnifiedDiff => !string.IsNullOrWhiteSpace(File.UnifiedDiff);
+    private bool HasLineStats => !File.IsBinary && (File.LinesAdded > 0 || File.LinesRemoved > 0);
+    private string Language => DocumentPreviewClassifier.EditorLanguageForPath(File.Path) ?? "plaintext";
+
+    private string KindLabel => File.Kind switch
+    {
+        WorkspaceFileChangeKind.Added => "新增",
+        WorkspaceFileChangeKind.Deleted => "删除",
+        _ => "修改",
+    };
+
+    private BadgeVariant KindBadgeVariant => File.Kind switch
+    {
+        WorkspaceFileChangeKind.Added => BadgeVariant.Success,
+        WorkspaceFileChangeKind.Deleted => BadgeVariant.Danger,
+        _ => BadgeVariant.Warning,
+    };
+
+    private string? ByteDelta => (File.BeforeLength, File.AfterLength) switch
+    {
+        (null, { } after) => DocumentPreviewClassifier.FormatFileSize(after),
+        ({ } before, null) => $"原 {DocumentPreviewClassifier.FormatFileSize(before)}",
+        ({ } before, { } after) => $"{DocumentPreviewClassifier.FormatFileSize(before)} → {DocumentPreviewClassifier.FormatFileSize(after)}",
+        _ => null,
+    };
+
+    private string? SecondaryStat => File.IsBinary
+        ? (ByteDelta is { } size ? $"二进制 · {size}" : "二进制")
+        : ByteDelta;
+
+    private string BinaryDescription => ByteDelta is { } size
+        ? $"无法显示文本差异（{size}）。"
+        : "无法显示文本差异。";
+
+    private string StatsAriaLabel => HasLineStats
+        ? $"新增 {File.LinesAdded} 行，删除 {File.LinesRemoved} 行"
+        : SecondaryStat ?? KindLabel;
+
+    private void Ready(DiffEditor editor) => _editor = editor;
+    private void Computed(DiffComputedEventArgs args)
+    {
+        if (!IsMounted) return;
+        if (_hunkCount.Peek() != args.ChangeCount) _hunkCount.Value = args.ChangeCount;
+    }
+    private void Previous() => _editor?.GoToPreviousDiff();
+    private void Next() => _editor?.GoToNextDiff();
+    private void ToggleCollapse() => Options.Collapse.Value = !Options.Collapse.Peek();
+    private void TogglePatch() => Options.Patch.Value = !Options.Patch.Peek();
+    private void ToggleLayout()
+    {
+        Options.Paired.Value = !Options.Paired.Peek();
+        Options.Patch.Value = false;
+    }
+
+    private async void CopyPatch()
+    {
+        if (Root?.Host?.Dispatcher is not { } dispatcher || string.IsNullOrWhiteSpace(File.UnifiedDiff)) return;
+        if (Root.Input.Clipboard is not { } clipboard) { _notice.Value = "剪贴板不可用"; return; }
+        var file = File;
+        string message;
+        try
+        {
+            await clipboard.SetTextAsync(file.UnifiedDiff);
+            message = "已复制统一补丁";
+        }
+        catch (Exception ex) { message = $"复制失败：{ex.Message}"; }
+        dispatcher.Post(() => { if (IsMounted && ReferenceEquals(file, File)) _notice.Value = message; });
+    }
+}

@@ -756,6 +756,7 @@ public sealed class SessionComposer : IDisposable
     private IMemoryInjector? _memoryInjector;
     private readonly ProjectDecisionService _projectDecisions;
     private readonly TaskHandoffService _handoffs;
+    public void AttachHandoffSourceLookup(Func<string, SessionRuntime?> lookup) => _handoffs.FindLiveSource = lookup;
     public Task<TaskHandoffsEvent> ExecuteHandoffAsync(TaskHandoffCommand command, CancellationToken ct) =>
         _handoffs.ExecuteAsync(command, ct);
     public Task<HandoffResumePlan> BuildHandoffResumeAsync(TaskHandoffCommand command, CancellationToken ct) =>
@@ -1221,6 +1222,7 @@ public sealed class SessionComposer : IDisposable
                     // dispatcher 是唯一执行入口，外层套 Agent 循环并发闸门 + 工具结果精简器（对齐 dsh tool-result-pruner）。
                     var innerDispatcher = new ToolDispatcher(
                         approver: resolvedApprover,
+                        sessionId: sessionId,
                         workspace: workspace,
                         pathGuard: new WorkspacePathGuard(workspace));
                     var cappedDispatcher = new ConcurrencyCappedDispatcher(
@@ -1399,7 +1401,8 @@ public sealed class SessionComposer : IDisposable
             initialUsage: existingMeta?.LatestUsage,
             initialTurnUsages: existingMeta?.TurnUsages,
             agentPresetId: activePresetId,
-            agentPresetName: activePresetName) { TaskContext = taskContext };
+            agentPresetName: activePresetName,
+            compactionPath: ManualCompaction.PathFor(sessionDir, sessionId)) { TaskContext = taskContext };
 
         PersistMetadata(sessionRuntime);
         return sessionRuntime;
@@ -2170,7 +2173,7 @@ public static class SessionIndexStore
         var meta = MetaPath(sessionDirectory, sessionId);
         var cwd = JsonlWorkingDirectoryStore.PathFor(jsonl);
 
-        foreach (var path in new[] { jsonl, meta, cwd })
+        foreach (var path in new[] { jsonl, meta, cwd, ManualCompaction.PathFor(sessionDirectory, sessionId) })
         {
             if (!File.Exists(path)) continue;
             File.Delete(path);
@@ -2190,15 +2193,31 @@ public static class SessionIndexStore
         string newSessionId,
         string? customTitle,
         string defaultWorkspace,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        MessageBoundary? boundary = null, SessionRuntime? liveSource = null)
     {
         var sourceJsonl = JsonlPath(sessionDirectory, sourceSessionId);
         if (!File.Exists(sourceJsonl))
             throw new FileNotFoundException($"找不到源会话记录：{sourceSessionId}", sourceJsonl);
 
         var targetJsonl = JsonlPath(sessionDirectory, newSessionId);
-        await SessionBranch.CreateAsync(sourceJsonl, targetJsonl, newSessionId, null, cancellationToken)
-            .ConfigureAwait(false);
+        if (liveSource == null)
+            await SessionBranch.CreateAsync(sourceJsonl, targetJsonl, newSessionId, boundary?.Sequence, cancellationToken)
+                .ConfigureAwait(false);
+        else
+        {
+            if (liveSource.SessionId != sourceSessionId) throw new InvalidOperationException("分叉源会话不匹配。");
+            var temp = Path.Combine(sessionDirectory, $".branch-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await using (var copy = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.None, 65536, FileOptions.Asynchronous))
+                    await liveSource.CopyCommittedAsync(copy, cancellationToken).ConfigureAwait(false);
+                await SessionBranch.CreateAsync(temp, targetJsonl, newSessionId, boundary?.Sequence, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally { File.Delete(temp); }
+        }
 
         var sourceMeta = ReadMetadata(sessionDirectory, sourceSessionId);
         var baseTitle = !string.IsNullOrWhiteSpace(sourceMeta?.Title) ? sourceMeta.Title : "历史会话";
@@ -2210,10 +2229,10 @@ public static class SessionIndexStore
             Title: branchTitle,
             Workspace: sourceMeta?.Workspace ?? defaultWorkspace,
             UpdatedAt: DateTimeOffset.Now,
-            ItemCount: sourceMeta?.ItemCount ?? 0)
+            ItemCount: boundary?.ItemCount ?? sourceMeta?.ItemCount ?? 0)
         {
-            LatestUsage = sourceMeta?.LatestUsage is { } lu ? lu with { SessionId = newSessionId } : null,
-            TurnUsages = sourceMeta?.TurnUsages,
+            LatestUsage = boundary == null && sourceMeta?.LatestUsage is { } lu ? lu with { SessionId = newSessionId } : null,
+            TurnUsages = boundary == null ? sourceMeta?.TurnUsages : null,
             AgentPresetId = sourceMeta?.AgentPresetId,
             AgentPresetName = sourceMeta?.AgentPresetName,
         };

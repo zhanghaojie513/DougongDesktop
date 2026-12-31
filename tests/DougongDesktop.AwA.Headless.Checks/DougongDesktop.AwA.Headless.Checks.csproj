@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/DougongDesktop.AwA/DougongDesktop.AwA.csproj" />
+    <PackageReference Include="AwAUI.Headless" />
+    <PackageReference Include="AwAUI.Render" />
+    <ProjectReference Include="../../samples/SampleAwAPlugin/SampleAwAPlugin.csproj" ReferenceOutputAssembly="false" />
+    <None Include="../../samples/SampleAwAPlugin/bin/$(Configuration)/$(TargetFramework)/SampleAwAPlugin.dll" Link="Fixtures/SampleAwAPlugin.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -155,22 +155,8 @@ public sealed class DshPluginWebView : UserControl, IDisposable
         string slotName,
         string slotId,
         string sessionId,
-        bool isDark)
-    {
-        var query = new List<string>
-        {
-            $"bundle={Uri.EscapeDataString(bundleName)}",
-            $"slot={Uri.EscapeDataString(slotName)}",
-            $"theme={(isDark ? "dark" : "light")}",
-            "lang=zh",
-        };
-        if (!string.IsNullOrWhiteSpace(slotId))
-            query.Add($"id={Uri.EscapeDataString(slotId)}");
-        if (!string.IsNullOrWhiteSpace(sessionId))
-            query.Add($"sessionId={Uri.EscapeDataString(sessionId)}");
-
-        return $"{clientHostUrl.TrimEnd('/')}/?{string.Join("&", query)}";
-    }
+        bool isDark) =>
+        DougongDesktop.Presentation.DshSlotUrl.BuildTargetUrl(clientHostUrl, bundleName, slotName, slotId, sessionId, isDark);
 
     private void SyncThemeToLiveWebView()
     {

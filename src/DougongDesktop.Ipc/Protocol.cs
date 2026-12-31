@@ -69,15 +69,14 @@ public static class DesktopProtocol
     /// </remarks>
     public static string DescribeWireFormat()
     {
-        var sample = JsonSerializer.Serialize(
+        var sample = JsonSerializer.Serialize<ClientCommand>(
             new SwitchPermissionPresetCommand
             {
                 RequestId = "probe",
                 SessionId = "probe",
                 Key = "probe",
             },
-            typeof(ClientCommand),
-            Json);
+            DesktopJsonContext.Default.ClientCommand);
 
         return sample;
     }
@@ -230,7 +229,7 @@ public sealed record FileSavedEvent : ServerEvent
 // 判别器在 DesktopPolymorphism 登记（特性必须挂基类）。
 // [JsonDerivedType(typeof(WorkspaceChangedEvent), "fs/changed")]
 /// <summary>单个工作区文件的改动类型（P8d D3 交付物卡片）。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<WorkspaceFileChangeKind>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<WorkspaceFileChangeKind>))]
 public enum WorkspaceFileChangeKind
 {
     Added,
@@ -274,6 +273,7 @@ public sealed record WorkspaceChangedEvent : ServerEvent
 /// <b>三态而不是布尔</b>：撤回评分（<see cref="None"/>）是真会发生的动作——
 /// 用户点赞后改主意。两态表达不了"从有评价回到没评价"。
 /// </remarks>
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<FeedbackRating>))]
 public enum FeedbackRating
 {
     /// <summary>没有评价（或撤回）。</summary>
@@ -382,7 +382,7 @@ public sealed record RespondUserQuestionCommand : ClientCommand
 // ─────────────────────────────────────────────────────────────
 
 /// <summary>会话目标阶段（与 SDK <c>GoalPhase</c> 一一对应）。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<GoalPhaseKind>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<GoalPhaseKind>))]
 public enum GoalPhaseKind
 {
     Active,
@@ -392,7 +392,7 @@ public enum GoalPhaseKind
 }
 
 /// <summary>客户端对目标条带发起的控制动作。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<GoalCommandAction>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<GoalCommandAction>))]
 public enum GoalCommandAction
 {
     Create,
@@ -436,7 +436,7 @@ public sealed record UpdateGoalCommand : ClientCommand
 // ─────────────────────────────────────────────────────────────
 
 /// <summary>后台任务运行状态（与 SDK <c>JobState</c> 一一对应）。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<BackgroundJobState>))]
+[JsonConverter(typeof(CamelCaseStrictEnumConverter<BackgroundJobState>))]
 public enum BackgroundJobState
 {
     Running,
@@ -665,6 +665,14 @@ public sealed record RenameSessionCommand : ClientCommand
 public sealed record DeleteSessionCommand : ClientCommand
 {
     public required string SessionId { get; init; }
+}
+
+/// <summary>分叉至指定的已提交消息（包含该消息），不能降级为复制整段会话。</summary>
+public sealed record BranchMessageCommand : ClientCommand
+{
+    public required string SessionId { get; init; }
+    public required string TurnId { get; init; }
+    public required string ItemId { get; init; }
 }
 
 /// <summary>从已有会话复制出独立分支会话（判别器 <c>session/branch</c>）。</summary>
@@ -1612,7 +1620,12 @@ public sealed record CuaAppAuthorizationInfo(
     DateTimeOffset GrantedAt);
 
 /// <summary>只读查询 macOS 辅助功能/屏幕录制权限与已授权应用清单（判别器 <c>cua/status</c>）。</summary>
-public sealed record GetCuaStatusCommand : ClientCommand;
+public sealed record GetCuaStatusCommand : ClientCommand
+{
+    public bool IncludeRunningApps { get; init; }
+}
+
+public sealed record CuaRunningAppInfo(string BundleId, string AppName);
 
 /// <summary>打开 macOS 系统设置对应隐私授权面板（判别器 <c>cua/open-privacy</c>）。</summary>
 public sealed record OpenCuaPrivacySettingsCommand : ClientCommand
@@ -1638,12 +1651,13 @@ public sealed record CuaStatusEvent : ServerEvent
     public string? HelperBundlePath { get; init; }
     public bool AccessibilityGranted { get; init; }
     public bool ScreenRecordingGranted { get; init; }
+    public IReadOnlyList<CuaRunningAppInfo> RunningApps { get; init; } = [];
     public IReadOnlyList<CuaAppAuthorizationInfo> AuthorizedApps { get; init; } = [];
     public string? Error { get; init; }
 }
 
 // ─────────────────────────────────────────────────────────────
-// Auto Harness 审阅、显式激活门禁与 agent-plugin.v1 运行时状态（SDK 0.3.0-alpha.3）
+// Auto Harness 审阅、显式激活门禁与 agent-plugin.v1 运行时状态（SDK 0.3.0-alpha.4）
 // ─────────────────────────────────────────────────────────────
 
 /// <summary>只读查询 Auto Harness 调度统计、待审脱敏工单、能力包与已加载 agent-plugin.v1 状态（判别器 <c>harness/overview</c>）。</summary>

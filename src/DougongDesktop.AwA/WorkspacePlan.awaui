@@ -1,0 +1,154 @@
+@using AwAUI.Svg
+<div id="dock-plan" class="plan">
+    <div class="plan-header">
+        <div class="plan-title-row">
+            <div class="plan-title-group">
+                <div class="plan-title-icon">
+                    <Icon Document="@ArcIcons.ListChecks" Size="@DesktopIcons.HintSize" />
+                </div>
+                <text class="plan-heading">任务计划进度</text>
+            </div>
+            @if (Plan is { Steps.Count: > 0 } headerPlan)
+            {
+                @{ var doneCount = CompletedCount(headerPlan); var percent = Percent(doneCount, headerPlan.Steps.Count); }
+                <div class="plan-header-meta">
+                    <text class="plan-stat">已完成 @doneCount / @headerPlan.Steps.Count（@(percent)%）</text>
+                    <Badge Class="min-h-0 px-2 py-0.5 text-xs transition-none" Variant="@OverallVariant(headerPlan)" ShowDot="@HasStatus(headerPlan, "in_progress")">@OverallLabel(headerPlan)</Badge>
+                </div>
+            }
+        </div>
+        @if (Plan is { Steps.Count: > 0 } progressPlan)
+        {
+            @{ var completed = CompletedCount(progressPlan); }
+            <Progress Class="w-full min-w-0" Value="@completed" Max="@progressPlan.Steps.Count" Size="ControlSize.Small"
+                      Tone="@ProgressToneFor(progressPlan)" ShowLabel="false"
+                      aria-label="@($"任务计划进度，已完成 {completed} / {progressPlan.Steps.Count}")" />
+        }
+    </div>
+    @if (Plan is { Steps.Count: > 0 } plan)
+    {
+        <div class="plan-scroll" role="list" aria-label="计划步骤">
+            @foreach (var indexed in plan.Steps.Select((step, index) => (Step: step, Index: index)))
+            {
+                <div @key="indexed.Index" class="@StepRowClass(indexed.Step.Status)" role="listitem">
+                    <div class="step-meta">
+                        <div class="step-index-group">
+                            <div class="@StepIconClass(indexed.Step.Status)">
+                                <Icon Document="@StatusIcon(indexed.Step.Status)" Size="@DesktopIcons.HintSize" />
+                            </div>
+                            <text class="step-index">步骤 @(indexed.Index + 1)</text>
+                        </div>
+                        <Badge Class="min-h-0 px-2 py-0.5 text-xs transition-none" Variant="@VariantFor(indexed.Step.Status)" ShowDot="@IsStatus(indexed.Step.Status, "in_progress")">@Label(indexed.Step.Status)</Badge>
+                    </div>
+                    <text class="@StepContentClass(indexed.Step.Status)">@indexed.Step.Content</text>
+                </div>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="plan-empty-wrap">
+            <EmptyState Class="px-4 py-6 rounded-[8px] shadow-none" Icon="@ArcIcons.ListChecks" Title="本会话暂无计划" Description="模型在开始多步骤任务时会声明计划，之后每完成一步更新。" />
+        </div>
+    }
+</div>
+<style>
+    #dock-plan.plan { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; overflow: hidden; background-color: var(--dg-background); color: var(--dg-foreground); }
+    #dock-plan .plan-header { display: flex; flex-direction: column; gap: var(--dg-space-2); padding: var(--dg-space-2) var(--dg-space-3); border-bottom: 1px solid var(--dg-border); background-color: var(--dg-surface); flex-shrink: 0; min-width: 0; }
+    #dock-plan .plan-title-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-2); min-width: 0; }
+    #dock-plan .plan-title-group { display: flex; align-items: center; gap: var(--dg-space-2); min-width: 0; }
+    #dock-plan .plan-title-icon { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--arc-text-secondary); }
+    #dock-plan .plan-heading { font-size: var(--dg-body-size); font-weight: 600; color: var(--dg-foreground); overflow-wrap: anywhere; }
+    #dock-plan .plan-header-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dg-space-2); min-width: 0; }
+    #dock-plan .plan-stat { font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--arc-text-secondary); white-space: nowrap; }
+    #dock-plan .plan-scroll { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-3); }
+    #dock-plan .step { display: flex; flex-direction: column; flex-shrink: 0; gap: var(--dg-space-1); padding: var(--dg-space-2) var(--dg-space-2); border-bottom: 1px solid var(--dg-border); background-color: transparent; min-width: 0; }
+    #dock-plan .step-active { border-bottom-color: transparent; border-left: 2px solid var(--dg-selected); border-radius: var(--dg-radius-control); background-color: var(--dg-bubble); padding: var(--dg-space-2) var(--dg-space-3); }
+    #dock-plan .step-failed { border-bottom-color: transparent; border-left: 2px solid var(--arc-danger); border-radius: var(--dg-radius-control); background-color: var(--arc-danger-subtle); padding: var(--dg-space-2) var(--dg-space-3); }
+    #dock-plan .step-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--dg-space-2); min-width: 0; }
+    #dock-plan .step-index-group { display: flex; align-items: center; gap: var(--dg-space-1); min-width: 0; }
+    #dock-plan .step-icon { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--arc-text-secondary); }
+    #dock-plan .step-icon-done { color: var(--arc-success); }
+    #dock-plan .step-icon-active { color: var(--dg-selected); }
+    #dock-plan .step-icon-failed { color: var(--arc-danger); }
+    #dock-plan .step-index { font-family: var(--dg-font-mono); font-size: var(--arc-type-xs); color: var(--arc-text-secondary); white-space: nowrap; }
+    #dock-plan .step-content { font-size: var(--dg-body-size); line-height: 1.45; color: var(--dg-foreground); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+    #dock-plan .step-content-muted { color: var(--arc-text-secondary); }
+    #dock-plan .plan-empty-wrap { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; padding: var(--dg-space-3); }
+</style>
+@code {
+    public ConversationWorkspace Model { get; set; } = null!;
+    private readonly State<int> _version = new(0);
+    private PlanItem? Plan { get { _ = _version.Value; return Model.Current?.Plan; } }
+    protected override void OnMount() => Model.Changed += Refresh;
+    protected override void OnUnmount() => Model.Changed -= Refresh;
+    private void Refresh() => _version.Value = _version.Peek() + 1;
+
+    private static string Normalize(string? status) => status?.Trim().ToLowerInvariant() ?? "";
+    private static bool IsStatus(string? status, string expected) => Normalize(status) == expected;
+    private static bool HasStatus(PlanItem plan, string expected) => plan.Steps.Any(step => IsStatus(step.Status, expected));
+    private static int CompletedCount(PlanItem plan) => plan.Steps.Count(step => IsStatus(step.Status, "completed"));
+    private static int Percent(int completed, int total) => total > 0 ? Math.Clamp((int)Math.Round(100.0 * completed / total), 0, 100) : 0;
+
+    private static string Label(string status) => Normalize(status) switch
+    {
+        "pending" => "待办", "in_progress" => "进行中", "completed" => "完成",
+        "failed" => "失败", "cancelled" => "已取消", _ => status,
+    };
+    private static BadgeVariant VariantFor(string status) => Normalize(status) switch
+    {
+        "completed" => BadgeVariant.Success,
+        "in_progress" => BadgeVariant.Warning,
+        "failed" => BadgeVariant.Danger,
+        "pending" or "cancelled" => BadgeVariant.Default,
+        _ => BadgeVariant.Secondary,
+    };
+    private static SvgDocument StatusIcon(string status) => Normalize(status) switch
+    {
+        "completed" => ArcIcons.CircleCheck,
+        "in_progress" => ArcIcons.CircleDot,
+        "failed" => ArcIcons.CircleAlert,
+        "cancelled" => ArcIcons.CircleMinus,
+        _ => ArcIcons.Circle,
+    };
+    private static string StepIconClass(string status) => Normalize(status) switch
+    {
+        "completed" => "step-icon step-icon-done",
+        "in_progress" => "step-icon step-icon-active",
+        "failed" => "step-icon step-icon-failed",
+        _ => "step-icon",
+    };
+    private static string StepRowClass(string status) => Normalize(status) switch
+    {
+        "in_progress" => "step step-active",
+        "failed" => "step step-failed",
+        _ => "step",
+    };
+    private static string StepContentClass(string status) => Normalize(status) switch
+    {
+        "completed" or "cancelled" => "step-content step-content-muted",
+        _ => "step-content",
+    };
+    private static string OverallLabel(PlanItem plan)
+    {
+        if (HasStatus(plan, "failed")) return "有失败项";
+        if (CompletedCount(plan) == plan.Steps.Count) return "已完成";
+        if (HasStatus(plan, "in_progress")) return "进行中";
+        if (plan.Steps.All(step => IsStatus(step.Status, "cancelled"))) return "已取消";
+        return "待开始";
+    }
+    private static BadgeVariant OverallVariant(PlanItem plan)
+    {
+        if (HasStatus(plan, "failed")) return BadgeVariant.Danger;
+        if (CompletedCount(plan) == plan.Steps.Count) return BadgeVariant.Success;
+        if (HasStatus(plan, "in_progress")) return BadgeVariant.Warning;
+        return BadgeVariant.Default;
+    }
+    private static ProgressTone ProgressToneFor(PlanItem plan)
+    {
+        if (HasStatus(plan, "failed")) return ProgressTone.Danger;
+        if (CompletedCount(plan) == plan.Steps.Count) return ProgressTone.Success;
+        if (HasStatus(plan, "in_progress")) return ProgressTone.Warning;
+        return ProgressTone.Accent;
+    }
+}

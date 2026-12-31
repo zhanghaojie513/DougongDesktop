@@ -1,0 +1,996 @@
+@using DougongDesktop.Ui.Core
+<Div Id="conversation-workspace" Class="@WorkspaceClass" OnDragEnter="@DragFiles" OnDragOver="@DragFiles" OnDragLeave="@LeaveFiles" OnDrop="@DropFiles">
+    <div class="desktop-main" @attributes="MainAttributes" style="@MainStyle">
+        <WorkspaceColumns Preferences="@Preferences" Width="@_width.Value" Rail="@Rail" Drawer="@_drawer.Value" MobileDock="@_mobileDock.Value" ShowSidebar="@(!Compact && SidebarExpanded)" ShowDock="@DockShown" Maximized="@_dockMax.Value">
+        <div id="workspace-sidebar" class="@SidebarContainerClass" role="navigation" aria-label="工作区导航">
+            @if (Rail)
+            {
+                <div class="rail-brand" title="DOUGONG .NET" aria-hidden="true">
+                    <Icon Document="@DesktopIcons.Symbol" Size="22px" />
+                </div>
+                <Button Class="rail-open rail-btn" Variant="ButtonVariant.Ghost" title="展开工作区" aria-label="展开工作区" aria-expanded="false" @onclick="ToggleSidebar"><Icon Document="@DesktopIcons.Folder" Size="@DesktopIcons.NavigationSize" /></Button>
+                <Button Class="rail-new rail-btn" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartSession)" title="@($"新建会话 ({ModifierLabel}N)")" aria-label="新建会话" @onclick="NewSession"><Icon Document="@DesktopIcons.SquarePen" Size="@DesktopIcons.NavigationSize" /></Button>
+                <div class="rail-divider" aria-hidden="true"></div>
+                <Button Class="rail-btn" Variant="ButtonVariant.Ghost" title="插件管理" aria-label="插件管理" @onclick="Plugins"><Icon Document="@DesktopIcons.Package" Size="@DesktopIcons.NavigationSize" /></Button>
+                <Button Class="rail-btn" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" title="任务中心" aria-label="任务中心" @onclick="Tasks"><Icon Document="@DesktopIcons.List" Size="@DesktopIcons.NavigationSize" /></Button>
+                <Button Class="rail-btn" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" title="会话管理" aria-label="会话管理" @onclick="SessionData"><Icon Document="@DesktopIcons.MessageSquare" Size="@DesktopIcons.NavigationSize" /></Button>
+                <div class="fill"></div>
+                <Button Class="rail-btn" Variant="ButtonVariant.Ghost" title="@($"设置 ({ModifierLabel},)")" aria-label="设置" @onclick="Settings"><Icon Document="@DesktopIcons.Settings" Size="@DesktopIcons.NavigationSize" /></Button>
+            }
+            else
+            {
+                <div class="stack sidebar-top">
+                    <div class="brand">
+                        <Icon Document="@DesktopIcons.Symbol" Size="22px" />
+                        <text class="brand-text">DOUGONG</text>
+                        <text class="net">.NET</text>
+                        @if (_drawer.Value)
+                        {
+                            <div class="fill"></div>
+                            <Button Class="drawer-close sidebar-icon-btn" Variant="ButtonVariant.Ghost" title="关闭侧栏" aria-label="关闭侧栏" @onclick="ToggleSidebar"><Icon Document="@DesktopIcons.X" Size="@DesktopIcons.ActionSize" /></Button>
+                        }
+                    </div>
+                    <Button Class="workspace-new" Variant="ButtonVariant.Secondary" Disabled="@(!Model.CanStartSession)" title="@($"新会话 ({ModifierLabel}N)")" @onclick="NewSession">
+                        <div class="nav-icon" aria-hidden="true"><Icon Document="@DesktopIcons.CirclePlus" Size="@DesktopIcons.ActionSize" /></div>
+                        <text class="nav-label">新会话</text>
+                        <text class="nav-shortcut">@(ModifierLabel + "N")</text>
+                    </Button>
+                    <div class="@(CompactNavigation ? "nav-links nav-row" : "nav-links")">
+                        <Button Class="open-plugins sidebar-nav-item" Variant="ButtonVariant.Ghost" aria-label="插件管理" title="插件管理" @onclick="OpenPluginsFromSidebar">
+                            <div class="nav-icon" aria-hidden="true"><Icon Document="@DesktopIcons.Package" Size="@DesktopIcons.ActionSize" /></div>
+                            <text class="nav-label">@(CompactNavigation ? "插件" : "插件管理")</text>
+                        </Button>
+                        <Button Class="open-tasks sidebar-nav-item" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" aria-label="任务中心" title="任务中心" @onclick="OpenTasksFromSidebar">
+                            <div class="nav-icon" aria-hidden="true"><Icon Document="@DesktopIcons.List" Size="@DesktopIcons.ActionSize" /></div>
+                            <text class="nav-label">@(CompactNavigation ? "任务" : "任务中心")</text>
+                        </Button>
+                        <Button Class="open-session-data sidebar-nav-item" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" aria-label="会话管理" title="会话管理" @onclick="OpenSessionDataFromSidebar">
+                            <div class="nav-icon" aria-hidden="true"><Icon Document="@DesktopIcons.MessageSquare" Size="@DesktopIcons.ActionSize" /></div>
+                            <text class="nav-label">@(CompactNavigation ? "会话" : "会话管理")</text>
+                        </Button>
+                    </div>
+                    <div class="workspace-tools">
+                        <text class="section-heading">工作区</text>
+                        <div class="fill"></div>
+                        <Button Class="toggle-query sidebar-icon-btn" Variant="ButtonVariant.Ghost" title="搜索与筛选会话" aria-label="搜索与筛选会话" aria-expanded="@(_filters.Value ? "true" : "false")" @onclick="ToggleFilters"><Icon Document="@DesktopIcons.Search" Size="@DesktopIcons.ActionSize" /></Button>
+                        <Button Class="sidebar-icon-btn" title="选择工作区" aria-label="选择工作区" Variant="ButtonVariant.Ghost" Disabled="@(Model.Opening || Model.Saving || Model.CanSave || _pickingWorkspace.Value)" @onclick="PickWorkspace"><Icon Document="@DesktopIcons.FolderPlus" Size="@DesktopIcons.ActionSize" /></Button>
+                    </div>
+                    @if (RecentFolders.Any())
+                    {
+                        <Button Class="recent-workspaces" Variant="ButtonVariant.Ghost" aria-expanded="@(_recent.Value ? "true" : "false")" @onclick="ToggleRecent">
+                            <div class="group-chevron" aria-hidden="true"><Icon Document="@(_recent.Value ? DesktopIcons.ChevronDown : DesktopIcons.ChevronRight)" Size="@DesktopIcons.HintSize" /></div>
+                            <text class="recent-toggle-label">最近工作区</text>
+                            <text class="group-count" aria-hidden="true">@RecentFolderCount</text>
+                        </Button>
+                        @if (_recent.Value)
+                        {
+                            <div class="recent-list">
+                                @foreach (var folder in RecentFolders)
+                                {
+                                    <Button @key="folder" Class="recent-folder" Variant="ButtonVariant.Ghost" title="@FolderLabel(folder)" Disabled="@(Model.Opening || Model.Saving || Model.CanSave)" @onclick="() => VisitFromSidebar(folder)">
+                                        <div class="recent-folder-icon" aria-hidden="true"><Icon Document="@DesktopIcons.Folder" Size="@DesktopIcons.HintSize" /></div>
+                                        <text class="recent-folder-label">@FolderLabel(folder)</text>
+                                    </Button>
+                                }
+                            </div>
+                        }
+                    }
+                    <div class="sidebar-menu-slot">
+                        <ExtensionMenu Extensions="@Extensions" Target="@WorkspaceTarget">
+                            <div class="workspace-current">
+                                <div class="workspace-current-icon" aria-hidden="true"><Icon Document="@DesktopIcons.FolderOpen" Size="@DesktopIcons.ActionSize" /></div>
+                                <text class="workspace-path" title="@FolderLabel(Model.Workspace)">@WorkspaceName(Model.Workspace)</text>
+                            </div>
+                        </ExtensionMenu>
+                    </div>
+                </div>
+                @if (_filters.Value || Model.Query.Length > 0 || _undoArchive != null)
+                {
+                    <div class="stack sidebar-filters">
+                        @if (_filters.Value || Model.Query.Length > 0)
+                        {
+                            <div class="search-line">
+                                <div class="search-field">
+                                    <Input Id="session-query" Size="ControlSize.Small" Leading="@SearchLeadingIcon" aria-label="搜索会话或工作区" Placeholder="搜索会话或工作区" Value="@Model.Query" ValueChanged="Model.SetQuery" />
+                                </div>
+                                @if (Model.Query.Length > 0)
+                                {
+                                    <Button Class="session-clear sidebar-icon-btn" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" title="清除搜索" aria-label="清除搜索" @onclick="ClearSearch">
+                                        <Icon Document="@DesktopIcons.X" Size="@DesktopIcons.HintSize" />
+                                    </Button>
+                                }
+                            </div>
+                            <div class="admin-links">
+                                <Button Class="session-filter sidebar-filter-btn" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" title="@($"筛选：{ArchiveLabel}")" @onclick="CycleFilter">
+                                    <div class="filter-icon" aria-hidden="true"><Icon Document="@FilterIcon" Size="@DesktopIcons.HintSize" /></div>
+                                    <text class="filter-label">@ArchiveLabel</text>
+                                </Button>
+                                <Button Class="session-search sidebar-filter-btn" Size="ControlSize.Small" Variant="ButtonVariant.Secondary" Disabled="@(!Model.Connected || Model.Searching || string.IsNullOrWhiteSpace(Model.Query))" @onclick="Model.SearchHistory">
+                                    <div class="filter-icon" aria-hidden="true"><Icon Document="@DesktopIcons.Search" Size="@DesktopIcons.HintSize" /></div>
+                                    <text class="filter-label">搜索正文</text>
+                                </Button>
+                            </div>
+                            <div class="admin-links">
+                                <Button Class="session-mode sidebar-filter-btn" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" title="@($"分组方式：{ModeLabel}")" @onclick="CycleMode">
+                                    <div class="filter-icon" aria-hidden="true"><Icon Document="@ModeIcon" Size="@DesktopIcons.HintSize" /></div>
+                                    <text class="filter-label">@ModeLabel</text>
+                                </Button>
+                                <Button Class="session-order sidebar-filter-btn" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" title="@($"排序方式：{OrderLabel}")" @onclick="ToggleOrder">
+                                    <div class="filter-icon" aria-hidden="true"><Icon Document="@OrderIcon" Size="@DesktopIcons.HintSize" /></div>
+                                    <text class="filter-label">@OrderLabel</text>
+                                </Button>
+                            </div>
+                            @if (Model.Searching)
+                            {
+                                <text class="muted sidebar-status" aria-live="polite">正在搜索正文…</text>
+                            }
+                            @if (Model.SearchResults?.HasMore == true)
+                            {
+                                <text class="muted sidebar-status">还有更多结果，请缩小搜索范围</text>
+                            }
+                        }
+                        @if (_undoArchive is { } archived)
+                        {
+                            <Button Class="session-undo sidebar-filter-btn" Size="ControlSize.Small" Variant="ButtonVariant.Secondary" @onclick="() => Restore(archived)">
+                                <div class="filter-icon" aria-hidden="true"><Icon Document="@ArcIcons.Undo2" Size="@DesktopIcons.HintSize" /></div>
+                                <text class="filter-label">撤销归档</text>
+                            </Button>
+                        }
+                    </div>
+                }
+                <div class="session-list" role="list" aria-label="会话列表" @ref="_results">
+                    @if (Groups().ToArray() is { Length: > 0 } groups)
+                    {
+                        @foreach (var group in groups)
+                        {
+                            <div @key="group.Path" class="workspace-group-wrap" style="@group.Indent">
+                                @if (group.Name.Length > 0)
+                                {
+                                    <div class="sidebar-menu-slot">
+                                        <ExtensionMenu Extensions="@Extensions" Target="@group.Target">
+                                            <Button Class="workspace-group" Variant="ButtonVariant.Ghost"
+                                                    title="@GroupTooltip(group)"
+                                                    aria-label="@group.AriaLabel"
+                                                    aria-expanded="@(!group.Closed ? "true" : "false")"
+                                                    @onclick="() => ToggleGroup(group.Path)">
+                                                <div class="group-chevron" aria-hidden="true">
+                                                    <Icon Document="@(group.Closed ? DesktopIcons.ChevronRight : DesktopIcons.ChevronDown)" Size="@DesktopIcons.HintSize" />
+                                                </div>
+                                                <div class="group-folder" aria-hidden="true">
+                                                    <Icon Document="@(group.Closed ? DesktopIcons.Folder : DesktopIcons.FolderOpen)" Size="@DesktopIcons.HintSize" />
+                                                </div>
+                                                <text class="group-label">@group.Name</text>
+                                                <text class="group-count" aria-hidden="true">@group.CountLabel</text>
+                                            </Button>
+                                        </ExtensionMenu>
+                                    </div>
+                                }
+                                @if (!group.Closed)
+                                {
+                                    @foreach (var session in group.Sessions)
+                                    {
+                                        <div @key="session.Id" class="session-entry" role="listitem">
+                                            @if (Archived(session.Id))
+                                            {
+                                                <div class="archived-row">
+                                                    <div class="sidebar-menu-slot archived-menu-slot">
+                                                        <ExtensionMenu Extensions="@Extensions" Target="@SessionTarget(session)">
+                                                            <div class="archived-entry">
+                                                                <div class="archived-icon" aria-hidden="true"><Icon Document="@DesktopIcons.Archive" Size="@DesktopIcons.HintSize" /></div>
+                                                                <text class="archived-title" title="@session.Title">@session.Title</text>
+                                                            </div>
+                                                        </ExtensionMenu>
+                                                    </div>
+                                                    <Button Class="session-restore" Size="ControlSize.Small" Variant="ButtonVariant.Ghost" title="@($"取消归档：{session.Title}")" aria-label="@($"取消归档：{session.Title}")" @onclick="() => Restore(session.Id)">取消归档</Button>
+                                                </div>
+                                            }
+                                            else
+                                            {
+                                                <div class="sidebar-menu-slot">
+                                                    <ExtensionMenu Extensions="@Extensions" Target="@SessionTarget(session)">
+                                                        <SessionNavItem Disabled="@(!Model.Connected || Model.Saving || Model.CanSave)"
+                                                                        Session="@session"
+                                                                        Selected="@(session.Id == Model.Current?.Id)"
+                                                                        Pinned="@Preferences.Pinned.Contains(session.Id)"
+                                                                        NeedsResponse="@Model.NeedsResponse(session)"
+                                                                        OnSelect="@SelectSession" />
+                                                    </ExtensionMenu>
+                                                </div>
+                                            }
+                                            @if (Hit(session.Id) is { } snippet)
+                                            {
+                                                <text class="session-snippet muted wrap">@snippet</text>
+                                            }
+                                        </div>
+                                    }
+                                }
+                            </div>
+                        }
+                    }
+                    else if (!Model.Searching)
+                    {
+                        <div class="sidebar-empty">
+                            <text class="no-sessions muted">@(Model.Query.Length == 0 ? "暂无会话" : "暂无匹配会话")</text>
+                        </div>
+                    }
+                </div>
+                @if (HasSidebarAddons)
+                {
+                    <div class="@(CompactNavigation ? "sidebar-addons addons-row" : "sidebar-addons")">
+                        @foreach (var panel in Extensions.At(ReservedSlots.Sidebar))
+                        {
+                            <div @key="panel.MountKey" class="sidebar-extension">
+                                <ExtensionView Panel="@panel" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+                            </div>
+                        }
+                        @foreach (var panel in Launchers)
+                        {
+                            <div @key="panel.MountKey" class="sidebar-launcher">
+                                <Button Class="extension-launch" Variant="ButtonVariant.Secondary" title="@panel.Title" @onclick="() => ShowLauncherFromSidebar(panel.Id)">
+                                    <div class="nav-icon" aria-hidden="true"><Icon Document="@DesktopIcons.Package" Size="@DesktopIcons.ActionSize" /></div>
+                                    <text class="nav-label">@panel.Title</text>
+                                </Button>
+                            </div>
+                        }
+                    </div>
+                }
+                <div class="sidebar-footer">
+                    <Button Class="open-settings" Variant="ButtonVariant.Ghost" title="@($"设置 ({ModifierLabel},)")" @onclick="OpenSettingsFromSidebar">
+                        <div class="nav-icon" aria-hidden="true"><Icon Document="@DesktopIcons.Settings" Size="@DesktopIcons.ActionSize" /></div>
+                        <text class="nav-label">设置</text>
+                        <text class="nav-shortcut">@(ModifierLabel + ",")</text>
+                    </Button>
+                </div>
+            }
+        </div>
+        <div id="workspace-center" class="conversation">
+            <div class="toolbar">
+                <Button Class="workspace-toggle-sidebar" Variant="ButtonVariant.Ghost" title="@SidebarLabel" aria-label="@SidebarLabel" aria-expanded="@(SidebarExpanded ? "true" : "false")" @onclick="ToggleSidebar"><Icon Document="@DesktopIcons.PanelLeft" Size="@DesktopIcons.NavigationSize" /></Button>
+                <Button Class="open-palette" title="@PaletteLabel" aria-label="@PaletteLabel" Variant="ButtonVariant.Ghost" @onclick="OpenPalette"><Icon Document="@DesktopIcons.Search" Size="@DesktopIcons.NavigationSize" /></Button>
+                <div class="caption">
+                    @if (Model.Current is { } titled)
+                    {
+                        <text class="caption-title">@titled.Title</text>
+                    }
+                    @if (!Model.Connected || Model.Opening || Model.Status != "引擎已连接")
+                    {
+                        <text class="caption-status">@Status</text>
+                    }
+                    @if (Model.Connected && !Model.Opening && (Model.Current == null || Model.Status == "引擎已连接"))
+                    {
+                        <MonitorSummary Read="@Desktop.MonitorSummary" />
+                    }
+                </div>
+                @if (!Model.Connected && Reconnect is not null)
+                {
+                    <Button Class="workspace-reconnect" Variant="ButtonVariant.Secondary" @onclick="Retry">重新连接</Button>
+                }
+                <Button Class="workspace-toggle-dock" Variant="ButtonVariant.Ghost" title="@DockLabel" aria-label="@DockLabel" aria-expanded="@(DockShown ? "true" : "false")" @onclick="ToggleDock"><Icon Document="@DesktopIcons.PanelRight" Size="@DesktopIcons.NavigationSize" /></Button>
+            </div>
+            <div class="view-strip">
+                @if (Model.Current != null || ConversationTabs.Any() || Active != null)
+                {
+                    <div class="view-tabs">
+                        <Button Class="conversation-home" Variant="@(Active == null ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-current="@(Active == null ? "page" : null)" @onclick="ClosePanel">会话</Button>
+                        @if (Model.Current != null && ViewPinned("trajectory"))
+                        {
+                            <Button Class="session-trajectory" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenTrajectory">轨迹</Button>
+                        }
+                        @foreach (var tab in ConversationTabs.Where(t => ViewPinned(t.Id)))
+                        {
+                            <Button @key="tab.MountKey" Class="client-tab" Variant="@(Active == tab ? ButtonVariant.Secondary : ButtonVariant.Ghost)" aria-current="@(Active == tab ? "page" : null)" @onclick="() => Show(tab.Id)">@tab.Title</Button>
+                        }
+                        @if (Model.Current != null && ViewPinned("fleet"))
+                        {
+                            <Button Class="session-fleet" Variant="ButtonVariant.Ghost" Disabled="@Model.Opening" @onclick="OpenFleet">编队</Button>
+                        }
+                        <DropdownMenu Trigger="@ViewTrigger(false)" Items="@ViewMenu(false)" />
+                    </div>
+                }
+                @if (Model.Current is { } selected && Active is null)
+                {
+                    <div class="session-actions">
+                        @if (selected.Changes is { HasChanges: true, Files.Count: > 0 } changes)
+                        {
+                            <Button Class="session-deliverables" Variant="ButtonVariant.Ghost" @onclick="ShowDeliverables">交付文件 · @changes.Files.Count</Button>
+                        }
+                        <Button Class="session-rename" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanRename || Archived(selected.Id))" @onclick="StartRename" title="重命名" aria-label="重命名"><Icon Document="@DesktopIcons.Pencil" Size="@DesktopIcons.ActionSize" /></Button>
+                        <Button Class="session-branch" Variant="ButtonVariant.Ghost" Disabled="@(!Model.CanStartSession || Archived(selected.Id))" @onclick="Branch" title="分叉" aria-label="分叉"><Icon Document="@DesktopIcons.GitBranch" Size="@DesktopIcons.ActionSize" /></Button>
+                        @if (Archived(selected.Id))
+                        {
+                            <Button Class="session-restore" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || Model.Opening)" @onclick="() => Restore(selected.Id)">取消归档</Button>
+                        }
+                        else
+                        {
+                            <Button Class="session-archive" Variant="ButtonVariant.Ghost" Disabled="@(Model.Saving || Model.CanSave || Model.Opening)" @onclick="Archive" title="归档" aria-label="归档"><Icon Document="@DesktopIcons.Archive" Size="@DesktopIcons.ActionSize" /></Button>
+                        }
+                        <DropdownMenu Trigger="@MoreTrigger" Items="@SessionMenu(selected)" />
+                    </div>
+                }
+            </div>
+            @if (Active is { Slot: ReservedSlots.Main } main)
+            {
+                <div class="extension-main" @key="main.MountKey">
+                    <Button Class="extension-close" Variant="ButtonVariant.Secondary" @onclick="ClosePanel">返回会话</Button>
+                    <ExtensionView Panel="@main" PreviewId="@_previewId" Locate="@LocateMessage" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+                </div>
+            }
+            <div class="@ThreadClass">
+                @if (Model.Current is { } current)
+                {
+                    <div @key="current.Id" class="conversation-body">
+                        <ConversationTranscript CopyText="@CopyText" Inspect="@(ContextTab == null ? null : InspectMessage)" Policy="@Preferences.WorkDetail" Speak="@Desktop.Speak" ComposerReady="@BindComposer" ToolsReady="@BindComposerTools" CreateRecorder="@CreateRecorder" WorkspaceVisible="@(Panel == 0 && Active == null)" Extensions="@Extensions" Session="@current" Model="@Model" Revision="@Revision" />
+                    </div>
+                }
+                else
+                {
+                    <HomeComposer @key="Model.Workspace" Model="@Model" Session="@Model.DraftTarget" Revision="@Revision" ChooseFolder="@PickWorkspace" Configure="@Settings" ComposerReady="@BindComposer" />
+                }
+            </div>
+            @foreach (var panel in Extensions.At(ReservedSlots.Bottom))
+            {
+                <div class="extension-bottom" @key="panel.MountKey">
+                    <ExtensionView Panel="@panel" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+                </div>
+            }
+        </div>
+        <div id="workspace-right-dock" class="@DockClass">
+            <div class="view-tabs">
+                <Button Class="dock-split" Variant="ButtonVariant.Ghost" aria-pressed="@(_dockSplit.Value ? "true" : "false")" Disabled="@(!_canSplit.Value)" @onclick="ToggleDockSplit"><Icon Document="@(_dockSplit.Value ? DesktopIcons.Layers : DesktopIcons.PanelRight)" Size="@DesktopIcons.HintSize" /><text>@(_dockSplit.Value ? "切回单栏" : "分栏显示")</text></Button>
+                @if (Mobile)
+                {
+                    <Button Class="mobile-back" Variant="ButtonVariant.Ghost" @onclick="ToggleDock">返回会话</Button>
+                }
+                else
+                {
+                    <Button Class="dock-maximize" Variant="ButtonVariant.Ghost" aria-pressed="@(_dockMax.Value ? "true" : "false")" @onclick="ToggleDockMax"><Icon Document="@(_dockMax.Value ? DesktopIcons.Minimize2 : DesktopIcons.Maximize2)" Size="@DesktopIcons.HintSize" /><text>@(_dockMax.Value ? "还原右栏" : "最大化右栏")</text></Button>
+                }
+                <DropdownMenu Trigger="@ViewTrigger(true)" Items="@ViewMenu(true)" />
+            </div>
+            <WorkspaceDock LayoutModeChanged="SyncDockMode" Preferences="@Preferences" Mounted="MountDock" FileAction="FileAction" Desktop="@Desktop" Extensions="@Extensions" Model="@Model" />
+        </div>
+        </WorkspaceColumns>
+        @if (Active is { Slot: ReservedSlots.Overlay } overlay)
+        {
+            <Dialog @key="overlay.MountKey" Open="true" OpenChanged="OverlayOpenChanged">
+                <DialogContent CloseLabel="关闭" Class="dg-dialog extension-overlay">
+                    <DialogHeader>
+                        <DialogTitle>@overlay.Title</DialogTitle>
+                    </DialogHeader>
+                    <ExtensionView Panel="@overlay" Workspace="@Model.Workspace" SessionId="@(Model.Current?.Id)" />
+                </DialogContent>
+            </Dialog>
+        }
+    </div>
+    <ToastStack Store="@_notices" Position="@(Panel == 0 && Model.Current != null ? ToastPosition.BottomRight : ToastPosition.TopCenter)" />
+    @if (Panel != 0)
+    {
+        <ManagementPage NotificationOverride="@NotificationOverride" Notices="@_notices" StartMarket="@(Panel == 8)" BindTrace="BindTrace" StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
+    }
+    @if (_dropMessage.Value is { } dropMessage && !DropBlocked)
+    {
+        <div class="attachment-overlay">
+            <div class="drop-prompt">
+                <text>@dropMessage</text>
+            </div>
+        </div>
+    }
+    @if (_palette.Value)
+    {
+        <WorkspacePalette Entries="@PaletteEntries()" Close="@ClosePalette" RestoreFocus="@RestorePaletteFocus" />
+    }
+    @if (_feedbackSession is { } feedbackSession && feedbackSession == Model.Current)
+    {
+        <SessionFeedback Session="@feedbackSession" Model="@Model" Revision="@Revision" Close="@CloseFeedback" />
+    }
+    @if (_guide is { } guide)
+    {
+        <Dialog Open="true" OpenChanged="GuideChanged">
+            <DialogContent Class="dg-dialog" CloseLabel="关闭创建插件引导">
+                <DialogHeader>
+                    <DialogTitle>创建@(guide.Title)插件</DialogTitle>
+                    <DialogDescription>目标槽位 · @guide.Slot</DialogDescription>
+                </DialogHeader>
+                <text class="wrap">将默认智能体切换为创造模式。请在草稿里补充插件名称、要处理的数据和预期交互，确认后自行发送。</text>
+                <text class="wrap">@guide.Prompt</text>
+                <text class="wrap">@(Model.NeedsCreatorSession ? "将在新会话中填写草稿，原会话保持不变。" : "提示会追加到当前草稿，已有文字和附件都会保留。")</text>
+                <DialogFooter>
+                    <Button Class="plugin-guide-cancel" Variant="ButtonVariant.Ghost" @onclick="CloseGuide">取消</Button>
+                    <Button Class="plugin-guide-start" Disabled="@(!Model.CanPreparePlugin)" @onclick="PreparePlugin">@(Model.NeedsCreatorSession ? "新建创造会话" : "填入草稿")</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    }
+    @if (_editorRequest is { } request)
+    {
+        <Dialog Open="true" OpenChanged="EditorOpenChanged">
+            <DialogContent Class="dg-dialog" CloseLabel="关闭">
+                <DialogHeader>
+                    <DialogTitle>在编辑器中打开</DialogTitle>
+                    <DialogDescription>@(request.Relative.Length == 0 ? request.Workspace : request.Relative)</DialogDescription>
+                </DialogHeader>
+                @if (request.Apps.Count == 0)
+                {
+                    <text class="wrap">未检测到已安装的编辑器。请检查应用安装目录或 PATH。</text>
+                }
+                <div class="editor-choices">
+                    @foreach (var editor in request.Apps)
+                    {
+                        <Button @key="editor.Id" Class="editor-choice" Variant="ButtonVariant.Secondary" @onclick="() => ChooseEditor(editor)">@(editor.Id == Preferences.PreferredEditor ? editor.Label + " · 上次使用" : editor.Label)</Button>
+                    }
+                </div>
+                <DialogFooter>
+                    <Button Class="editor-cancel" Variant="ButtonVariant.Ghost" @onclick="CancelEditor">取消</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    }
+    @if (_renaming is { } targetId)
+    {
+        <Dialog Open="true" OpenChanged="RenameOpenChanged">
+            <DialogContent Class="dg-dialog" CloseLabel="关闭">
+                <DialogHeader>
+                    <DialogTitle>重命名会话</DialogTitle>
+                </DialogHeader>
+                <Input Id="session-title" aria-label="会话名称" Value="@_title.Value" ValueChanged="EditTitle" OnSubmit="_ => SaveTitle()" Placeholder="会话名称" />
+                <DialogFooter>
+                    <Button Class="session-cancel" Variant="ButtonVariant.Secondary" @onclick="CancelRename">取消</Button>
+                    <Button Class="session-save" Disabled="@(!Model.CanRenameSession(targetId) || Archived(targetId) || string.IsNullOrWhiteSpace(_title.Value))" @onclick="SaveTitle">保存</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    }
+    @if (_editPath is { } path)
+    {
+        <Dialog Open="true" OpenChanged="FolderOpenChanged">
+            <DialogContent Class="dg-dialog" CloseLabel="关闭">
+                <DialogHeader>
+                    <DialogTitle>@(_removing ? "从侧栏移除工作区" : "重命名工作区")</DialogTitle>
+                    <DialogDescription>@path</DialogDescription>
+                </DialogHeader>
+                @if (_removing)
+                {
+                    <text class="wrap">移除「@WorkspaceName(path)」后，会话将归入「未分组」。磁盘文件和会话记录都会保留。</text>
+                }
+                else
+                {
+                    <Input Id="workspace-title" aria-label="工作区显示名称" Value="@_workspaceTitle.Value" ValueChanged="SetWorkspaceTitle" OnSubmit="_ => ConfirmFolder()" Placeholder="工作区显示名称" />
+                }
+                @if (_sidebarError != null)
+                {
+                    <text class="wrap error" aria-live="polite">@_sidebarError</text>
+                }
+                <DialogFooter>
+                    <Button Class="folder-cancel" Variant="ButtonVariant.Secondary" @onclick="CancelFolder">取消</Button>
+                    <Button Class="folder-confirm" Variant="@(_removing ? ButtonVariant.Danger : ButtonVariant.Primary)" Disabled="@(!_removing && string.IsNullOrWhiteSpace(_workspaceTitle.Value))" @onclick="ConfirmFolder">@(_removing ? "确认移除" : "保存名称")</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    }
+</Div>
+
+<style>
+    .attachment-overlay { position: absolute; inset: 10px; z-index: 100; pointer-events: none; display: flex; align-items: center; justify-content: center; background-color: var(--arc-scrim); border: 2px dashed var(--arc-accent); border-radius: var(--arc-radius-surface); }
+    .drop-prompt { pointer-events: none; padding: 18px 26px; background-color: var(--arc-surface-raised); color: var(--arc-foreground); border-radius: var(--arc-radius-surface); font-weight: 600; }
+    .extension-main { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
+    .extension-bottom { max-height: 20%; overflow-y: auto; padding: 8px 14px; border-top: 1px solid var(--dg-border); }
+    .extension-overlay { max-width: min(760px, 92vw); max-height: 82vh; overflow-y: auto; }
+    .error { color: var(--arc-danger); }
+    .desktop-main { position: relative; display: flex; width: 100%; height: 100%; }
+    .admin-links { display: flex; gap: var(--dg-space-1); min-width: 0; }
+    .workspace { position: relative; display: flex; height: 100%; width: 100%; background-color: var(--dg-background); color: var(--dg-foreground); }
+    .sidebar { display: flex; flex-direction: column; gap: var(--dg-space-2); width: 100%; height: 100%; padding: var(--dg-space-2) var(--dg-space-3); overflow-y: auto; background-color: var(--dg-subtle); border-right: 1px solid var(--dg-border); }
+    .sidebar.sidebar-drawer { box-shadow: var(--arc-shadow-floating); border-right: 1px solid var(--arc-border-strong); }
+    .stack { display: flex; flex-direction: column; gap: var(--dg-space-2); min-width: 0; flex-shrink: 0; }
+    .sidebar-top { gap: var(--dg-space-2); }
+    .search-line { display: flex; align-items: center; gap: var(--dg-space-1); min-width: 0; }
+    .search-field { flex: 1; min-width: 0; }
+    .sidebar-filters { gap: var(--dg-space-2); padding: var(--dg-space-2); border: 1px solid var(--dg-border); border-radius: var(--dg-radius-control); background-color: var(--dg-surface); }
+    .sidebar-status { padding: 0 var(--dg-space-1); }
+    .editor-choices { display: flex; flex-direction: column; max-height: 300px; overflow-y: auto; gap: var(--dg-space-2); }
+    .recent-list { display: flex; flex-direction: column; gap: 2px; max-height: 132px; overflow-y: auto; min-width: 0; }
+    .workspace-group-wrap { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; max-width: 100%; }
+    .session-entry { display: flex; flex-direction: column; width: 100%; min-width: 0; max-width: 100%; }
+    .sidebar-menu-slot { display: flex; flex-direction: column; align-items: stretch; width: 100%; min-width: 0; max-width: 100%; }
+    .archived-menu-slot { flex: 1 1 0%; width: auto; min-width: 0; overflow: hidden; }
+    .group-chevron, .group-folder, .recent-folder-icon, .workspace-current-icon, .nav-icon, .filter-icon, .archived-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--dg-muted); }
+    .group-label { display: block; flex: 1 1 0%; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-muted); }
+    .group-count { flex-shrink: 0; padding: 0 var(--dg-space-1); font-size: var(--arc-type-xs); color: var(--dg-muted); font-variant-numeric: tabular-nums; }
+    .recent-folder-label { display: block; flex: 1 1 0%; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+    .nav-label, .recent-toggle-label, .filter-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+    .nav-shortcut { margin-left: auto; flex-shrink: 0; font-size: var(--arc-type-xs); color: var(--dg-muted); }
+    .session-list { flex: 1; width: 100%; min-width: 0; max-width: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px; }
+    .conversation { width: 100%; height: 100%; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .view-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding-right: var(--dg-space-3); }
+    .view-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-1); padding: 0 8px; }
+    .session-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dg-space-1); }
+    .nav-links.nav-row { flex-direction: row; }
+    .nav-links { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .workspace-tools { display: flex; align-items: center; gap: var(--dg-space-1); padding: 0 var(--dg-space-1) 0 var(--dg-space-2); min-height: var(--dg-control-height); min-width: 0; }
+    .section-heading { font-size: var(--arc-type-xs); font-weight: 600; color: var(--dg-muted); }
+    .workspace-current { display: flex; align-items: center; gap: var(--dg-space-2); min-height: var(--dg-action-height); padding: 0 var(--dg-space-2); border-radius: var(--dg-radius-control); min-width: 0; width: 100%; overflow: hidden; }
+    .workspace-current:hover { background-color: var(--arc-ghost-raised-hover); }
+    .workspace-path { display: block; flex: 1 1 0%; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--arc-type-xs); color: var(--arc-text-secondary); }
+    .archived-row { display: flex; align-items: center; gap: var(--dg-space-1); min-height: var(--dg-nav-height); padding: 0 var(--dg-space-1) 0 var(--dg-space-2); border-radius: var(--dg-radius-control); min-width: 0; width: 100%; }
+    .archived-row:hover { background-color: var(--arc-ghost-raised-hover); }
+    .archived-entry { display: flex; align-items: center; gap: var(--dg-space-2); min-width: 0; width: 100%; overflow: hidden; }
+    .archived-title { display: block; flex: 1 1 0%; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dg-body-size); color: var(--dg-muted); }
+    .session-snippet { padding: 0 var(--dg-space-2) var(--dg-space-1) var(--dg-space-6); }
+    .sidebar-empty { display: flex; align-items: center; padding: var(--dg-space-2) var(--dg-space-3); min-width: 0; }
+    .no-sessions { font-size: var(--arc-type-xs); }
+    .sidebar-addons { display: flex; flex-direction: column; gap: var(--dg-space-2); min-height: 0; max-height: 25%; overflow-y: auto; overflow-x: hidden; }
+    .sidebar-addons.addons-row { flex-direction: row; flex-wrap: wrap; }
+    .addons-row .sidebar-launcher { flex: 1 0 110px; }
+    .sidebar-extension, .sidebar-launcher { flex-shrink: 0; min-width: 0; width: 100%; }
+    .sidebar-footer { flex-shrink: 0; padding-top: var(--dg-space-2); border-top: 1px solid var(--dg-border); min-width: 0; }
+    .rail { align-items: center; padding: var(--dg-space-2) var(--dg-space-1); gap: var(--dg-space-1); }
+    .rail-brand { display: flex; align-items: center; justify-content: center; width: var(--dg-nav-height); height: var(--dg-nav-height); flex-shrink: 0; }
+    .rail-divider { width: var(--dg-space-5); height: 1px; background-color: var(--dg-border); margin: var(--dg-space-1) 0; flex-shrink: 0; }
+    .brand { display: flex; align-items: center; height: clamp(40px, calc(15vh - 32px), var(--dg-header-height)); gap: var(--dg-space-2); padding: 0 var(--dg-space-1); flex-shrink: 0; }
+    .brand-text { font-weight: 700; font-size: var(--arc-type-sm); }
+    .net { font-size: var(--arc-type-xs); color: var(--dg-background); background-color: var(--dg-foreground); border-radius: var(--dg-space-1); padding: 1px var(--dg-space-1); }
+    .toolbar { display: flex; align-items: center; gap: var(--dg-space-2); height: var(--dg-header-height); flex-shrink: 0; padding: 0 var(--dg-space-4); }
+    .fill { flex: 1; }
+    .caption { display: flex; flex-direction: column; min-width: 0; flex: 1; overflow: hidden; }
+    .caption-title, .caption-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .caption-title { font-weight: 600; }
+    .caption-status { font-size: var(--arc-type-xs); color: var(--dg-muted); }
+    .conversation-body { min-width: 0; width: 100%; flex: 1; display: flex; min-height: 0; }
+    .right-dock { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; border-left: 1px solid var(--dg-border); background-color: var(--dg-surface); }
+    .dock-hidden { display: none; }
+    .heading { font-size: var(--arc-type-lg); font-weight: 600; overflow-wrap: anywhere; }
+    .muted { color: var(--dg-muted); font-size: var(--arc-type-xs); overflow-wrap: anywhere; }
+    .wrap { overflow-wrap: anywhere; }
+
+</style>
+
+<style global>
+    #workspace-sidebar .nav-links.nav-row .sidebar-nav-item[data-slot="arc-button"] { flex: 1; width: auto; padding: 0 var(--dg-space-1); }
+    #workspace-sidebar .nav-links.nav-row .sidebar-nav-item[data-slot="arc-button"] > :first-child { justify-content: center; gap: var(--dg-space-1); }
+
+    #workspace-sidebar .sidebar-menu-slot > div,
+    #workspace-sidebar [data-slot="arc-context-menu-trigger"] {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+    }
+    #workspace-sidebar .sidebar-icon-btn[data-slot="arc-button"] {
+        width: var(--dg-control-height);
+        height: var(--dg-control-height);
+        min-height: var(--dg-control-height);
+        padding: 0;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+    #workspace-sidebar .sidebar-icon-btn[data-slot="arc-button"]:hover:not(:disabled) {
+        background-color: var(--arc-ghost-raised-hover);
+        color: var(--dg-foreground);
+    }
+    #workspace-sidebar .toggle-query[aria-expanded="true"][data-slot="arc-button"] {
+        background-color: var(--dg-bubble);
+        color: var(--dg-selected);
+    }
+    #workspace-sidebar.rail .rail-btn[data-slot="arc-button"] {
+        width: var(--dg-nav-height);
+        height: var(--dg-nav-height);
+        min-height: var(--dg-nav-height);
+        padding: 0;
+        justify-content: center;
+        flex-shrink: 0;
+        color: var(--arc-text-secondary);
+    }
+    #workspace-sidebar.rail .rail-btn[data-slot="arc-button"]:hover:not(:disabled) {
+        background-color: var(--arc-ghost-raised-hover);
+        color: var(--dg-foreground);
+    }
+    #workspace-sidebar .workspace-new[data-slot="arc-button"] {
+        display: flex;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        height: var(--dg-nav-height);
+        min-height: var(--dg-nav-height);
+        padding: 0 var(--dg-space-3);
+        align-items: center;
+        justify-content: flex-start;
+        overflow: hidden;
+        background-color: var(--dg-surface);
+        border-color: var(--dg-border);
+        color: var(--dg-foreground);
+        box-shadow: none;
+    }
+    #workspace-sidebar .workspace-new[data-slot="arc-button"]:hover:not(:disabled) {
+        background-color: var(--arc-ghost-raised-hover);
+        border-color: var(--arc-border-strong);
+        box-shadow: none;
+    }
+    #workspace-sidebar .workspace-new[data-slot="arc-button"] .nav-icon {
+        color: var(--dg-foreground);
+    }
+    #workspace-sidebar .nav-links .sidebar-nav-item[data-slot="arc-button"],
+    #workspace-sidebar .sidebar-footer .open-settings[data-slot="arc-button"],
+    #workspace-sidebar .extension-launch[data-slot="arc-button"] {
+        display: flex;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        height: clamp(var(--dg-control-height), calc(10vh - 20px), var(--dg-nav-height));
+        min-height: clamp(var(--dg-control-height), calc(10vh - 20px), var(--dg-nav-height));
+        padding: 0 var(--dg-space-2);
+        align-items: center;
+        justify-content: flex-start;
+        overflow: hidden;
+        color: var(--dg-foreground);
+        font-size: var(--dg-body-size);
+    }
+    #workspace-sidebar .nav-links .sidebar-nav-item[data-slot="arc-button"]:hover:not(:disabled),
+    #workspace-sidebar .sidebar-footer .open-settings[data-slot="arc-button"]:hover:not(:disabled),
+    #workspace-sidebar .recent-workspaces[data-slot="arc-button"]:hover:not(:disabled),
+    #workspace-sidebar .recent-folder[data-slot="arc-button"]:hover:not(:disabled),
+    #workspace-sidebar .workspace-group[data-slot="arc-button"]:hover:not(:disabled) {
+        background-color: var(--arc-ghost-raised-hover);
+        color: var(--dg-foreground);
+        box-shadow: none;
+    }
+    #workspace-sidebar .nav-links .sidebar-nav-item[data-slot="arc-button"]:hover:not(:disabled) .nav-icon,
+    #workspace-sidebar .sidebar-footer .open-settings[data-slot="arc-button"]:hover:not(:disabled) .nav-icon,
+    #workspace-sidebar .workspace-group[data-slot="arc-button"]:hover:not(:disabled) .group-label,
+    #workspace-sidebar .workspace-group[data-slot="arc-button"]:hover:not(:disabled) .group-chevron,
+    #workspace-sidebar .workspace-group[data-slot="arc-button"]:hover:not(:disabled) .group-folder,
+    #workspace-sidebar .recent-workspaces[data-slot="arc-button"]:hover:not(:disabled) .group-chevron,
+    #workspace-sidebar .recent-folder[data-slot="arc-button"]:hover:not(:disabled) .recent-folder-icon {
+        color: var(--dg-foreground);
+    }
+    #workspace-sidebar .workspace-group[data-slot="arc-button"],
+    #workspace-sidebar .recent-workspaces[data-slot="arc-button"],
+    #workspace-sidebar .recent-folder[data-slot="arc-button"] {
+        display: flex;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        height: var(--dg-action-height);
+        min-height: var(--dg-control-height);
+        padding: 0 var(--dg-space-2);
+        align-items: center;
+        justify-content: flex-start;
+        overflow: hidden;
+        font-size: var(--arc-type-xs);
+    }
+    #workspace-sidebar .workspace-new[data-slot="arc-button"] > :first-child,
+    #workspace-sidebar .nav-links .sidebar-nav-item[data-slot="arc-button"] > :first-child,
+    #workspace-sidebar .sidebar-footer .open-settings[data-slot="arc-button"] > :first-child,
+    #workspace-sidebar .extension-launch[data-slot="arc-button"] > :first-child {
+        display: flex;
+        flex: 1 1 0%;
+        align-items: center;
+        justify-content: flex-start;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        gap: var(--dg-space-2);
+    }
+    #workspace-sidebar .recent-workspaces[data-slot="arc-button"] .group-count {
+        margin-left: auto;
+    }
+    #workspace-sidebar .workspace-group[data-slot="arc-button"] > :first-child,
+    #workspace-sidebar .recent-workspaces[data-slot="arc-button"] > :first-child,
+    #workspace-sidebar .recent-folder[data-slot="arc-button"] > :first-child {
+        display: flex;
+        flex: 1 1 0%;
+        align-items: center;
+        justify-content: flex-start;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        gap: var(--dg-space-1);
+    }
+    #workspace-sidebar .sidebar-filters .sidebar-filter-btn[data-slot="arc-button"] {
+        display: flex;
+        width: 100%;
+        min-width: 0;
+        height: var(--dg-control-height);
+        min-height: var(--dg-control-height);
+        padding: 0 var(--dg-space-2);
+        font-size: var(--arc-type-xs);
+        align-items: center;
+        justify-content: flex-start;
+        overflow: hidden;
+    }
+    #workspace-sidebar .sidebar-filters .admin-links .sidebar-filter-btn[data-slot="arc-button"] {
+        flex: 1 1 0%;
+        width: auto;
+    }
+    #workspace-sidebar .sidebar-filters .sidebar-filter-btn[data-slot="arc-button"] > :first-child {
+        display: flex;
+        flex: 1 1 0%;
+        align-items: center;
+        justify-content: flex-start;
+        width: 100%;
+        min-width: 0;
+        overflow: hidden;
+        gap: var(--dg-space-1);
+    }
+    #workspace-sidebar .sidebar-filters .sidebar-filter-btn[data-slot="arc-button"]:hover:not(:disabled) {
+        background-color: var(--arc-ghost-raised-hover);
+        color: var(--dg-foreground);
+    }
+    #workspace-sidebar .workspace-new[data-slot="arc-button"]:disabled,
+    #workspace-sidebar .nav-links .sidebar-nav-item[data-slot="arc-button"]:disabled,
+    #workspace-sidebar.rail .rail-btn[data-slot="arc-button"]:disabled,
+    #workspace-sidebar .sidebar-icon-btn[data-slot="arc-button"]:disabled,
+    #workspace-sidebar .recent-folder[data-slot="arc-button"]:disabled {
+        color: var(--dg-muted);
+    }
+    #workspace-sidebar .archived-row .session-restore[data-slot="arc-button"] {
+        flex-shrink: 0;
+        height: var(--dg-control-height);
+        min-height: var(--dg-control-height);
+        padding: 0 var(--dg-space-2);
+        font-size: var(--arc-type-xs);
+        color: var(--dg-selected);
+    }
+    #workspace-sidebar .archived-row .session-restore[data-slot="arc-button"]:hover:not(:disabled) {
+        background-color: var(--dg-bubble);
+        color: var(--dg-selected);
+    }
+</style>
+
+@code {
+    public Func<DougongDesktop.App.Platform.IVoiceRecorder> CreateRecorder { get; init; } = () => new DougongDesktop.App.Platform.VoiceAudioRecorder();
+    public required ArcExtensionHost Extensions { get; init; }
+    private readonly State<string> _selectedPanel = new("");
+    private IEnumerable<ArcExtensionHost.Panel> Openable => Extensions.Panels.Where(p => p.Slot is ReservedSlots.Main or ReservedSlots.Overlay);
+    private IEnumerable<ArcExtensionHost.Panel> ConversationTabs => Openable.Where(p => p.Id.StartsWith("dsh:conversation.view:", StringComparison.Ordinal));
+    private bool HasSidebarAddons => Extensions.At(ReservedSlots.Sidebar).Any() || Launchers.Any();
+    private bool CompactNavigation => _filters.Value || Model.Query.Length > 0 || _undoArchive != null;
+    private IEnumerable<ArcExtensionHost.Panel> Launchers => Openable.Except(ConversationTabs);
+    private ArcExtensionHost.Panel? Active => Openable.FirstOrDefault(p => p.Id == _selectedPanel.Value);
+    private string ThreadClass => Active?.Slot == ReservedSlots.Main ? "dock-hidden" : "conversation-body";
+    private string? _previewId;
+    private ArcExtensionHost.Panel? ContextTab => ConversationTabs.FirstOrDefault(p =>
+        p.Id.StartsWith("dsh:conversation.view:dsh-context:", StringComparison.OrdinalIgnoreCase));
+
+    private void InspectMessage(string id)
+    {
+        if (ContextTab is not { } tab) return;
+        Show(tab.Id);
+        _previewId = id;
+    }
+
+    private void LocateMessage(string id)
+    {
+        if (Model.Current is not { } session || session.IndexOf(id) < 0) return;
+        ClosePanel();
+        session.Reading = new(id, 0, 2);
+        session.RevealItem = id;
+        Refresh();
+    }
+
+    private void Show(string id)
+    {
+        if (id.Length != 0) _renaming = null;
+        _previewId = null;
+        _selectedPanel.Value = id;
+    }
+    private void OverlayOpenChanged(bool open) { if (!open) ClosePanel(); }
+    private void ClosePanel() => Show("");
+    private void SelectSession(string id)
+    {
+        if (!Model.Connected || Model.Saving || Model.CanSave) return;
+        ClosePanel();
+        _drawer.Value = false;
+        Model.Open(id);
+    }
+    private ContextMenuTarget WorkspaceTarget => new(ContextMenuSurfaces.SidebarWorkspace, Model.Workspace, Model.Workspace, true);
+    private static ContextMenuTarget SessionTarget(SessionSummary session) =>
+        new(ContextMenuSurfaces.SidebarSession, session.Id, session.Title,
+            Metadata: new Dictionary<string, string> { ["workspace"] = session.Workspace });
+    public required ConversationWorkspace Model { get; init; }
+    public required DesktopPreferences Preferences { get; init; }
+    [State] private int _panel = 0;
+    private static readonly Dictionary<string, string> HiddenMain = new() { ["inert"] = "", ["aria-hidden"] = "true" };
+    private Dictionary<string, string>? MainAttributes => Panel == 0 ? null : HiddenMain;
+    private string MainStyle => Panel == 0 ? "display: flex" : "display: none";
+    private string? _settingsRoute;
+    private void Settings() => OpenSettings(null);
+    private void OpenSettings(string? route)
+    {
+        _settingsRoute = route;
+        ShowManagement(1);
+    }
+    private void Plugins() => ShowManagement(2);
+    private void SessionData() { ClosePanel(); ShowManagement(4); }
+    private void Deleted(string id)
+    {
+        if (Preferences.Pinned.Contains(id)) SetPinned(id, false);
+        if (_undoArchive == id) { _undoArchive = null; _notices.Dismiss("archive"); }
+        if (Archived(id)) SaveArchive(id, Preferences.ArchiveFilter);
+    }
+    private void OpenFleet() { ClosePanel(); ShowManagement(7); }
+    private ManagementPage? _management;
+    private void BindTrace(ManagementPage? page) => _management = page;
+    private void OpenTrajectory() { ClosePanel(); ShowManagement(6); }
+    private void Tasks() { ClosePanel(); ShowManagement(3); }
+    private void ShowContext() { Back(); ClosePanel(); OpenDock("context"); }
+    private Element? _managementOrigin;
+    private void ShowManagement(int page)
+    {
+        if (Panel == 0) _managementOrigin = _paletteOrigin ?? Root?.FocusManager.FocusedElement;
+        Panel = page;
+    }
+    private void Back()
+    {
+        Panel = 0;
+        var origin = _managementOrigin;
+        _managementOrigin = null;
+        Root?.RequestAfterLayout(() =>
+        {
+            if (!IsMounted || Panel != 0 || Model.Opening || Active != null || HasBlockingOverlay) return;
+            if (origin is { IsAttached: true, IsFocusable: true } && origin.GetBoundingClientRect().Width > 0 && origin.Focus()) return;
+            _composer?.FocusInput();
+        });
+    }
+    public Action? Reconnect { get; init; }
+    [State] private bool _dockVisible = false;
+    private readonly State<int> _revision = new(0);
+    private int Revision => _revision.Value;
+    private string WorkspaceClass { get { _ = Revision; return "workspace"; } }
+    private string DockClass => DockShown ? "right-dock" : "right-dock dock-hidden";
+    private string DockLabel => DockShown ? "隐藏右栏" : "显示右栏";
+    private string Status => Model.ModelName is { Length: > 0 } model && Model.Connected && !Model.Opening
+        ? $"{model} · {Model.Status}" : Model.Status;
+
+    protected override void OnMount()
+    {
+        _layoutHost = Root?.Host;
+        if (_layoutHost != null)
+        {
+            MeasureWorkspace(_layoutHost);
+            _layoutHost.FrameCompleted += MeasureWorkspace;
+        }
+        _sidebar.Value = Preferences.SidebarVisible;
+        DockVisible = Preferences.DockVisible;
+        _dockMax.Value = Preferences.DockMaximized;
+        RegisterContextMenus();
+        Extensions.Watch(Root?.Host, Preferences.PluginDirectory);
+        Mounted?.Invoke(this);
+        Root!.Input.PreviewKeyDown += OnShortcut;
+        Preferences.Changed += Refresh;
+        Model.Changed += Refresh;
+        Model.ManagementReply += NotifyBackground;
+        Model.CommandRequested += RunCommand;
+        Model.DockRequested += SelectDock;
+        Model.ComposerFocusRequested += FocusDraft;
+        Model.SessionDeleted += Deleted;
+        Extensions.Changed += UpdatePanels;
+    }
+    private void UpdatePanels()
+    {
+        if (Active is null) ClosePanel();
+        Refresh();
+    }
+    protected override void OnUnmount()
+    {
+        if (_layoutHost != null) _layoutHost.FrameCompleted -= MeasureWorkspace;
+        foreach (var handle in _builtIns) handle.Dispose();
+        _builtIns.Clear();
+        Extensions.Watch(null, null);
+        RemoveMenu();
+        Mounted?.Invoke(null);
+        Root!.Input.PreviewKeyDown -= OnShortcut;
+        Preferences.Changed -= Refresh;
+        Model.Changed -= Refresh;
+        Model.ManagementReply -= NotifyBackground;
+        Model.CommandRequested -= RunCommand;
+        Model.DockRequested -= SelectDock;
+        Model.ComposerFocusRequested -= FocusDraft;
+        Model.SessionDeleted -= Deleted;
+        Extensions.Changed -= UpdatePanels;
+    }
+    private void FocusDraft()
+    {
+        var target = Model.Current;
+        ClosePanel();
+        _dockMax.Value = false;
+        SaveVisibility();
+        Root?.RequestAfterLayout(() =>
+        {
+            if (IsMounted && Model.Current == target && Panel == 0) _composer?.FocusInput();
+        });
+    }
+    private void ShowDeliverables()
+    {
+        Model.CloseDiff();
+        OpenDock("changes");
+    }
+    private void RunCommand(string name, string argument)
+    {
+        switch (name)
+        {
+            case "new": NewSession(); break;
+            case "plugins": Plugins(); break;
+            case "settings": OpenSettings(argument); break;
+            case "export": SessionData(); break;
+            case "browser":
+                OpenDock("browser");
+                var target = Model.Current;
+                if (argument.Length > 0) Root?.RequestAfterLayout(() =>
+                {
+                    if (IsMounted && Model.Current == target && _dock?.Selected == "browser")
+                        _dock.Browser?.Open(argument);
+                });
+                break;
+        }
+    }
+    private void Refresh()
+    {
+        if (_guide is { } guide && (guide.Origin != Model.Current || guide.Workspace != Model.Workspace)) _guide = null;
+        if (_feedbackSession != Model.Current) _feedbackSession = null;
+        if (_dropTarget != Model.DraftTarget || !Model.CanEditTarget) _dropMessage.Value = null;
+        if (_renaming is { } id && (!Model.CanRenameSession(id) || Archived(id))) _renaming = null;
+        UpdateMenu();
+        _revision.Value = _revision.Peek() + 1;
+    }
+    private readonly State<bool> _dockMax = new(false);
+    private void SaveVisibility()
+    {
+        try { Preferences.SaveVisibility(_sidebar.Peek(), DockVisible, _dockMax.Peek()); }
+        catch (Exception ex) { CommandNotice("保存布局失败：" + ex.Message); }
+    }
+    private void ToggleDockMax()
+    {
+        _dockMax.Value = !_dockMax.Value;
+        SaveVisibility();
+    }
+    private void ToggleDock() => SetDock(!DockShown);
+    private void Retry() => Reconnect?.Invoke();
+
+    private readonly State<bool> _filters = new(false);
+    private void ToggleFilters()
+    {
+        _filters.Value = !_filters.Peek();
+        if (!_filters.Peek()) ClearSearch();
+        else Root?.RequestAfterLayout(RevealSelectedSession);
+    }
+
+    private void RevealSelectedSession()
+    {
+        if (!IsMounted || !_filters.Peek() || _results.Current is not { ScrollController: { } scroll } list) return;
+        var selected = SessionButtons(list).FirstOrDefault(button => button.GetAttribute("aria-current") == "page");
+        if (selected == null) return;
+        var viewport = list.GetBoundingClientRect();
+        var row = selected.GetBoundingClientRect();
+        var delta = row.Top < viewport.Top ? row.Top - viewport.Top : Math.Max(0, row.Bottom - viewport.Bottom);
+        if (Math.Abs(delta) > 0.5) _ = scroll.ScrollTo(0, scroll.OffsetY + delta, ScrollAnimation.Instant);
+    }
+
+    private readonly State<bool> _pickingWorkspace = new(false);
+
+    private async void PickWorkspace()
+    {
+        if (_pickingWorkspace.Peek() || Model.Opening || Model.Saving || Model.CanSave ||
+            Root?.Platform.Files is not { IsSupported: true } storage || Root.Host?.Dispatcher is not { } dispatcher) return;
+        _pickingWorkspace.Value = true;
+        string? folderPath = null;
+        string? error = null;
+        try
+        {
+            var folder = await storage.OpenFolderAsync(new AwAUI.Platform.FilePickerOptions { Title = "选择工作区目录" });
+            folderPath = folder?.Path;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { error = ex.Message; }
+        dispatcher.Post(() =>
+        {
+            if (!IsMounted) return;
+            _pickingWorkspace.Value = false;
+            if (error != null) CommandNotice("选择工作区失败：" + error);
+            else if (folderPath != null) SwitchWorkspace(folderPath);
+        });
+    }
+}

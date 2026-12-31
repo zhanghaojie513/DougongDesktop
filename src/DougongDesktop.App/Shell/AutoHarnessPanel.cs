@@ -10,7 +10,7 @@ using ArcInput = TKCode.Arc.Input;
 namespace DougongDesktop.App.Shell;
 
 /// <summary>
-/// Auto Harness 审阅与显式宿主激活门禁面板（SDK 0.3.0-alpha.3）：
+/// Auto Harness 审阅与显式宿主激活门禁面板（SDK 0.3.0-alpha.4）：
 /// 展示跨会话脱敏工单、已挂载可回收 <c>agent-plugin.v1</c> 插件、候选/活动能力包，
 /// 并通过显式人工审批理由触发 <c>HarnessHostActivationGate</c> 激活、回滚或演练登记。
 /// </summary>

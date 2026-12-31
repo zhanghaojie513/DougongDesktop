@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <ApplicationIcon>../../assets/brand/icons/dougong.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Build the local engine for FileEngineLocator without linking it into the UI. -->
+    <ProjectReference Condition="'$(PublishAot)' != 'true'" Include="../DougongDesktop.AgentHost/DougongDesktop.AgentHost.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="../DougongDesktop.Client/DougongDesktop.Client.csproj" />
+    <ProjectReference Include="../DougongDesktop.AwA/DougongDesktop.AwA.csproj" />
+    <PackageReference Include="AwAUI.WebView.Desktop" />
+    <PackageReference Include="AwAUI.WebView.MacOS" />
+    <PackageReference Include="AwAUI.WebView.Win32" />
+    <PackageReference Include="AwAUI.WebView.Linux" />
+    <PackageReference Include="AwAUI.Desktop.Windows" />
+    <PackageReference Include="AwAUI.Desktop.macOS" />
+    <PackageReference Include="AwAUI.Desktop.Linux" />
+    <PackageReference Include="AwAUI.DevTools" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <Content Include="$(IntermediateOutputPath)libDougongNotifications.dylib" Link="libDougongNotifications.dylib"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildMacNotifications" BeforeTargets="PrepareForBuild" Condition="$([MSBuild]::IsOSPlatform('OSX'))"
+          Inputs="../../native/notifications-macos/Notifications.m;$(MSBuildProjectFullPath)"
+          Outputs="$(IntermediateOutputPath)libDougongNotifications.dylib">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Exec Command="xcrun clang -dynamiclib -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 -fobjc-arc -fblocks -framework Foundation -framework UserNotifications -install_name @rpath/libDougongNotifications.dylib ../../native/notifications-macos/Notifications.m -o &quot;$(IntermediateOutputPath)libDougongNotifications.dylib&quot;" />
+  </Target>
+</Project>

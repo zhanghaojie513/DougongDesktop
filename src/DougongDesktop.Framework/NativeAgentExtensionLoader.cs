@@ -69,6 +69,14 @@ public sealed class NativeAgentExtensionLoader : IDisposable
         private readonly AssemblyDependencyResolver _resolver = new(assemblyPath);
         private readonly string? _assemblyDir = Path.GetDirectoryName(assemblyPath);
 
+        // Windows 的文件映射会阻止覆盖或卸载，旧会话仍持有插件时也要释放安装目录。
+        public Assembly LoadManagedPlugin(string path)
+        {
+            if (!OperatingSystem.IsWindows()) return LoadFromAssemblyPath(path);
+            using var stream = File.OpenRead(path);
+            return LoadFromStream(stream);
+        }
+
         protected override Assembly? Load(AssemblyName assemblyName)
         {
             // 共享契约程序集（Dougong.Agent / DougongDesktop.Framework / DougongDesktop.Ipc / Microsoft.Extensions.AI 等）
@@ -80,13 +88,13 @@ public sealed class NativeAgentExtensionLoader : IDisposable
 
             var resolved = _resolver.ResolveAssemblyToPath(assemblyName);
             if (resolved is not null && File.Exists(resolved))
-                return LoadFromAssemblyPath(resolved);
+                return LoadManagedPlugin(resolved);
 
             if (!string.IsNullOrEmpty(_assemblyDir) && !string.IsNullOrEmpty(assemblyName.Name))
             {
                 var sibling = Path.Combine(_assemblyDir, assemblyName.Name + ".dll");
                 if (File.Exists(sibling))
-                    return LoadFromAssemblyPath(sibling);
+                    return LoadManagedPlugin(sibling);
             }
 
             return null;
@@ -335,7 +343,7 @@ public sealed class NativeAgentExtensionLoader : IDisposable
             Assembly assembly;
             try
             {
-                assembly = context.LoadFromAssemblyPath(assemblyPath);
+                assembly = context.LoadManagedPlugin(assemblyPath);
             }
             catch (BadImageFormatException)
             {

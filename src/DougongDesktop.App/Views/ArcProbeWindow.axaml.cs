@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using TKCode.Arc;
+using DougongDesktop.Presentation;
 
 namespace DougongDesktop.App.Views;
 
@@ -21,8 +22,11 @@ public sealed partial class ArcProbeWindow : Window
 {
     private readonly Markdown _markdown;
     private readonly Table _table;
-    private int _streamChunk;
-    private string _streamBuffer = string.Empty;
+    private readonly ArcProbeViewModel _viewModel = new();
+    private readonly Avalonia.Threading.DispatcherTimer _streamTimer = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(100),
+    };
 
     public ArcProbeWindow()
     {
@@ -31,19 +35,18 @@ public sealed partial class ArcProbeWindow : Window
         _markdown = this.FindControl<Markdown>("StreamingMarkdown")!;
         _table = this.FindControl<Table>("ProbeTable")!;
 
-        // 初始给一段静态内容，验证渲染本身。
-        _markdown.Text = """
-            ## 静态渲染验证
-
-            如果这段文字有样式（标题层级、正文行高），说明 `Markdown` 工作正常。
-
-            - 列表项一
-            - 列表项二
-
-            ```csharp
-            var kernel = new DougongKernel();
-            ```
-            """;
+        DataContext = _viewModel;
+        _markdown.Text = _viewModel.Markdown;
+        _viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(_viewModel.Markdown)) _markdown.Text = _viewModel.Markdown;
+        };
+        _streamTimer.Tick += (_, _) =>
+        {
+            _viewModel.AppendNextChunk();
+            if (!_viewModel.IsStreaming) _streamTimer.Stop();
+        };
+        Closed += (_, _) => _streamTimer.Stop();
 
         BuildProbeRows();
 
@@ -72,50 +75,16 @@ public sealed partial class ArcProbeWindow : Window
     /// </remarks>
     private void OnStartStream(object? sender, RoutedEventArgs e)
     {
-        _streamChunk = 0;
-        _streamBuffer = string.Empty;
-        _markdown.Text = string.Empty;
-
-        var chunks = new[]
-        {
-            "# 流式验证\n\n",
-            "这段文字是**逐段追加**的，不是一次性渲染。\n\n",
-            "第 3 段：如果前一段没有消失，说明追加正确。\n\n",
-            "- 列表一\n",
-            "- 列表二\n\n",
-            "```csharp\n",
-            "Console.WriteLine(\"done\");\n",
-            "```\n",
-        };
-
-        // 用定时器模拟流式节奏：100ms 一段。
-        var timer = new Avalonia.Threading.DispatcherTimer
-        {
-            Interval = TimeSpan.FromMilliseconds(100),
-        };
-
-        timer.Tick += (_, _) =>
-        {
-            if (_streamChunk >= chunks.Length)
-            {
-                timer.Stop();
-                return;
-            }
-
-            _streamBuffer += chunks[_streamChunk++];
-            _markdown.Text = _streamBuffer;
-
-            if (_streamChunk >= chunks.Length)
-            {
-                timer.Stop();
-            }
-        };
-
-        timer.Start();
+        _streamTimer.Stop();
+        _viewModel.StartStream();
+        _streamTimer.Start();
     }
 
-    // 独立 Markdown 没有 Complete 语义（那是给消息流用的）；此处保留按钮作对照，不做动作。
-    private void OnCompleteStream(object? sender, RoutedEventArgs e) { /* 独立 Markdown 无 Complete 语义 */ }
+    private void OnCompleteStream(object? sender, RoutedEventArgs e)
+    {
+        _streamTimer.Stop();
+        _viewModel.CompleteStream();
+    }
 
     private void OnLightTheme(object? sender, RoutedEventArgs e) =>
         ArcTheme.Apply(t => t.Appearance(ArcAppearance.Light));
@@ -218,14 +187,12 @@ public sealed partial class ArcProbeWindow : Window
 
     private void BuildProbeRows()
     {
-        var rows = new List<Dictionary<string, object>>
+        _table.ItemsSource = ArcProbeViewModel.Plugins.Select(plugin => new Dictionary<string, object>
         {
-            new() { ["Name"] = "dougong.store", ["Version"] = "1.0.0", ["State"] = "Active" },
-            new() { ["Name"] = "dougong.tools", ["Version"] = "1.0.0", ["State"] = "Active" },
-            new() { ["Name"] = "vendor.pet", ["Version"] = "0.2.1", ["State"] = "Stopped" },
-        };
-
-        _table.ItemsSource = rows;
+            ["Name"] = plugin.Name,
+            ["Version"] = plugin.Version,
+            ["State"] = plugin.State,
+        }).ToArray();
         _table.RowKeySelector = row => ((Dictionary<string, object>)row!)["Name"];
         _table.EmptyMessage = "还没有安装任何插件";
     }

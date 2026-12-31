@@ -18,6 +18,7 @@ public sealed class TaskHandoffService(ProjectDecisionService decisions, string 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private TaskHandoffStore? _store;
     private bool _disposed;
+    internal Func<string, SessionRuntime?>? FindLiveSource { get; set; }
 
     internal Task<TaskHandoffStore> GetStoreAsync(CancellationToken ct) => StoreAsync(ct);
 
@@ -48,8 +49,7 @@ public sealed class TaskHandoffService(ProjectDecisionService decisions, string 
             {
                 case "list": break;
                 case "prepare":
-                    var sourcePath = SourcePath(command.Workspace, command.SourceSessionId);
-                    var draft = await TaskHandoffDraftBuilder.FromSessionFileAsync(command.SourceSessionId!, sourcePath, ct).ConfigureAwait(false);
+                    var draft = await ReadSourceAsync(command.Workspace, command.SourceSessionId, ct).ConfigureAwait(false);
                     result = await store.SaveDraftAsync(command.Workspace, "handoff-" + Guid.NewGuid().ToString("N"), 0,
                         draft, await TaskHandoffWorkspace.CaptureAsync(command.Workspace, cancellationToken: ct).ConfigureAwait(false), ct).ConfigureAwait(false);
                     break;
@@ -129,10 +129,33 @@ public sealed class TaskHandoffService(ProjectDecisionService decisions, string 
         return file;
     }
 
+    private async Task<TaskHandoffContent> ReadSourceAsync(string workspace, string? sessionId, CancellationToken ct)
+    {
+        var source = SourcePath(workspace, sessionId);
+        if (FindLiveSource?.Invoke(sessionId!) is not { } live)
+            return await TaskHandoffDraftBuilder.FromSessionFileAsync(sessionId!, source, ct).ConfigureAwait(false);
+
+        // The live store holds an exclusive lease. Give the SDK parser a private, committed snapshot.
+        if (live.SessionId != sessionId) throw new InvalidOperationException("交接源会话不匹配。");
+        var directory = Directory.CreateTempSubdirectory("dg-handoff-");
+        var snapshot = Path.Combine(directory.FullName, "source.jsonl");
+        try
+        {
+            await using (var output = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 65536, FileOptions.Asynchronous))
+                await live.CopyCommittedAsync(output, ct).ConfigureAwait(false);
+            return await TaskHandoffDraftBuilder.FromSessionFileAsync(live.SessionId, snapshot, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            File.Delete(snapshot);
+            directory.Delete();
+        }
+    }
+
     private async Task VerifyChecksAsync(string workspace, TaskHandoffContent content, CancellationToken ct)
     {
-        var observed = await TaskHandoffDraftBuilder.FromSessionFileAsync(content.SourceSessionId,
-            SourcePath(workspace, content.SourceSessionId), ct).ConfigureAwait(false);
+        var observed = await ReadSourceAsync(workspace, content.SourceSessionId, ct).ConfigureAwait(false);
         foreach (var check in content.Checks.Where(c => c.Status is HandoffCheckStatus.Passed or HandoffCheckStatus.Failed))
         {
             if (!observed.Checks.Any(c => c.Command == check.Command && c.Status == check.Status
@@ -152,8 +175,7 @@ public sealed class TaskHandoffService(ProjectDecisionService decisions, string 
         var warnings = report.Warnings.ToList();
         try
         {
-            var source = await TaskHandoffDraftBuilder.FromSessionFileAsync(handoff.Content.SourceSessionId,
-                SourcePath(handoff.Workspace, handoff.Content.SourceSessionId), ct).ConfigureAwait(false);
+            var source = await ReadSourceAsync(handoff.Workspace, handoff.Content.SourceSessionId, ct).ConfigureAwait(false);
             foreach (var check in handoff.Content.Checks.Where(c => c.Evidence is not null))
                 if (!source.Checks.Any(c => c.Command == check.Command && c.Status == check.Status && c.Evidence == check.Evidence))
                     warnings.Add("历史检查来源已不可复核：" + check.Command);

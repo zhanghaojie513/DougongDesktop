@@ -276,6 +276,11 @@ public static class Program
             if (name.StartsWith("DougongDesktop.", StringComparison.OrdinalIgnoreCase))
                 continue;
 
+            // 开启 <IsAotCompatible>true</IsAotCompatible> 时由 .NET SDK 自动注入的纯编译期 AOT/裁剪分析器，
+            // 不进入运行期依赖图，用于编译期守住 IPC 源生成零反射约束。
+            if (string.Equals(name, "Microsoft.NET.ILLink.Tasks", StringComparison.OrdinalIgnoreCase))
+                continue;
+
             var isEngine = name.StartsWith("Dougong.", StringComparison.OrdinalIgnoreCase);
 
             // 判失败的理由要分开写：引擎包是"越界"，其它包是"未登记"。

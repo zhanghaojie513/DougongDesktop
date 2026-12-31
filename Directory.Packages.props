@@ -4,6 +4,35 @@
        Avalonia 12.2.1：TKCode.Arc 1.3.4 的依赖是 `Avalonia [12.2.1, 13.0.0)`，
        低于 12.2.1 会 NU1605。Arc 与 Avalonia 版本必须成对升级，不能只升一边。 -->
   <ItemGroup>
+    <PackageVersion Include="SDL3-CS" Version="3.4.2" />
+    <PackageVersion Include="SDL3-CS.Native" Version="3.4.2" />
+    <PackageVersion Include="AwAUI.Arc.Chat" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.Arc.Dock" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.Arc.Terminal" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.Arc.Editor.Controls" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.WebView" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.WebView.Desktop" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.WebView.MacOS" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.WebView.Win32" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.WebView.Linux" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.Icons.Lucide" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.UI" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.Desktop.Windows" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.Desktop.macOS" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.Desktop.Linux" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.Mvvm" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.Headless" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.Render" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.DevTools" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.Markup" Version="0.4.0" />
+    <PackageVersion Include="AwAUI.Arc.Primitives" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.Arc.Tables" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.Arc.Highlighting" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.Arc.Markdown" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.Arc.StreamMark.Mermaid" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.Arc.Special.Ai.Agents" Version="0.4.1" />
+    <PackageVersion Include="AwAUI.Arc.Special.Ai.Ops" Version="0.4.1" />
+
     <PackageVersion Include="Avalonia" Version="12.2.1" />
     <PackageVersion Include="Avalonia.Desktop" Version="12.2.1" />
     <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.2.1" />
@@ -43,16 +72,16 @@
 
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0" />
 
-    <!-- Dougong SDK：直接从 nuget.org 公开源引用 0.3.0-alpha.3。
+    <!-- Dougong SDK：直接从 nuget.org 公开源引用 0.3.0-alpha.4。
          版本写死，与 SDK 仓库的发布节奏解耦——
          升级时只改这里一行，而不是跟着 SDK 的 main 分支漂。 -->
     <!-- Dougong.HostProtocol 曾经在这里。契约搬进 DougongDesktop.Ipc 之后
          已无工程引用它——本仓库的线上格式由 Contract.cs 自持。
          若将来又需要它（比如换回 SDK 的 ProtocolMapping），记得连版本一起加回。 -->
-    <PackageVersion Include="Dougong.Agent" Version="0.3.0-alpha.3" />
-    <PackageVersion Include="Dougong.Ai" Version="0.3.0-alpha.3" />
-    <PackageVersion Include="Dougong.Evolution" Version="0.3.0-alpha.3" />
-    <PackageVersion Include="Dougong.Hosting" Version="0.3.0-alpha.3" />
+    <PackageVersion Include="Dougong.Agent" Version="0.3.0-alpha.4" />
+    <PackageVersion Include="Dougong.Ai" Version="0.3.0-alpha.4" />
+    <PackageVersion Include="Dougong.Evolution" Version="0.3.0-alpha.4" />
+    <PackageVersion Include="Dougong.Hosting" Version="0.3.0-alpha.4" />
   </ItemGroup>
 
   <!-- Explicit local integration override; declared dependency versions above remain unchanged. -->

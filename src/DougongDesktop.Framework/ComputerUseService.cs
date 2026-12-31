@@ -33,7 +33,7 @@ public sealed class ComputerUseService : IAsyncDisposable
     private readonly string _authStorePath;
     private readonly SemaphoreSlim _rpcGate = new(1, 1);
     private readonly object _authSync = new();
-    private readonly Dictionary<string, CuaAppAuthorizationInfo> _persistentAuths = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, CuaAppAuthorizationInfo> _persistentAuths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> _sessionAuths = new(StringComparer.Ordinal);
     private Process? _helperProcess;
     private int _nextRpcId;
@@ -75,8 +75,10 @@ public sealed class ComputerUseService : IAsyncDisposable
         {
             if (persistent)
             {
-                _persistentAuths[cleanId] = new CuaAppAuthorizationInfo(cleanId, cleanName, "always", DateTimeOffset.UtcNow);
-                SavePersistentAuthorizationsLocked();
+                SavePersistentAuthorizationsLocked(new(_persistentAuths, _persistentAuths.Comparer)
+                {
+                    [cleanId] = new CuaAppAuthorizationInfo(cleanId, cleanName, "always", DateTimeOffset.UtcNow)
+                });
             }
             else if (!string.IsNullOrWhiteSpace(sessionId))
             {
@@ -96,11 +98,14 @@ public sealed class ComputerUseService : IAsyncDisposable
         var cleanId = bundleId.Trim();
         lock (_authSync)
         {
-            var changed = _persistentAuths.Remove(cleanId);
+            if (_persistentAuths.ContainsKey(cleanId))
+            {
+                var updated = new Dictionary<string, CuaAppAuthorizationInfo>(_persistentAuths, _persistentAuths.Comparer);
+                updated.Remove(cleanId);
+                SavePersistentAuthorizationsLocked(updated);
+            }
             foreach (var set in _sessionAuths.Values)
                 set.Remove(cleanId);
-            if (changed)
-                SavePersistentAuthorizationsLocked();
         }
     }
 
@@ -124,7 +129,7 @@ public sealed class ComputerUseService : IAsyncDisposable
     }
 
     /// <summary>只读检查系统权限与 Helper 就绪状态（绝不主动弹出系统授权对话框）。</summary>
-    public async Task<CuaStatusEvent> GetStatusAsync(long sequence, string? requestId = null, CancellationToken ct = default)
+    public async Task<CuaStatusEvent> GetStatusAsync(long sequence, string? requestId = null, CancellationToken ct = default, bool includeRunningApps = false)
     {
         if (!OperatingSystem.IsMacOS())
         {
@@ -168,6 +173,7 @@ public sealed class ComputerUseService : IAsyncDisposable
                 Supported = true,
                 Platform = "macos",
                 HelperReady = true,
+                RunningApps = includeRunningApps ? await RunningAppsAsync(ct).ConfigureAwait(false) : [],
                 HelperBundlePath = bundlePath,
                 AccessibilityGranted = ax,
                 ScreenRecordingGranted = sr,
@@ -192,15 +198,24 @@ public sealed class ComputerUseService : IAsyncDisposable
 
     public async Task<CuaStatusEvent> OpenPrivacySettingsAsync(string pane, long sequence, string? requestId = null, CancellationToken ct = default)
     {
-        if (OperatingSystem.IsMacOS())
-        {
-            try
-            {
-                _ = await InvokeRpcAsync("open_privacy_settings", new { pane }, ct).ConfigureAwait(false);
-            }
-            catch { }
-        }
+        if (pane is not ("accessibility" or "screen_recording"))
+            throw new ArgumentException("未知的隐私设置面板。", nameof(pane));
+        var result = await InvokeRpcAsync("open_privacy_settings", new { pane }, ct).ConfigureAwait(false);
+        if (!result.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
+            throw new InvalidOperationException("无法打开系统设置，请手动进入“隐私与安全性”。");
         return await GetStatusAsync(sequence, requestId, ct).ConfigureAwait(false);
+    }
+
+    private async Task<CuaRunningAppInfo[]> RunningAppsAsync(CancellationToken ct)
+    {
+        var result = await InvokeRpcAsync("list_apps", new { }, ct).ConfigureAwait(false);
+        return result.GetProperty("apps").EnumerateArray()
+            .Select(app => new CuaRunningAppInfo(app.GetProperty("bundleId").GetString() ?? "",
+                app.GetProperty("name").GetString() ?? ""))
+            .Where(app => !string.IsNullOrWhiteSpace(app.BundleId) && !IsBlockedBundleId(app.BundleId))
+            .DistinctBy(app => app.BundleId, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(app => app.AppName, StringComparer.CurrentCultureIgnoreCase)
+            .ToArray();
     }
 
     public async Task<JsonElement> InvokeRpcAsync(string method, object? @params, CancellationToken ct = default)
@@ -408,16 +423,19 @@ public sealed class ComputerUseService : IAsyncDisposable
         catch { }
     }
 
-    private void SavePersistentAuthorizationsLocked()
+    private void SavePersistentAuthorizationsLocked(Dictionary<string, CuaAppAuthorizationInfo> updated)
     {
+        var temp = _authStorePath + "." + Guid.NewGuid().ToString("N");
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_authStorePath)!);
-            var json = JsonSerializer.Serialize(_persistentAuths.Values.ToArray(),
+            var json = JsonSerializer.Serialize(updated.Values.ToArray(),
                 new JsonSerializerOptions(DesktopProtocol.Json) { WriteIndented = true });
-            File.WriteAllText(_authStorePath, json, Utf8NoBom);
+            File.WriteAllText(temp, json, Utf8NoBom);
+            File.Move(temp, _authStorePath, overwrite: true);
+            _persistentAuths = updated;
         }
-        catch { }
+        finally { File.Delete(temp); }
     }
 
     public ValueTask DisposeAsync()
