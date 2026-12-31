@@ -50,7 +50,7 @@ internal static class Program
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dougong-desktop", "ui.json"),
             Environment.GetEnvironmentVariable("DOUGONG_UI_PLUGINS"),
             Environment.GetEnvironmentVariable("DOUGONG_PLUGIN_FEED"));
-        var app = new AwAApplication { Preferences = preferences, TaskContext = contextModel, Workspace = workspace, Reconnect = connection is null ? null : connection.Retry };
+        var app = new AwAApplication { NotificationOverride = OperatingSystem.IsMacOS() ? new MacNotifications() : null, Preferences = preferences, TaskContext = contextModel, Workspace = workspace, Reconnect = connection is null ? null : connection.Retry };
         var openDevTools = args.Contains("--devtools");
         var primaryConfigured = false;
         using var builder = AwAppBuilder.Create()

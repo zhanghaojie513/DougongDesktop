@@ -164,6 +164,17 @@ sealed class ProbeApp(string hostUrl, string fixture, DesktopPreferences setting
                                 """).WaitAsync(TimeSpan.FromSeconds(3));
                             if (!body.Succeeded || body.JsonResult != "true")
                                 throw new InvalidOperationException($" Body not visible: {body.ErrorMessage ?? body.JsonResult}");
+                            if (OperatingSystem.IsMacOS())
+                            {
+                                // The native callbacks outlive the initiating stack frame. Exercise concurrent
+                                // requests without prompting for permission or posting any notifications.
+                                var service = new MacNotifications();
+                                var permissions = await Task.WhenAll(Enumerable.Range(0, 12)
+                                    .Select(_ => service.GetPermissionAsync())).WaitAsync(TimeSpan.FromSeconds(12));
+                                if (permissions.Contains(NotificationPermission.Unsupported))
+                                    throw new InvalidOperationException("Native notification query failed");
+                                Console.WriteLine("PASS concurrent macOS notification permission queries");
+                            }
                             dispatcher.Post(() =>
                             {
                                 Console.WriteLine("PASS native Dock browser stop, redirect, title, back, forward and visible body");

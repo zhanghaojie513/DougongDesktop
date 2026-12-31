@@ -365,7 +365,7 @@
     <ToastStack Store="@_notices" Position="@(Panel == 0 && Model.Current != null ? ToastPosition.BottomRight : ToastPosition.TopCenter)" />
     @if (Panel != 0)
     {
-        <ManagementPage Notices="@_notices" StartMarket="@(Panel == 8)" BindTrace="BindTrace" StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
+        <ManagementPage NotificationOverride="@NotificationOverride" Notices="@_notices" StartMarket="@(Panel == 8)" BindTrace="BindTrace" StartFleet="@(Panel == 7)" StartTrajectory="@(Panel == 6)" Desktop="@Desktop" SettingsRoute="@_settingsRoute" StartAutomation="@(Panel == 5)" Extensions="@Extensions" Model="@Model" Preferences="@Preferences" Plugins="@(Panel == 2)" Tasks="@(Panel == 3)" Sessions="@(Panel == 4)" ShowContext="@ShowContext" Close="@Back" />
     }
     @if (_dropMessage.Value is { } dropMessage && !DropBlocked)
     {

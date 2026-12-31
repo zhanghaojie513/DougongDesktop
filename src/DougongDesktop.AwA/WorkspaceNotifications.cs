@@ -6,6 +6,7 @@ namespace DougongDesktop.AwAFrontend;
 
 public partial class ConversationWorkspacePage
 {
+    public NotificationService? NotificationOverride { get; set; }
     private readonly Queue<(string Kind, string Session, string Id)> _recentNotifications = new();
 
     private void NotifyBackground(ServerEvent message)
@@ -28,7 +29,7 @@ public partial class ConversationWorkspacePage
         if (_recentNotifications.Count > 256) _recentNotifications.Dequeue();
 
         var host = Root?.Host;
-        if (host?.Dispatcher is not { } dispatcher || !ShouldNotify() || host.Window.Notifications is not { } service) return;
+        if (host?.Dispatcher is not { } dispatcher || !ShouldNotify() || (NotificationOverride ?? host.Window.Notifications) is not { } service) return;
         _ = DeliverAsync();
 
         bool ShouldNotify() => IsMounted && Model.Connected && Preferences.NotificationsEnabled && !host.Window.IsActive;
@@ -53,6 +54,7 @@ public partial class ConversationWorkspacePage
 
 public sealed partial class ManagementPage
 {
+    public NotificationService? NotificationOverride { get; set; }
     private NotificationPermission? _permission;
 
     private void NotificationSettings(List<Node> content)
@@ -87,7 +89,7 @@ public sealed partial class ManagementPage
     {
         if (Busy) return;
         var host = Root?.Host;
-        if (host?.Window.Notifications is not { } service || host.Dispatcher is not { } dispatcher)
+        if (host?.Dispatcher is not { } dispatcher || (NotificationOverride ?? host.Window.Notifications) is not { } service)
         {
             _permission = NotificationPermission.Unsupported;
             Status("");
