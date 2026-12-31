@@ -249,7 +249,7 @@ public sealed partial class DshContextView
             };
         }
 
-        var target = rows.Find(r => r.Id == PreviewId);
+        var target = rows.Find(r => r.Id == _previewId);
         var previewHeader = new List<Node>
         {
             new Icon { Document = DesktopIcons.MessageSquare, Size = DesktopIcons.HintSize },

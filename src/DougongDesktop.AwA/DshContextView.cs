@@ -22,6 +22,7 @@ public sealed partial class DshContextView : Component
     private bool _running, _connected, _queued;
     private string? _pending;
     private string? _error;
+    private string? _previewId;
     private readonly Dictionary<string, Stat> _stats = new(StringComparer.Ordinal);
     private sealed record Stat(long? Turns, long? Steps, long? Tokens)
     {
@@ -31,6 +32,7 @@ public sealed partial class DshContextView : Component
 
     protected override void OnMount()
     {
+        _previewId = PreviewId;
         Model.ManagementReply += Receive;
         Model.Changed += Changed;
         Changed();
@@ -51,6 +53,7 @@ public sealed partial class DshContextView : Component
     {
         var next = (DshContextView)other;
         Client = next.Client;
+        if (PreviewId != next.PreviewId) _previewId = next.PreviewId;
         PreviewId = next.PreviewId;
         Locate = next.Locate;
     }
@@ -68,7 +71,7 @@ public sealed partial class DshContextView : Component
             _queued = false;
             _error = null;
             if (_workspace != Model.Workspace) _stats.Clear();
-            if (_session != null) PreviewId = null;
+            if (_session != null) _previewId = null;
             _limit = PageSize;
         }
         _session = active;
@@ -381,6 +384,7 @@ public sealed partial class DshContextView : Component
                     {
                         new Button
                         {
+                            Key = $"open:{session.Id}",
                             Class = "snapshot-open",
                             Variant = isCurrent ? ButtonVariant.Secondary : ButtonVariant.Ghost,
                             Size = ControlSize.Small,
@@ -389,7 +393,7 @@ public sealed partial class DshContextView : Component
                             OnClick = _ => Model.Open(session.Id),
                             Children =
                             [
-                                new Icon { Document = DesktopIcons.MessageSquare, Size = DesktopIcons.HintSize },
+                                new Icon { Key = $"icon:{session.Id}", Document = DesktopIcons.MessageSquare, Size = DesktopIcons.HintSize },
                                 new Text(session.Title)
                             ]
                         }

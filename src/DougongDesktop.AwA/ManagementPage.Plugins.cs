@@ -211,8 +211,9 @@ public sealed partial class ManagementPage
         }
         if (bundle.Error is { } issue)
             lines.Add(new Alert { Tone = AlertTone.Danger, Title = "加载异常", Description = issue });
+        var diagIdx = 0;
         foreach (var row in bundle.Rows.Where(x => x.Diagnostic is not null))
-            lines.Add(new Alert { Tone = AlertTone.Warning, Description = $"{row.ModuleName} · {row.Diagnostic}" });
+            lines.Add(new Alert { Key = $"{bundle.Name}:diag:{diagIdx++}", Tone = AlertTone.Warning, Description = $"{row.ModuleName} · {row.Diagnostic}" });
 
         var card = PluginCard(
             bundle.Title ?? bundle.Name,
@@ -469,7 +470,7 @@ public sealed partial class ManagementPage
                 if (!string.IsNullOrWhiteSpace(index.Description))
                     idxLines.Add(Note(index.Description));
                 if (!string.IsNullOrWhiteSpace(index.Error))
-                    idxLines.Add(new Alert { Tone = AlertTone.Danger, Description = index.Error });
+                    idxLines.Add(new Alert { Key = $"idx-err:{index.Url}", Tone = AlertTone.Danger, Description = index.Error });
                 idxLines.Add(Row(
                     IconBtn(DesktopIcons.Search, "搜索", () => Search(index.Url), "search-index", primary: indexes.Count == 1, disabled: Busy),
                     IconBtn(DesktopIcons.RefreshCw, "刷新索引", () => Search(index.Url, 0, refresh: true), disabled: Busy),
