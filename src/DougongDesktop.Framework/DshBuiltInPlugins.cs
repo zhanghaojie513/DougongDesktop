@@ -3443,6 +3443,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
     private readonly object _execStateLock = new();
     private CancellationTokenSource? _activeExecCts;
     private int _activeExecId;
+    private (string Session, string Turn)? _activeDecisionScope;
     private int _activeToolCalls;
     private readonly System.Collections.Concurrent.ConcurrentBag<string> _activeToolsUsed = [];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Task, byte> _inFlightCallbacks = new();
@@ -3598,6 +3599,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
             lock (_execStateLock)
             {
                 _activeExecId = id;
+                _activeDecisionScope = SessionRuntime.CurrentDecisionScope;
                 _activeExecCts = execCts;
             }
             Interlocked.Exchange(ref _activeToolCalls, 0);
@@ -3697,6 +3699,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
             lock (_execStateLock)
             {
                 _activeExecId = 0;
+                _activeDecisionScope = null;
                 _activeExecCts = null;
             }
             execCts?.Dispose();
@@ -3784,11 +3787,13 @@ public sealed class PtcExecutorSession : IAsyncDisposable
             }
 
             // 绑定单次执行上下文令牌与执行号：已结束或超时的脚本回调立刻被拒绝且绝不污染后续统计
+            (string Session, string Turn)? scope;
             int currentExecId;
             CancellationToken execToken;
             lock (_execStateLock)
             {
                 currentExecId = _activeExecId;
+                scope = _activeDecisionScope;
                 execToken = _activeExecCts?.Token ?? CancellationToken.None;
             }
 
@@ -3850,7 +3855,7 @@ public sealed class PtcExecutorSession : IAsyncDisposable
             Interlocked.Increment(ref _activeToolCalls);
             _activeToolsUsed.Add(toolName);
 
-            var outcome = await _dispatcher.DispatchAsync(inv, ct).ConfigureAwait(false);
+            var outcome = await SessionRuntime.DispatchInScopeAsync(scope, _dispatcher, inv, ct).ConfigureAwait(false);
             if (outcome.Outcome == ToolCallOutcome.Succeeded && outcome.Result is not null)
             {
                 await WriteJsonResponseAsync(ctx.Response, 200, new

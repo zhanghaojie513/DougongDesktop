@@ -1401,7 +1401,8 @@ public sealed class SessionComposer : IDisposable
             initialUsage: existingMeta?.LatestUsage,
             initialTurnUsages: existingMeta?.TurnUsages,
             agentPresetId: activePresetId,
-            agentPresetName: activePresetName) { TaskContext = taskContext };
+            agentPresetName: activePresetName,
+            compactionPath: ManualCompaction.PathFor(sessionDir, sessionId)) { TaskContext = taskContext };
 
         PersistMetadata(sessionRuntime);
         return sessionRuntime;
@@ -2172,7 +2173,7 @@ public static class SessionIndexStore
         var meta = MetaPath(sessionDirectory, sessionId);
         var cwd = JsonlWorkingDirectoryStore.PathFor(jsonl);
 
-        foreach (var path in new[] { jsonl, meta, cwd })
+        foreach (var path in new[] { jsonl, meta, cwd, ManualCompaction.PathFor(sessionDirectory, sessionId) })
         {
             if (!File.Exists(path)) continue;
             File.Delete(path);

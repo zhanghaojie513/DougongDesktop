@@ -44,6 +44,19 @@ public sealed class SessionRuntime : IAsyncDisposable
     internal static string? DecisionTurn(string sessionId) =>
         DecisionScope.Value is { } scope && scope.Session == sessionId ? scope.Turn : null;
 
+    // The PTC listener outlives a turn. Bind each callback to its execution instead
+    // of the execution context inherited when the listener was first started.
+    internal static (string Session, string Turn)? CurrentDecisionScope => DecisionScope.Value;
+
+    internal static async ValueTask<ToolDispatchResult> DispatchInScopeAsync(
+        (string Session, string Turn)? scope, IToolDispatcher dispatcher, ToolInvocation invocation, CancellationToken ct)
+    {
+        var previous = DecisionScope.Value;
+        DecisionScope.Value = scope;
+        try { return await dispatcher.DispatchAsync(invocation, ct).ConfigureAwait(false); }
+        finally { DecisionScope.Value = previous; }
+    }
+
     private readonly IAgentRuntime _runtime;
     private readonly List<TurnSnapshot> _turns = [];
     private readonly object _sync = new();
@@ -69,7 +82,8 @@ public sealed class SessionRuntime : IAsyncDisposable
     private readonly Func<string, CancellationToken, ValueTask<string>>? _summarizer;
     private readonly int _contextWindowTokens;
     private readonly int _requestOutputReserve;
-    private readonly List<CompactionCheckpoint> _manualCompactions = [];
+    private readonly string? _compactionPath;
+    private volatile ManualCompaction? _manualCompaction;
     private int _cumulativeInputTokens;
     private int _cumulativeOutputTokens;
     private int _cumulativeCacheReadTokens;
@@ -110,7 +124,8 @@ public sealed class SessionRuntime : IAsyncDisposable
         UsageReportedEvent? initialUsage = null,
         IReadOnlyList<TurnUsageInfo>? initialTurnUsages = null,
         string? agentPresetId = null,
-        string? agentPresetName = null)
+        string? agentPresetName = null,
+        string? compactionPath = null)
     {
         SessionId = sessionId;
         Title = title;
@@ -118,6 +133,8 @@ public sealed class SessionRuntime : IAsyncDisposable
         ModelName = modelName;
         AgentPresetId = agentPresetId;
         AgentPresetName = agentPresetName;
+        _compactionPath = compactionPath;
+        _manualCompaction = ManualCompaction.Load(compactionPath);
         _runtime = runtime;
         _nextSequence = nextSequence;
         _goal = goal ?? new SessionGoal();
@@ -1295,7 +1312,8 @@ public sealed class SessionRuntime : IAsyncDisposable
             };
         }
 
-        var history = await BuildHistoryAsync(cancellationToken).ConfigureAwait(false);
+        var raw = await RawHistoryAsync(cancellationToken).ConfigureAwait(false);
+        var history = _manualCompaction?.Apply(raw) ?? raw;
         if (history.Count < 4)
         {
             return new SessionCompactedEvent
@@ -1316,25 +1334,14 @@ public sealed class SessionRuntime : IAsyncDisposable
             preservedHead: preservedHead,
             preservedTail: preservedTail,
             triggerRatio: 0.75,
-            retainRatio: 0.01);
+            retainRatio: 1d / Math.Max(2, window));
         var plan = compactor.Plan(new CompactionInput(history, window, reserve, 0), force: true);
-        var manualLastIndex = history.Count - preservedTail - 1;
-        if (manualLastIndex > preservedHead
-            && (plan is null || (plan.LastIndex - plan.FirstIndex + 1) < (manualLastIndex - preservedHead + 1)))
+        // Leave whole tool batches in the retained suffix. Never leave an orphan tool result.
+        if (plan != null)
         {
-            var estBefore = plan?.EstimatedTokensBefore > 0
-                ? plan.EstimatedTokensBefore
-                : history.Sum(m => Math.Max(4, (m.Content?.Length ?? 0) / 3));
-            var tailEst = history.Skip(manualLastIndex + 1).Sum(m => Math.Max(4, (m.Content?.Length ?? 0) / 3));
-            var headEst = history.Take(preservedHead).Sum(m => Math.Max(4, (m.Content?.Length ?? 0) / 3));
-            var estAfter = headEst + tailEst + 200;
-            plan = new CompactionPlan(
-                FirstIndex: preservedHead,
-                LastIndex: manualLastIndex,
-                PreservedHeadCount: preservedHead,
-                EstimatedTokensBefore: estBefore,
-                EstimatedTokensAfter: estAfter,
-                Reason: "manual /compact");
+            var last = Math.Min(plan.LastIndex, history.Count - preservedTail - 1);
+            while (last >= preservedHead && history[last + 1].Role == AgentRole.Tool) last--;
+            plan = plan with { FirstIndex = preservedHead, LastIndex = last, PreservedHeadCount = preservedHead };
         }
         if (plan is null || plan.LastIndex <= plan.FirstIndex)
         {
@@ -1388,8 +1395,12 @@ public sealed class SessionRuntime : IAsyncDisposable
         var removedCount = compacted is not null
             ? Math.Max(0, history.Count - compacted.Count)
             : Math.Max(0, plan.LastIndex - plan.FirstIndex + 1);
-        lock (_sync)
-            _manualCompactions.Add(checkpoint);
+        if (compacted == null || string.IsNullOrWhiteSpace(checkpoint.Summary))
+            throw new InvalidOperationException("无可用摘要，已保留原历史。");
+        var lastIndex = checkpoint.LastIndex + raw.Count - history.Count;
+        var saved = new ManualCompaction(lastIndex, checkpoint.Summary, ManualCompaction.Fingerprint(raw, lastIndex));
+        if (_compactionPath != null) saved.Save(_compactionPath);
+        _manualCompaction = saved;
 
         var afterTokens = plan.EstimatedTokensAfter > 0
             ? plan.EstimatedTokensAfter
@@ -1420,6 +1431,12 @@ public sealed class SessionRuntime : IAsyncDisposable
     /// </remarks>
     public async Task<IReadOnlyList<AgentMessage>> BuildHistoryAsync(CancellationToken cancellationToken)
     {
+        var history = await RawHistoryAsync(cancellationToken).ConfigureAwait(false);
+        return _manualCompaction?.Apply(history) ?? history;
+    }
+
+    private async Task<IReadOnlyList<AgentMessage>> RawHistoryAsync(CancellationToken cancellationToken)
+    {
         IReadOnlyList<AgentMessage> raw = [];
         if (_store is not null)
         {
@@ -1438,21 +1455,6 @@ public sealed class SessionRuntime : IAsyncDisposable
 
         if (raw.Count == 0)
             raw = BuildHistory();
-
-        CompactionCheckpoint[] checkpoints;
-        lock (_sync) checkpoints = [.. _manualCompactions];
-        if (checkpoints.Length > 0 && raw.Count > 0)
-        {
-            var current = raw;
-            foreach (var cp in checkpoints)
-            {
-                if (cp.Phase != CompactionPhase.Completed || current.Count == 0) continue;
-                var applied = CompactionApply.TryApply(current, cp);
-                if (applied is { Count: > 0 })
-                    current = applied;
-            }
-            return current;
-        }
 
         return raw;
     }
