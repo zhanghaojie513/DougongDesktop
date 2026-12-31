@@ -20,7 +20,7 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-hdiutil attach -readonly -nobrowse -mountpoint "$tmp/mount" artifacts/rc4/*.dmg
+hdiutil attach -readonly -nobrowse -mountpoint "$tmp/mount" artifacts/rc5/*.dmg
 ditto "$tmp/mount/Dougong Desktop.app" "$app"
 hdiutil detach "$tmp/mount"
 codesign --verify --deep --strict "$app"

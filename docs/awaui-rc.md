@@ -1,24 +1,24 @@
-# Dougong Desktop 0.1.0-rc.4 安装与验收
+# Dougong Desktop 0.1.0-rc.5 安装与验收
 
-三端使用同一提交构建。安装包位于仓库的 `artifacts/rc4/`，桌面 UI 编译为 NativeAOT 可执行文件，独立的 `engine` 目录包含自包含 JIT AgentHost、.NET 11 运行时和 DSH sidecar 脚本。无需安装 .NET SDK。首次启动若未指定 `DOUGONG_WORKSPACE`，安装版使用用户主目录下的 `Dougong` 作为初始工作区。进入设置配置模型后即可对话。
+RC5 使用 AwAUI 0.4.0 和 AwA.Arc 0.4.0。三端使用同一提交构建。安装包位于仓库的 `artifacts/rc5/`，桌面 UI 编译为 NativeAOT 可执行文件，独立的 `engine` 目录包含自包含 JIT AgentHost、.NET 11 运行时和 DSH sidecar 脚本。无需安装 .NET SDK。首次启动若未指定 `DOUGONG_WORKSPACE`，安装版使用用户主目录下的 `Dougong` 作为初始工作区。进入设置配置模型后即可对话。
 
 ## 安装
 
 | 目标 | 安装方法 | 注意事项 |
 | --- | --- | --- |
-| Windows x64 | 运行 `DougongDesktop-0.1.0-rc.4-win-x64.exe`，从开始菜单打开。通过系统已安装的应用卸载 | 按用户安装，未做 Authenticode 签名。内嵌网页依赖 WebView2 Runtime |
-| Ubuntu 24.04 amd64 | 在安装包目录运行 `sudo apt install ./DougongDesktop-0.1.0-rc.4-linux-x64.deb`，从应用菜单打开。卸载用 `sudo apt remove dougong-desktop` | 由 APT 安装 WebKitGTK 等依赖。仅测试了 X11 图形环境 |
-| macOS Apple Silicon | 打开 `DougongDesktop-0.1.0-rc.4-osx-arm64.dmg`，将应用拖入 Applications 后打开 | 使用临时签名，未做 Developer ID 签名或公证。下载后可能被 Gatekeeper 拦截 |
+| Windows x64 | 运行 `DougongDesktop-0.1.0-rc.5-win-x64.exe`，从开始菜单打开。通过系统已安装的应用卸载 | 按用户安装，未做 Authenticode 签名。内嵌网页依赖 WebView2 Runtime |
+| Ubuntu 24.04 amd64 | 在安装包目录运行 `sudo apt install ./DougongDesktop-0.1.0-rc.5-linux-x64.deb`，从应用菜单打开。卸载用 `sudo apt remove dougong-desktop` | 由 APT 安装 WebKitGTK 等依赖。仅测试了 X11 图形环境 |
+| macOS Apple Silicon | 打开 `DougongDesktop-0.1.0-rc.5-osx-arm64.dmg`，将应用拖入 Applications 后打开 | 使用临时签名，未做 Developer ID 签名或公证。下载后可能被 Gatekeeper 拦截 |
 
 使用 DSH 插件需要可用的 Node.js 20+。若系统图形会话没有配置 Node 路径，可为应用设置 `DOUGONG_NODE_PATH`。安装包未捆绑 Node、模型、密钥或第三方插件。建议用单独的系统测试账户验收，安装版会使用已有的 `~/.dougong-desktop` 配置。
 
 ### 安装前校验
 
-将三个安装包和 `SHA256SUMS.txt` 放在同一目录后，可在 macOS 上运行 `shasum -a 256 -c SHA256SUMS.txt`，Linux 上运行 `sha256sum -c SHA256SUMS.txt`。只有一个包时，可在 Windows 上用 `Get-FileHash -Algorithm SHA256 .\DougongDesktop-0.1.0-rc.4-win-x64.exe` 或在 macOS / Linux 上用 `shasum -a 256 文件名` 核对对应行。校验值只用于核对文件完整性。
+将三个安装包和 `SHA256SUMS.txt` 放在同一目录后，可在 macOS 上运行 `shasum -a 256 -c SHA256SUMS.txt`，Linux 上运行 `sha256sum -c SHA256SUMS.txt`。只有一个包时，可在 Windows 上用 `Get-FileHash -Algorithm SHA256 .\DougongDesktop-0.1.0-rc.5-win-x64.exe` 或在 macOS / Linux 上用 `shasum -a 256 文件名` 核对对应行。校验值只用于核对文件完整性。
 
 ## 插件兼容性
 
-| 插件类型 | RC4 行为 | 验收方法 |
+| 插件类型 | RC5 行为 | 验收方法 |
 |---|---|---|
 | DSH 网页插件 | 由 Node sidecar 和原生 WebView 提供 | 使用测试插件检查主区、右栏、配置页、主题、会话切换和卸载 |
 | 预编译 AwAUI 扩展 | 宿主直接引用扩展类型并调用 `ArcExtensionHost.RegisterCompiled` | NativeAOT 测试程序链接 SampleAwAPlugin，验证面板、右键菜单回调、重载和卸载。安装包不包含此示例 |

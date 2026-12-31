@@ -1,4 +1,4 @@
-"""Build the current platform's self-contained RC in artifacts/rc4."""
+"""Build the current platform's self-contained RC in artifacts/rc5."""
 import os
 import platform
 import plistlib
@@ -9,11 +9,11 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[2]
-out = root / "artifacts/rc4"
+out = root / "artifacts/rc5"
 icons = root / "assets/brand/icons"
 ui = "DougongDesktop.AwA.Desktop"
 engine = "DougongDesktop.AgentHost"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 rid = {("Darwin", "arm64"): "osx-arm64", ("Windows", "AMD64"): "win-x64",
        ("Linux", "x86_64"): "linux-x64"}[platform.system(), platform.machine()]
 name = f"DougongDesktop-{version}-{rid}"
@@ -53,7 +53,7 @@ def mac(stage):
     publish(contents / "MacOS")
     info = plistlib.loads((root / "src" / ui / "Packaging/Info.plist").read_bytes())
     info.update(CFBundleName="Dougong Desktop", CFBundleIconFile="Dougong.icns",
-                CFBundleVersion="104", CFBundleShortVersionString=version.split("-")[0])
+                CFBundleVersion="105", CFBundleShortVersionString=version.split("-")[0])
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     iconset = stage / "Dougong.iconset"
     iconset.mkdir()
