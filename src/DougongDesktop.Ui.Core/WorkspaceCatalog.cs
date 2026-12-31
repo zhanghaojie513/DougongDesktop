@@ -718,7 +718,7 @@ public sealed class WorkspacePickerOwner
 
     /// <summary>
     /// <c>workspace.picker.directoryFlow</c> 洞：请求打开系统目录选择器。
-    /// 桌面端挂 Avalonia <c>StorageProvider.OpenFolderPickerAsync</c>，测试可注入假实现。
+    /// 桌面端使用原生文件夹选择器，测试可注入假实现。
     /// </summary>
     public event Action<WorkspacePickerSurface>? DirectoryFlowRequested;
 

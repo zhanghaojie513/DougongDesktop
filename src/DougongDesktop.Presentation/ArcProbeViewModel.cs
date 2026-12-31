@@ -7,7 +7,7 @@ public enum ProbeAppearance { System, Light, Dark }
 
 public sealed record ProbePlugin(string Name, string Version, string State);
 
-/// <summary>State and sample data shared by the Avalonia and AwAUI component probes.</summary>
+/// <summary>State and sample data for the AwAUI component probe.</summary>
 public sealed class ArcProbeViewModel : INotifyPropertyChanged
 {
     private static readonly string[] Chunks =

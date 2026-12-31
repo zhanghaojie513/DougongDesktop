@@ -2794,8 +2794,8 @@ public static class BuiltInCreatorDocSkill
             <PackageId>Sample.Dougong.NativePlugin</PackageId>
             <Version>0.1.0</Version>
             <Authors>Creator Mode</Authors>
-            <Description>斗拱桌面原生 .NET / NuGet UI 插件最小示例（右栏 Tab + 右键菜单扩展）。</Description>
-            <PackageTags>dougong-desktop;avalonia;ui-plugin</PackageTags>
+            <Description>斗拱桌面原生 .NET / NuGet UI 插件最小示例（AwAUI 右栏工作区面板）。</Description>
+            <PackageTags>dougong-desktop;awaui;ui-plugin</PackageTags>
             <DougongHostDir Condition="'$(DOUGONG_HOST_DIR)' != ''">$(DOUGONG_HOST_DIR)</DougongHostDir>
             <DougongHostDir Condition="'$(DougongHostDir)' == ''">{{escapedHostDir}}</DougongHostDir>
           </PropertyGroup>
