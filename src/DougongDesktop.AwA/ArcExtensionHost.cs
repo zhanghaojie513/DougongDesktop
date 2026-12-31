@@ -215,7 +215,14 @@ public sealed class ArcExtensionHost : IPackageActivation, IDisposable
             var metadata = pe.GetMetadataReader();
             var contract = typeof(IAwAUiExtension).Assembly.GetName().Name;
             if (!metadata.AssemblyReferences.Any(h => metadata.GetString(metadata.GetAssemblyReference(h).Name) == contract))
-                return ExtensionLoadResult.Skipped(file, "未引用 AwAUI 扩展契约");
+            {
+                var legacyUi = metadata.TypeReferences.Select(metadata.GetTypeReference).Any(reference =>
+                    metadata.StringComparer.Equals(reference.Namespace, "DougongDesktop.Ui.Core") &&
+                    metadata.StringComparer.Equals(reference.Name, "IDesktopUiExtension"));
+                return legacyUi
+                    ? new(file, ExtensionLoadStatus.Incompatible, Reason: "旧版 Avalonia 界面需要迁移到 AwAUI 或 DSH WebView。后端扩展由 AgentHost 独立加载。")
+                    : ExtensionLoadResult.Skipped(file, "未引用 AwAUI 扩展契约");
+            }
 
 #if DOUGONG_NATIVEAOT
             return ExtensionLoadResult.Skipped(file, "NativeAOT 不支持动态 UI 程序集，请使用 DSH 网页扩展或随宿主编译。");

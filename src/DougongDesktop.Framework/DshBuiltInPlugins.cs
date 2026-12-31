@@ -1120,35 +1120,33 @@ public static class NativeNuGetPluginStore
     /// 自动探测宿主 <c>DougongDesktop.Ui.Core.dll</c> 所在目录（环境变量 <c>DOUGONG_HOST_DIR</c> → 当前运行目录 → 同级 App / Ui.Core 构建产物目录），
     /// 供创造模式生成开箱即编译（<c>dotnet pack</c>）的原生 NuGet UI 插件模板与 <c>cordis_inspect</c> 查询。
     /// </summary>
-    public static string? ResolveHostUiCoreDirectory()
+    public static string? ResolveHostAwAExtensionsDirectory()
     {
         var envHost = Environment.GetEnvironmentVariable("DOUGONG_HOST_DIR");
         if (!string.IsNullOrWhiteSpace(envHost))
         {
             var full = Path.GetFullPath(envHost.Trim());
-            if (File.Exists(Path.Combine(full, "DougongDesktop.Ui.Core.dll")))
+            if (File.Exists(Path.Combine(full, "DougongDesktop.AwA.Extensions.dll")))
                 return full;
         }
 
         var baseDir = AppContext.BaseDirectory;
-        if (File.Exists(Path.Combine(baseDir, "DougongDesktop.Ui.Core.dll")))
+        if (File.Exists(Path.Combine(baseDir, "DougongDesktop.AwA.Extensions.dll")))
             return Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDir));
 
         // AgentHost 与 App 同部署目录或同源码仓库平行构建输出（src/DougongDesktop.AgentHost/bin/<Cfg>/<Tfm>）
         string[] relativeProbes =
         [
-            "../../../../DougongDesktop.App/bin/Release/net11.0",
-            "../../../../DougongDesktop.Ui.Core/bin/Release/net11.0",
-            "../../../../DougongDesktop.App/bin/Debug/net11.0",
-            "../../../../DougongDesktop.Ui.Core/bin/Debug/net11.0",
-            "../DougongDesktop.App",
+            "..",
+            "../../../../DougongDesktop.AwA.Extensions/bin/Release/net11.0",
+            "../../../../DougongDesktop.AwA.Extensions/bin/Debug/net11.0",
         ];
         foreach (var rel in relativeProbes)
         {
             try
             {
                 var candidate = Path.GetFullPath(Path.Combine(baseDir, rel));
-                if (File.Exists(Path.Combine(candidate, "DougongDesktop.Ui.Core.dll")))
+                if (File.Exists(Path.Combine(candidate, "DougongDesktop.AwA.Extensions.dll")))
                     return candidate;
             }
             catch { }
@@ -2608,14 +2606,14 @@ public static class BuiltInCreatorDocSkill
 
         # 斗拱 / DSH 插件与模式定制指南（创造模式）
 
-        编写任何插件前，先调用 `cordis_inspect`（`action: "list"` / `action: "query"`）核对当前宿主实际支持的服务、前端槽位、原生后端 AI 扩展（`native_agent_extensions`）、原生 Avalonia UI 槽位（`native_ui_slots`）与已安装插件，禁止凭猜测编造 API。
+        编写任何插件前，先调用 `cordis_inspect`（`action: "list"` / `action: "query"`）核对当前宿主实际支持的服务、前端槽位、原生后端 AI 扩展（`native_agent_extensions`）、原生 AwAUI 槽位（`native_ui_slots`）与已安装插件，禁止凭猜测编造 API。
 
         ## 0. 插件路线选型
 
         | 路线 | 技术栈 | 适用场景 | 打包与安装闭环 |
         | --- | --- | --- | --- |
         | **DSH 组合包插件** | Node ESM + Cordis 4 + React 19 WebView | 希望跨 DeepSeek Harness 与斗拱生态通用，注册工具/技能/HTTP 路由/WebView 界面 | `node --check` → `plugin_manager(action: "install", name: "<dir>")` |
-        | **斗拱原生 .NET / NuGet 插件（全栈支持 AI + UI）** | C# (`net11.0`) + `DougongDesktop.Framework` (`IDesktopAgentExtension`) + `skills/*/SKILL.md` + 可选 Avalonia (`IDesktopUiExtension`) | **AI 可直接调用 C# 工具（`IAgentTool`）、读取技能与 `/slash` 命令、注入系统提示词，并可在同一个 `.nupkg` 中附带原生 Avalonia 桌面面板与右键菜单** | `dotnet pack -c Release` → `plugin_manager(action: "inspect_nupkg" / "install_nupkg", name: "<path>.nupkg")` |
+        | **斗拱原生 .NET / NuGet 插件（全栈支持 AI + UI）** | C# (`net11.0`) + `DougongDesktop.Framework` (`IDesktopAgentExtension`) + `skills/*/SKILL.md` + 可选 AwAUI (`IAwAUiExtension`) | **AI 可直接调用 C# 工具（`IAgentTool`）、读取技能与 `/slash` 命令、注入系统提示词，并可在同一个 `.nupkg` 中附带原生 AwAUI 桌面面板与右键菜单** | `dotnet pack -c Release` → `plugin_manager(action: "inspect_nupkg" / "install_nupkg", name: "<path>.nupkg")` |
         | **普通 NuGet 类库包** | 标准 .NET `dotnet new classlib` + `dotnet pack` | 给其他 .NET 工程复用的库/工具包 | `dotnet pack -c Release` 生成 `.nupkg` |
         | **自定义 Agent 模式** | 无需写代码 | 定制专属提示词与工作流模式 | `agent_preset(action: "create" / "activate")` |
 
@@ -2647,7 +2645,7 @@ public static class BuiltInCreatorDocSkill
 
         ## 2. 斗拱桌面原生 .NET / NuGet（`.nupkg`）插件（前后端全栈：AI 工具 + 技能 + 提示词 + 原生 UI）
 
-        **重要**：原生 `.nupkg` 插件不仅支持 Avalonia UI，也完整支持 **AI 后端扩展**（同一个 `.nupkg` 可按需包含后端、技能、前端任意组合）：
+        **重要**：原生 `.nupkg` 插件支持 AwAUI 界面，也完整支持 **AI 后端扩展**（同一个 `.nupkg` 可按需包含后端、技能、前端任意组合）：
         - **后端 AI 扩展（`templates/minimal-nuget-agent-plugin/`）**：
           - 实现 `DougongDesktop.Framework.IDesktopAgentExtension`（`public` 无参构造）：
             - `CreateTools(DesktopAgentExtensionContext)` → 返回 `IAgentTool` 列表，自动注入 `ToolDispatcher` 并接入审批/路径守卫，**AI 可在对话中直接调用**
@@ -2656,14 +2654,14 @@ public static class BuiltInCreatorDocSkill
           - 在 `.csproj` 中将 `skills/<skill-name>/SKILL.md` 打包为 `<None Include="skills\**" Pack="true" PackagePath="skills" />`，安装后自动出现在 `SkillDiscovery`（AI 的 `skill` 工具与用户的 `/slash` 命令立即可用）
           - 对宿主 `DougongDesktop.Framework.dll` 与 `Dougong.Agent` 声明 `<Private>false</Private>` / `ExcludeAssets="runtime" PrivateAssets="all"`，避免重复打包宿主 DLL
         - **前端原生 UI 扩展（`templates/minimal-nuget-ui-plugin/`）**：
-          - 实现 `DougongDesktop.Ui.Core.IDesktopUiExtension`（`Id`, `DisplayName`, `SlotKey`, `SlotKeyValue`, `Build()`），目标槽位支持 `rightdock.tabs`、`main`（禁止占用 `"conversation"`）、`shell.bottom`、`shell.overlay`
+          - 实现 `DougongDesktop.AwAFrontend.Extensions.IAwAUiExtension`，通过 `GetPanels()` 返回 `ExtensionPanel`。槽位使用 `ReservedSlots`。
           - 可选实现 `IContextMenuContributor` 向 `file-tree.item` / `conversation.message` / `sidebar.session` / `sidebar.workspace` / `*` 注入原生右键菜单项
         - 用 `cordis_inspect(action: "query", provider: "native_agent_extensions")` 与 `provider: "native_ui_slots"` 可查到本机宿主的真实 DLL 路径与已加载扩展
 
         ### 原生 `.nupkg` 安装与热加载闭环
         1. `dotnet pack -c Release` 在 `bin/Release/` 下生成 `<PackageId>.<Version>.nupkg`
         2. 调用 `plugin_manager(action: "inspect_nupkg", name: "<path>.nupkg")` 校验 `.nuspec`、`lib/<tfm>/*.dll` 与 `skills/*/SKILL.md`
-        3. 调用 `plugin_manager(action: "install_nupkg", name: "<path>.nupkg")` 解包安装至 `~/.dougong-desktop/plugins/<id>/<version>/`；后端 `NativeAgentExtensionLoader` 即时热加载 C# 工具/技能/提示词，前端桌面亦自动热加载 UI 面板（无需重启）
+        3. 调用 `plugin_manager(action: "install_nupkg", name: "<path>.nupkg")` 解包安装至 `~/.dougong-desktop/plugins/<id>/<version>/`；后端 `NativeAgentExtensionLoader` 即时热加载 C# 工具/技能/提示词。JIT 开发宿主可热加载 AwAUI DLL。NativeAOT 安装版的界面扩展使用 DSH WebView，或在构建时链接 AwAUI 扩展并调用 `ArcExtensionHost.RegisterCompiled`
 
         ---
 
@@ -2784,7 +2782,7 @@ public static class BuiltInCreatorDocSkill
 
     private static string BuildTemplateNuGetCsproj()
     {
-        var hostDir = NativeNuGetPluginStore.ResolveHostUiCoreDirectory() ?? "$(DOUGONG_HOST_DIR)";
+        var hostDir = NativeNuGetPluginStore.ResolveHostAwAExtensionsDirectory() ?? "$(DOUGONG_HOST_DIR)";
         var escapedHostDir = System.Security.SecurityElement.Escape(hostDir);
         return $$"""
         <Project Sdk="Microsoft.NET.Sdk">
@@ -2802,11 +2800,15 @@ public static class BuiltInCreatorDocSkill
             <DougongHostDir Condition="'$(DougongHostDir)' == ''">{{escapedHostDir}}</DougongHostDir>
           </PropertyGroup>
 
-          <!-- 引用宿主契约与 Avalonia；Private=false 保证由宿主默认 ALC 提供共享接口类型 -->
+          <!-- AwAUI 和宿主契约由桌面进程提供。 -->
           <ItemGroup>
-            <PackageReference Include="Avalonia" Version="12.2.1" ExcludeAssets="runtime" PrivateAssets="all" />
-            <Reference Include="DougongDesktop.Ui.Core">
-              <HintPath>$(DougongHostDir)/DougongDesktop.Ui.Core.dll</HintPath>
+            <PackageReference Include="AwAUI.UI" Version="0.4.0" ExcludeAssets="runtime" PrivateAssets="all" />
+            <Reference Include="DougongDesktop.AwA.Extensions">
+              <HintPath>$(DougongHostDir)/DougongDesktop.AwA.Extensions.dll</HintPath>
+              <Private>false</Private>
+            </Reference>
+            <Reference Include="DougongDesktop.Packages">
+              <HintPath>$(DougongHostDir)/DougongDesktop.Packages.dll</HintPath>
               <Private>false</Private>
             </Reference>
           </ItemGroup>
@@ -2815,43 +2817,19 @@ public static class BuiltInCreatorDocSkill
     }
 
     private const string TemplateNuGetExtensionCs = """
-        using Avalonia;
-        using Avalonia.Controls;
-        using Avalonia.Layout;
+        using AwAUI.UI;
+        using DougongDesktop.AwAFrontend.Extensions;
         using DougongDesktop.Ui.Core;
 
-        namespace Sample.Dougong.NativePlugin;
-
-        public sealed class SampleNativeExtension : IDesktopUiExtension, IContextMenuContributor
+        public sealed class SampleNativeExtension : IAwAUiExtension
         {
-            public string Id => "sample.native.panel";
-            public string DisplayName => "原生示例面板";
-            public string SlotKey => ReservedSlots.RightDockTabs;
-            public string? SlotKeyValue => null;
+            public string Id => "sample.native";
+            public string DisplayName => "AwAUI 示例";
 
-            public Control Build() => new Border
+            public IEnumerable<ExtensionPanel> GetPanels()
             {
-                Padding = new Thickness(16),
-                Child = new StackPanel
-                {
-                    Spacing = 8,
-                    Children =
-                    {
-                        new TextBlock { Text = "原生 .NET / NuGet UI 插件已加载", FontSize = 15, FontWeight = Avalonia.Media.FontWeight.SemiBold },
-                        new TextBlock { Text = "通过 IDesktopUiExtension 挂载到 rightdock.tabs，支持独立 ALC 热卸载。", FontSize = 12.5, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
-                    },
-                },
-            };
-
-            public IEnumerable<ContextMenuContribution> GetContextMenuContributions()
-            {
-                yield return new ContextMenuContribution(
-                    Id: "sample.native.copy-path",
-                    Surface: ContextMenuSurfaces.FileTreeItem,
-                    Label: "原生插件：记录文件路径",
-                    Execute: target => Console.Error.WriteLine($"[sample-native] target={target.TargetId}"),
-                    Group: "plugin",
-                    Order: 200);
+                yield return new("example", DisplayName, ReservedSlots.RightDockTabs,
+                    context => new Text($"当前工作区：{context.Workspace}"));
             }
         }
         """;
@@ -3040,10 +3018,11 @@ public sealed class CordisInspectTool(
 
     private static readonly object[] NativeUiSlotsCatalog =
     [
-        new { name = "IDesktopUiExtension", kind = "interface", assembly = "DougongDesktop.Ui.Core", members = new[] { "Id", "DisplayName", "SlotKey", "SlotKeyValue", "Control Build()" }, summary = "斗拱桌面原生 .NET / NuGet（.nupkg）UI 插件入口契约，独立可回收 ALC 加载" },
-        new { name = "IContextMenuContributor", kind = "interface", assembly = "DougongDesktop.Ui.Core", members = new[] { "IEnumerable<ContextMenuContribution> GetContextMenuContributions()" }, summary = "可选右键菜单扩展接口，卸载时自动回收零残留" },
-        new { name = "main", kind = "slot.keyed", reservedKeys = new[] { "conversation" }, summary = "主区面板槽位（SlotKeyValue 为自定义面板 key；禁止占用内置 conversation）" },
+        new { name = "IAwAUiExtension", kind = "interface", assembly = "DougongDesktop.AwA.Extensions", members = new[] { "Id", "DisplayName", "IEnumerable<ExtensionPanel> GetPanels()" }, summary = "JIT 开发宿主动态加载，NativeAOT 宿主在构建时链接" },
+        new { name = "IContextMenuContributor", kind = "interface", assembly = "DougongDesktop.Packages", members = new[] { "IEnumerable<ContextMenuContribution> GetContextMenuContributions()" }, summary = "可选右键菜单扩展接口，卸载时自动回收零残留" },
+        new { name = "main", kind = "slot.keyed", reservedKeys = new[] { "conversation" }, summary = "主区面板槽位（禁止占用内置 conversation）" },
         new { name = "rightdock.tabs", kind = "slot.list", summary = "右栏工具标签页槽位（可直接在右栏「更多工具」或标签栏打开）" },
+        new { name = "shell.leading", kind = "slot.list", summary = "左侧栏扩展区" },
         new { name = "shell.bottom", kind = "slot.list", summary = "底部扩展条槽位（默认空不占位，仅插件注入时显示）" },
         new { name = "shell.overlay", kind = "slot.list", summary = "全局浮层/覆盖层槽位" },
         new { name = "file-tree.item", kind = "context-menu", summary = "右栏文件树条目右键菜单表面" },
@@ -3070,7 +3049,7 @@ public sealed class CordisInspectTool(
                     new { name = "host_services", count = HostServicesCatalog.Length, description = "Node Cordis Sidecar 支持的宿主服务与方法签名" },
                     new { name = "client_slots", count = ClientSlotsCatalog.Length, description = "WebView 客户端运行时支持的 UI 槽位与原语" },
                     new { name = "native_agent_extensions", count = NativeAgentExtensionsCatalog.Length, loadedCount = nativeAgentExtensions?.LoadedExtensions.Count ?? 0, description = "斗拱原生 .NET / NuGet（.nupkg）后端 AI 扩展契约（C# 工具 / 提示词 / 技能，AI 可直接调用）" },
-                    new { name = "native_ui_slots", count = NativeUiSlotsCatalog.Length, description = "斗拱桌面原生 .NET / NuGet（.nupkg）UI 插件契约、Avalonia 槽位与右键菜单表面" },
+                    new { name = "native_ui_slots", count = NativeUiSlotsCatalog.Length, description = "斗拱桌面原生 .NET / NuGet（.nupkg）UI 插件契约、AwAUI 槽位与右键菜单表面" },
                     new { name = "installed_bundles", count = bundleCount, description = "已安装的第三方 DSH 组合包、状态与本地 packageDir" },
                     new { name = "installed_nuget_plugins", count = nugetCount, pluginsDirectory = NativeNuGetPluginStore.ResolvePluginsDirectory(nativePluginsRoot), description = "已安装的斗拱原生 .NET / NuGet（.nupkg）插件清单（含后端 AI 扩展、技能与原生 UI）" },
                     new { name = "builtin_plugins", count = 4, description = "当前生效的 4 项内置插件与实验性开关配置快照" },
@@ -3127,15 +3106,15 @@ public sealed class CordisInspectTool(
 
             case "native_ui_slots":
             {
-                var hostDir = NativeNuGetPluginStore.ResolveHostUiCoreDirectory();
+                var hostDir = NativeNuGetPluginStore.ResolveHostAwAExtensionsDirectory();
                 var result = PageResult(provider, NativeUiSlotsCatalog, nameFilter, offset, limit);
                 return ValueTask.FromResult(Json(new
                 {
                     ok = true,
                     provider,
                     hostDirectory = hostDir,
-                    uiCoreDllPath = hostDir is not null ? Path.Combine(hostDir, "DougongDesktop.Ui.Core.dll") : null,
-                    avaloniaVersion = "12.2.1",
+                    awAExtensionsDllPath = hostDir is not null ? Path.Combine(hostDir, "DougongDesktop.AwA.Extensions.dll") : null,
+                    nativeAotRequiresCompiledExtension = true,
                     targetFramework = "net11.0",
                     total = result.Content.GetProperty("total").GetInt32(),
                     offset,

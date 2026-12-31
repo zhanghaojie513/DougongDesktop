@@ -53,6 +53,7 @@ public static class Program
     private static readonly string[] ForbiddenUiPrefixes =
     [
         "Avalonia",
+        "AwAUI",
         "TKCode.Arc",
         "AtomUI",
     ];
@@ -78,13 +79,6 @@ public static class Program
         failures += Check("ipc-depends-on-nothing-but-bcl", () => IpcDependsOnNothingButBcl(breakMode == "ipc-depends-on-nothing-but-bcl"));
         failures += Check("sdk-files-stay-contained", () => SdkFilesStayContained(breakMode == "sdk-files-stay-contained"));
 
-        // slot 框架的行为检查（九条）。这些错误全是"出错时看起来正常"类型，
-        // 靠人工点击几乎不可能发现。
-        failures += SlotChecks.Run(breakMode);
-
-        // UI 插件加载器的行为检查
-        failures += ExtensionChecks.Run(breakMode);
-
         // 序号缺口 → 重同步。P3 复检补的：原来只有检测没有处置。
         failures += ResyncChecks.Run(breakMode);
 
@@ -109,7 +103,7 @@ public static class Program
         // 事件投影（纯映射层，表驱动）
         failures += ProjectionChecks.Run(breakMode);
 
-        // 包版本约束：Arc 与 Avalonia 必须成对升级
+        // 验证已还原的依赖及 Arc 控件注册
         failures += PackageVersionChecks.Run(breakMode);
 
         // 进度表自洽：表头数字必须等于逐行统计
@@ -143,7 +137,7 @@ public static class Program
     /// </remarks>
     private static string? AppDoesNotReferenceSdk(bool injectViolation)
     {
-        var project = "DougongDesktop.App";
+        var project = "DougongDesktop.AwA.Desktop";
         var csproj = Path.Combine(RepoRoot, "src", project, $"{project}.csproj");
         if (!File.Exists(csproj)) return $"找不到 {csproj}";
 
@@ -471,7 +465,7 @@ public static class Program
 
         var violations = new List<string>();
 
-        foreach (var project in new[] { "DougongDesktop.Ipc", "DougongDesktop.Ui.Core", "DougongDesktop.App" })
+        foreach (var project in new[] { "DougongDesktop.Ipc", "DougongDesktop.Ui.Core", "DougongDesktop.AwA", "DougongDesktop.AwA.Desktop" })
         {
             var dir = Path.Combine(RepoRoot, "src", project);
             if (!Directory.Exists(dir)) continue;

@@ -2595,12 +2595,11 @@ internal static class ToolChecks
                 Inv("cordis_inspect", new { action = "query", provider = "native_ui_slots" }),
                 CancellationToken.None);
             if (!cordisNativeQuery.Content.GetProperty("ok").GetBoolean()
-                || !cordisNativeQuery.Content.GetRawText().Contains("IDesktopUiExtension", StringComparison.Ordinal)
+                || !cordisNativeQuery.Content.GetRawText().Contains("IAwAUiExtension", StringComparison.Ordinal)
                 || !cordisNativeQuery.Content.GetRawText().Contains("rightdock.tabs", StringComparison.Ordinal))
                 return $"CordisInspectTool query native_ui_slots 缺少原生插件契约：{cordisNativeQuery.Content.GetRawText()}";
-            var probedUiCoreDll = cordisNativeQuery.Content.GetProperty("uiCoreDllPath").GetString();
-            if (string.IsNullOrWhiteSpace(probedUiCoreDll) || !File.Exists(probedUiCoreDll))
-                return $"CordisInspectTool native_ui_slots 未自动定位到存在的 DougongDesktop.Ui.Core.dll：{probedUiCoreDll ?? "(null)"}";
+            if (!cordisNativeQuery.Content.GetProperty("nativeAotRequiresCompiledExtension").GetBoolean())
+                return "原生 UI 插件目录缺少 NativeAOT 加载约束";
 
             var cordisAgentExtQuery = await cordisTool.ExecuteAsync(
                 Inv("cordis_inspect", new { action = "query", provider = "native_agent_extensions" }),
@@ -2633,7 +2632,7 @@ internal static class ToolChecks
                         <version>0.1.0</version>
                         <authors>Creator</authors>
                         <description>原生全栈测试插件包</description>
-                        <tags>dougong-desktop avalonia</tags>
+                        <tags>dougong-desktop agent-plugin</tags>
                       </metadata>
                     </package>
                     """);
@@ -2724,17 +2723,6 @@ internal static class ToolChecks
             {
                 return "NativeNuGetPluginStore 落盘的 .dougong-package.json 与 Ui.Core.NuGetPluginInstaller 清单格式不兼容";
             }
-            var probeSlots = new DougongDesktop.Ui.Core.SlotRegistry();
-            probeSlots.Declare(DougongDesktop.Ui.Core.ReservedSlots.RightDockTabs, DougongDesktop.Ui.Core.SlotKind.List);
-            using (var probeLoader = new DougongDesktop.Ui.Core.UiExtensionLoader(probeSlots))
-            {
-                var loadRes = probeLoader.LoadFromDirectory(nugetRoot);
-                if (loadRes.Count != 1
-                    || loadRes[0].AssemblyFile != "Sample.Creator.Plugin.dll"
-                    || loadRes[0].Status != DougongDesktop.Ui.Core.ExtensionLoadStatus.Skipped)
-                    return $"UiExtensionLoader.LoadFromDirectory 应对纯后端 .nupkg 程序集干净跳过而不报错（count={loadRes.Count}, status={loadRes.FirstOrDefault()?.Status}, reason={loadRes.FirstOrDefault()?.Reason}）";
-            }
-
             // 复核项：纯技能 .nupkg（无 lib/*.dll，仅含 skills/*/SKILL.md）经前后端安装器均能干净安装且 TargetFramework == null，
             // 且修改包内 SKILL.md 时 NativeAgentExtensionLoader.EnsureFresh() 返回 true 触发空闲会话刷新
             var skillOnlyNupkg = Path.Combine(relDir, "Sample.SkillOnly.0.1.0.nupkg");

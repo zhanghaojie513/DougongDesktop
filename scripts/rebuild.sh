@@ -39,7 +39,7 @@ stop_process() {
   return 1
 }
 
-for name in DougongDesktop.App DougongDesktop.AgentHost; do
+for name in DougongDesktop.AwA.Desktop DougongDesktop.AgentHost; do
   if stop_process "$name"; then
     echo "  已停止 $name"
   fi

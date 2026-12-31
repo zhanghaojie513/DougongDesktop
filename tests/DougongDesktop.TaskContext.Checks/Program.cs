@@ -1,18 +1,10 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Headless;
-using Avalonia.Interactivity;
-using Avalonia.LogicalTree;
 using Dougong.Agent;
-using DougongDesktop.App.Shell;
 using DougongDesktop.Framework;
 using DougongDesktop.Ipc;
 using Microsoft.Extensions.AI;
-using TKCode.Arc;
 using ChatMessage = Microsoft.Extensions.AI.ChatMessage;
-using ArcButton = TKCode.Arc.Button;
 
 var failed = 0;
 void Check(string name, bool pass) { Console.WriteLine($"{(pass ? "PASS" : "FAIL")} {name}"); if (!pass) failed++; }
@@ -252,72 +244,7 @@ try
         && compressionClient.Calls.Last().Count(m => m.Text?.Contains("EPHEMERAL_SOURCE_7") == true) == 1
         && compressionClient.Calls.Last().Last().Text == "exact current");
 
-    AppBuilder.Configure<DougongDesktop.App.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).UseSkia()
-        .UseArc(arc => arc.UseArcControls().UseArcSpecialAi().UseArcBlocksApp().UseArcBlocksAi().UseArcDock().UseArcMarkdown().UseArcHighlighting().UseArcCodeEditor()).SetupWithoutStarting();
-    var connectorView = new PluginsView();
-    connectorView.SetMcpServers(genericConnectors);
-    McpServerConfig? addedConnector = null;
-    connectorView.McpServerSaveRequested += config => addedConnector = config;
-    var connectorFields = connectorView.GetLogicalDescendants().OfType<Input>().ToArray();
-    connectorFields.Single(i => i.Label == "服务名称").Text = "new generic service";
-    connectorFields.Single(i => i.Label == "命令或 URL").Text = "npx generic-service";
-    connectorView.GetLogicalDescendants().OfType<ArcButton>().Single(b => b.Content?.ToString() == "添加连接器")
-        .RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-    Check("generic-mcp-form-still-saves-without-specialized-panel", addedConnector is { Name: "new generic service", Transport: "stdio", Enabled: true }
-        && typeof(PluginsView).Assembly.GetType("DougongDesktop.App.Shell.PowerContextConnectorPanel") is null);
-    var panel = new TaskContextPanel(); panel.SetSession("s", workspace); panel.SetRunning(true, used.TurnId!); panel.Apply(used); panel.SetRunning(false, used.TurnId!);
-    TaskContextCommand? command = null; panel.Requested += c => command = c;
-    var window = new Window { Width = 500, Height = 1000, Content = new ScrollViewer { Content = panel } }; window.Show();
-    var texts = panel.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").ToArray();
-    Check("ui-shows-precise-source-revision-budget", texts.Any(t => t.Contains("transport@4")) && texts.Any(t => t.Contains("session:original@17")) && texts.Any(t => t.Contains($"{used.UsedChars}/{used.MaxChars}")));
-    panel.GetLogicalDescendants().OfType<ArcButton>().Single(b => b.Content?.ToString() == "下轮排除此项").RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-    Check("ui-exclusion-produces-real-ipc-command", command?.ExcludedKeys.Contains("decision:transport@4") == true);
-    panel.Apply(state.ConfigureAsync(command!, default).GetAwaiter().GetResult());
-    panel.LinkHandoff(new("linked", 2));
-    Check("ui-explicit-handoff-association-preserves-exclusions", command?.Handoffs is [{ HandoffId: "linked", Revision: 2 }]
-        && command.ExcludedKeys.Contains("decision:transport@4"));
-    // Hold a real configure response in transport, then run the real SessionRuntime/Loop and deliver its events.
-    var delayedPreview = state.ConfigureAsync(command!, default).GetAwaiter().GetResult();
-    var interleavingEvents = new List<ServerEvent>();
-    Task.Run(() => session.RunTurnAsync("zz_no_match", e => { interleavingEvents.Add(e); return Task.CompletedTask; }, default)).GetAwaiter().GetResult();
-    var currentTurnId = interleavingEvents.OfType<TurnStartedEvent>().Single().TurnId;
-    panel.SetRunning(true, currentTurnId);
-    panel.Apply(delayedPreview);
-    bool HasText(string value) => panel.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains(value) == true);
-    Check("late-preview-rejected-before-assembling-event", HasText("正在准备本轮资料") && !HasText("stdio task"));
-    foreach (var contextEvent in interleavingEvents.OfType<TaskContextEvent>()) panel.Apply(contextEvent);
-    var currentUsed = interleavingEvents.OfType<TaskContextEvent>().Single(e => e.State == "used");
-    panel.Apply(delayedPreview);
-    Check("late-preview-cannot-overwrite-used-turn", HasText(currentTurnId) && HasText("handoff · linked@2"));
-    panel.Apply(used with { TurnId = "old-turn", Sequence = currentUsed.Sequence + 1 });
-    Check("old-turn-event-rejected", HasText(currentTurnId) && !HasText("old-turn"));
-    panel.SetRunning(false, currentTurnId);
-    panel.SetSession("s", workspace); panel.Apply(delayedPreview); panel.Apply(currentUsed);
-    Check("same-session-reset-rejects-unassociated-old-events", !HasText("transport@4") && !HasText("stdio task"));
-    panel.SetSession("other", workspace + "-foreign"); panel.Apply(used);
-    Check("ui-switch-rejects-late-old-bundle", !panel.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("transport@4") == true));
-    panel.SetSession("s", workspace); panel.SetRunning(true, used.TurnId!); panel.Apply(used); panel.SetRunning(false, used.TurnId!);
-    panel.SetRunning(true, "ui-failed");
-    panel.Apply(new TaskContextEvent { Sequence = currentUsed.Sequence + 10, SessionId = "s", Workspace = workspace,
-        TurnId = "ui-failed", State = "failed", Error = "来源不可用", Handoffs = [new("linked", 2)], ExcludedKeys = ["decision:transport@4"], MaxChars = 4321 });
-    panel.SetRunning(false, "ui-failed");
-    Check("ui-failure-keeps-effective-policy-and-marks-no-context", panel.GetLogicalDescendants().OfType<Input>().Single(x => x.Label?.StartsWith("显式关联") == true).Text == "linked@2"
-        && HasText("本轮无上下文") && HasText("配置保留"));
-    panel.SetRunning(true, used.TurnId!); panel.Apply(used); panel.SetRunning(false, used.TurnId!);
-    window.Measure(new Size(500, 1000)); window.Arrange(new Rect(0, 0, 500, 1000)); Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-    using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(500, 1000), new Vector(96, 96));
-    var previewDir = Path.GetTempPath();
-    bitmap.Render(window); bitmap.Save(Path.Combine(previewDir, "dougong-task-context-preview.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-    ArcTokens.Bind(window, Window.BackgroundProperty, TKCode.Arc.DesignTokens.ArcDesignTokenKind.Background);
-    var accents = Enum.GetValues<ArcAccentPreset>().Take(2).ToArray();
-    for (var i = 0; i < accents.Length; i++)
-    {
-        ArcTheme.Apply(t => t.Appearance(i == 0 ? ArcAppearance.Light : ArcAppearance.Dark).Accent(accents[i]));
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-        bitmap.Render(window);
-        bitmap.Save(Path.Combine(previewDir, $"dougong-task-context-theme-{i}.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-    }
-    window.Close();
+
 }
 finally { Directory.Delete(root, true); }
 Console.WriteLine(failed == 0 ? "TASK-CONTEXT: ALL PASS" : $"TASK-CONTEXT: {failed} FAILURE(S)");

@@ -295,7 +295,7 @@ AwAUI.Headless 使用模拟 IPC 验证版本匹配、无文档、Markdown 渲染
 
 ### 第三方 UI 扩展
 
-[扩展契约](../src/DougongDesktop.AwA.Extensions/IAwAUiExtension.cs)使用 AwAUI `Node`。迁移旧插件时，将 `IDesktopUiExtension.Build()` 返回的 Avalonia 控件改写为 AwA.Arc 组件，在 `IAwAUiExtension.GetPanels()` 返回面板工厂。已有 Avalonia 二进制仍由兼容宿主加载。[示例项目](../samples/SampleAwAPlugin/README.md)可直接打包试用。
+[扩展契约](../src/DougongDesktop.AwA.Extensions/IAwAUiExtension.cs)使用 AwAUI `Node`。迁移旧插件时，将 `IDesktopUiExtension.Build()` 返回的 Avalonia 控件改写为 AwA.Arc 组件，在 `IAwAUiExtension.GetPanels()` 返回面板工厂。旧版 Avalonia UI DLL 会在插件管理中显示迁移提示。含后端入口的包仍由 AgentHost 独立加载。[示例项目](../samples/SampleAwAPlugin/README.md)可直接打包试用。
 
 | 槽位 | 显示位置 |
 |---|---|
@@ -463,3 +463,17 @@ macOS 在导航完成时可能尚未提供标题，见 [AwAUI #59](https://githu
 - 通过 `/plan` 提交可独立校验的两步任务。确认 `exit_plan_mode` 生成的 Markdown 进入评审，点击批准后检查下一轮的执行结果。
 - 让源会话保持打开，等回合结束后生成交接草稿、提交、检查并接续。在进度中放入新口令，进入新会话后询问口令，追问本身不含答案。活动会话由 AgentHost 通过现有存储租约导出已提交记录供 SDK 核验，读取结束后删除临时副本。关闭的会话仍从原日志读取。运行 `python3 scripts/check-agenthost-harness.py` 可复验独占日志下的交接流程。
 - 在会话中段写入口令，再添加数轮无关消息，使口令离开首尾保留区。手动压缩时要求保留口令，检查压缩结果及后续回答。界面展示的是估算用量。
+
+
+## 移除 Avalonia 宿主
+
+移除前以 `23a41c6` 为基线复核旧入口。IPC 引用对照覆盖旧宿主使用的 75 个命令，AwAUI 均有对应引用。设置、MCP、项目决策、上下文、任务交接、Dock、终端与文件预览继续由 AwAUI.Headless 测试。项目决策、任务上下文和任务交接的引擎测试继续使用真实存储与 IPC 契约。
+
+| 插件类型 | 迁移方式 |
+|---|---|
+| DSH 网页界面 | 沿用原有槽位、路由和 WebView |
+| 原生 AwAUI 界面 | JIT 开发宿主可动态加载。NativeAOT 安装版可在构建时链接 |
+| 旧版 `IDesktopUiExtension` 界面 | 将控件工厂迁移为 `IAwAUiExtension.GetPanels()`，或将界面迁移到 DSH WebView |
+| `IDesktopAgentExtension` 后端、技能和斜杠命令 | 继续由自包含 JIT AgentHost 加载 |
+
+创造模式的 `dsh-doc` 和 `cordis_inspect` 现提供 AwAUI 契约、示例和 NativeAOT 加载条件。仓库自带的 AwAUI 示例见 [SampleAwAPlugin](../samples/SampleAwAPlugin)。架构检查读取解决方案各项目的 NuGet 依赖图，阻止 Avalonia 和 TKCode 包重新进入构建。

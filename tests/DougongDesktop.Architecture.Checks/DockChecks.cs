@@ -21,7 +21,6 @@ internal static class DockChecks
         var failures = 0;
 
         failures += Case("fs-list-rejects-escape", slug => RejectsEscape(breakMode == slug));
-        failures += Case("dock-unimplemented-tabs-are-labeled", slug => UnimplementedLabeled(breakMode == slug));
         failures += Case("fs-list-roundtrips", slug => RoundTrips(breakMode == slug));
         failures += Case("wire-enum-format", slug => WireEnumFormat(breakMode == slug));
         failures += Case("wire-null-omitted", slug => WireNullOmitted(breakMode == slug));
@@ -33,68 +32,8 @@ internal static class DockChecks
         failures += Case("context-items-have-unique-ids", slug => ContextItemIds(breakMode == slug));
         failures += Case("diff-detects-add-modify-delete", slug => DetectsAllThree(breakMode == slug));
         failures += Case("diff-ignores-same-content", slug => NoChangeOnSameContent(breakMode == slug));
-        failures += Case("dock-directory-nav-is-two-way", slug => NavIsTwoWay(breakMode == slug));
 
         return failures;
-    }
-
-    /// <summary>
-    /// 文件 tab 的目录导航必须**双向**：能进子目录，也能退回祖先。
-    /// </summary>
-    /// <remarks>
-    /// <b>这是 P8b 复核补上的检查，因为缺陷是真发生过的</b>：
-    /// 把目录从"不可点的文字"改成"可点进入"之后，界面上没有任何返回入口。
-    /// 用户点进 <c>src/</c> 就困在里面，只能重启应用——能进不能出，
-    /// 等于把单向门当成了导航。
-    /// <para>
-    /// <b>为什么查源码而不是跑 UI</b>：检查工程刻意不引用 App（架构守卫
-    /// <c>app-does-not-reference-sdk</c> 的镜像约束：检查工程不引 App）。
-    /// 所以这里做的是**结构断言**——返回事件存在、且真的有订阅者。
-    /// 后者尤其重要：本仓库已经出现过 4 次"定义了事件但没人订阅"，
-    /// 只查"事件声明存在"抓不到这一类。
-    /// </para>
-    /// </remarks>
-    private static string? NavIsTwoWay(bool inject)
-    {
-        var dockPath = Path.Combine(
-            RepoRoot, "src", "DougongDesktop.App", "Shell", "RightDock.cs");
-        var windowPath = Path.Combine(
-            RepoRoot, "src", "DougongDesktop.App", "Views", "MainWindow.cs");
-
-        if (!File.Exists(dockPath)) return $"找不到 {dockPath}";
-        if (!File.Exists(windowPath)) return $"找不到 {windowPath}";
-
-        var dock = File.ReadAllText(dockPath);
-        var window = File.ReadAllText(windowPath);
-
-        if (inject)
-        {
-            // 反证：假装只有单向（进入）事件，没有回退
-            dock = dock.Replace("DirectoryUpRequested", "DirectoryRequestedOnly");
-            window = window.Replace("DirectoryUpRequested", "DirectoryRequestedOnly");
-        }
-
-        // 1) 进入
-        if (!dock.Contains("DirectoryRequested", StringComparison.Ordinal))
-            return "右栏缺少进入子目录的事件 DirectoryRequested";
-
-        // 2) 回退
-        if (!dock.Contains("DirectoryUpRequested", StringComparison.Ordinal))
-            return "右栏缺少退回祖先目录的事件 DirectoryUpRequested（能进不能出）";
-
-        // 3) 回退事件在右栏内部真的被触发
-        if (!dock.Contains("DirectoryUpRequested?.Invoke", StringComparison.Ordinal))
-            return "DirectoryUpRequested 声明了但没有任何触发点——返回入口是死的";
-
-        // 4) 装配根真的订阅了它（"定义了没人订阅"已经发生过 4 次）
-        if (!window.Contains("DirectoryUpRequested +=", StringComparison.Ordinal))
-            return "MainWindow 没有订阅 DirectoryUpRequested——点了不会发生任何事";
-
-        // 5) 面包屑必须显示当前位置，否则用户不知道自己在哪一层
-        if (!dock.Contains("CurrentDirectory", StringComparison.Ordinal))
-            return "缺少 CurrentDirectory 状态，无法显示当前路径";
-
-        return null;
     }
 
     /// <summary>
@@ -136,103 +75,6 @@ internal static class DockChecks
         // 逃逸路径
         if (Inside(Path.Combine(root, "..", "..", "etc")))
             return "上跳路径必须判定为外部";
-
-        return null;
-    }
-
-    /// <summary>
-    /// 不可用的 tab 必须被禁用，且在标题或内容首屏写明原因。
-    /// </summary>
-    /// <remarks>
-    /// <b>假功能比没有更糟</b>：能点进去但什么都不显示的 tab，用户会认为坏了。
-    /// 方案文档明确要求"本期先留占位，明确标注未实现，不做假功能"。
-    /// <para>
-    /// <b>2026-11-06 修订</b>：原来无条件要求"上下文"与"终端"两个 tab 的标题
-    /// 都含「未实现」，且 <c>IsEnabled=false</c>。接终端时这条误报——
-    /// 终端 tab 现在是**可点开**的：控件接了、原生库也随包落地，
-    /// 只是 <c>TerminalCore.Create</c> 有上游缺陷导致渲染不出来。
-    /// 它不属于"未实现"，属于"实现了但跑不通"，标题不该写「未实现」。
-    /// <para>
-    /// 但那条检查的**意图是对的**：用户不该点进去才发现是空的。所以修订为——
-    /// 不可用的 tab 要么禁用并在标题标注，要么可点开但**首屏必须说明原因**。
-    /// 两种都接受，唯独"可点开且不说原因"不允许。
-    /// </para>
-    /// </para>
-    /// </remarks>
-    private static string? UnimplementedLabeled(bool inject)
-    {
-        // 直接读源码断言标签：这条是"文案契约"，没有行为可测
-        var path = Path.Combine(
-            RepoRoot, "src", "DougongDesktop.App", "Shell", "RightDock.cs");
-
-        if (!File.Exists(path)) return $"找不到 RightDock 源码：{path}";
-
-        var source = File.ReadAllText(path);
-
-        // 不可用的 tab 要么"禁用 + 标题标注"，要么"可点开 + 完整实现/说明"。
-        //
-        // 「上下文」：完全没数据，禁用 + 标题写「未实现」最诚实。
-        // 「终端」：F1–F4 已全部接入（VT + TerminalView + 跨平台 PTY + Dock 生命周期），
-        //   必须可点开、走 IPtySession / StartShell，且不得残留旧的「PTY 尚未接入」「暂不可用」文案。
-        var contextLine = FindTabDeclaration(source, "上下文");
-        var terminalLine = FindTabDeclaration(source, "终端");
-
-        if (contextLine is null) return "没找到「上下文」tab 的声明";
-        if (terminalLine is null) return "没找到「终端」tab 的声明";
-
-        // 「上下文」：已接入 SDK UsageReported / ContextUsageReported，必须可点开、有 BuildContextTab 与 ApplyUsage，
-        // 且不得残留旧的「未实现」文案。
-        if (contextLine.Contains("未实现", StringComparison.Ordinal))
-            return "「上下文」tab 标着「未实现」，但 Token/上下文面板已接入——状态不准确";
-        if (contextLine.Contains("IsEnabled: false", StringComparison.Ordinal))
-            return "「上下文」tab 仍被禁用（IsEnabled 应为 true）";
-        if (!source.Contains("BuildContextTab", StringComparison.Ordinal)
-            || !source.Contains("ApplyUsage", StringComparison.Ordinal))
-            return "「上下文」tab 缺少 BuildContextTab / ApplyUsage 实现";
-
-        // 终端：可点开，有面板构建方法，且右栏实现 IDisposable 回收子进程
-        if (terminalLine.Contains("未实现", StringComparison.Ordinal))
-            return "「终端」tab 标着「未实现」，但控件与 PTY 已经接了——状态不准确";
-
-        if (!source.Contains("BuildTerminalTab", StringComparison.Ordinal))
-            return "「终端」tab 可点开却没有对应的面板构建方法";
-
-        if (!source.Contains("IDisposable", StringComparison.Ordinal))
-            return "RightDock 没有实现 IDisposable——关闭窗口时会残留孤儿 shell 进程";
-
-        var panelPath = Path.Combine(
-            RepoRoot, "src", "DougongDesktop.App", "Shell", "TerminalPanel.cs");
-        if (!File.Exists(panelPath))
-            return "找不到 TerminalPanel.cs——终端 tab 会打开一片空白";
-
-        var panel = File.ReadAllText(panelPath);
-        if (inject)
-            panel += "\n// 注入过时文案：PTY 尚未接入";
-
-        // **2026-11-27 改**：F3/F4 跨平台 PTY 已接入，不再允许保留「PTY 尚未接入」或「暂不可用」文案，
-        // 同时断言 TerminalPanel 真实接线到 IPtySession 与 StartShell。
-        if (panel.Contains("PTY 尚未接入", StringComparison.Ordinal))
-            return "终端面板仍写「PTY 尚未接入」，但 PTY 已经接入——状态过时";
-
-        if (panel.Contains("暂不可用", StringComparison.Ordinal))
-            return "面板仍说「暂不可用」，但 VT 与 PTY 均已可用——状态过时";
-
-        if (!panel.Contains("IPtySession", StringComparison.Ordinal)
-            || !panel.Contains("StartShell", StringComparison.Ordinal))
-            return "终端面板未接入 IPtySession / StartShell——PTY 接线缺失";
-
-        return null;
-    }
-
-    private static string? FindTabDeclaration(string source, string label)
-    {
-        foreach (var line in source.Split('\n'))
-        {
-            if (line.Contains(label, StringComparison.Ordinal)
-                && line.Contains("Keys.", StringComparison.Ordinal)
-                && line.Contains("(", StringComparison.Ordinal))
-                return line;
-        }
 
         return null;
     }
@@ -335,8 +177,6 @@ internal static class DockChecks
             File.WriteAllText(modify, "after — longer content");
             File.Delete(remove);
             File.WriteAllText(added, "brand new");
-
-
 
             if (inject)
             {
