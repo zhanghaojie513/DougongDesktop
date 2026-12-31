@@ -229,6 +229,10 @@ AwAUI.Headless 检查菜单服务先到和页面先挂载两种顺序、卸载�
 
 「子智能体参数」只提交内置插件配置中的 `Subagent`。深度可为 0，并发至少为 1，两项可分别恢复默认。默认模型留空时继承主模型，允许智能体选择模型时需指定至少一个可选模型。设置可从已配置模型中选择，也可手动填写提供商和模型组成的路径。
 
+macOS 桌面端通过 [MacNotifications](../src/DougongDesktop.AwA.Desktop/MacNotifications.cs) 调用 [UserNotifications](../native/notifications-macos/Notifications.m)。AwAUI 0.3.25 的 macOS 通知查询在异步回调时可能访问已失效的栈内存。应用改用 clang 编译的原生 block，每次请求单独关联回调，并限制等待时间。构建和发布时需要 Xcode Command Line Tools，应用包内应包含 `libDougongNotifications.dylib`。Windows、Linux 和 Headless 继续使用窗口提供的通知服务。
+
+运行 `bash scripts/check-awaui-webview-macos.sh` 可在独立应用包中并发查询通知权限，不会申请权限或发送消息。加上 `DOUGONG_AOT_CHECK=1` 可同时检查 NativeAOT 发布。查询成功只表明系统能返回权限状态，横幅展示还取决于应用身份和系统通知设置。
+
 ### 命令面板
 
 在会话工作台点击工具栏「命令」，或按 macOS 的 ⌘+K、Windows 和 Linux 的 Ctrl+K。面板用 AwA.Arc 的 Dialog、Input 和 Button 组成，打开后可直接输入命令、英文关键词、会话标题、会话 ID 或工作区路径。按 ↑ 和 ↓ 循环选择，回车执行，也可点击结果或翻页。Esc 先清空搜索，再关闭面板。点击遮罩可直接关闭。

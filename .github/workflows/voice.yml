@@ -33,8 +33,14 @@ jobs:
             dunst &
             pulseaudio --start
             pactl load-module module-null-sink sink_name=Acceptance
-            pactl set-default-source Acceptance.monitor
-            AUDIO=1 SDL_AUDIO_DRIVER=pulseaudio dotnet run -c Release --no-build --project tests/VoiceProbe
+            pactl load-module module-remap-source master=Acceptance.monitor source_name=VirtualMic
+            pactl set-default-source VirtualMic
+            pactl list short sources
+            pactl info |grep Default
+            AUDIO=1 SDL_AUDIO_DRIVER=pulseaudio dotnet run -c Release --no-build --project tests/VoiceProbe | tee /tmp/results
+            grep -E "Frames=[1-9][0-9]* bytes=[0-9]{4,} error= active=False" /tmp/results
+            grep "Cancel active=False" /tmp/results
+            grep "Notification accepted True" /tmp/results
             dunstctl count displayed'
       - if: runner.os == 'Windows'
         run: |

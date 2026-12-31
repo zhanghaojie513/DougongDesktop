@@ -31,7 +31,12 @@ void dg_permission(long long token, int request, DGReply reply) {
                 (void)granted;
                 @autoreleasepool {
                     @try {
-                        if (error) { dg_send(reply, token, -1); return; }
+                        if (error) {
+                            BOOL denied = [error.domain isEqualToString:UNErrorDomain] &&
+                                error.code == UNErrorCodeNotificationsNotAllowed;
+                            dg_send(reply, token, denied ? (int)UNAuthorizationStatusDenied : -1);
+                            return;
+                        }
                         dg_query_status(token, reply);
                     } @catch (NSException *ex) { (void)ex; dg_send(reply, token, -1); }
                 }
