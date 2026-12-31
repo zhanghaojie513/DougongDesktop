@@ -1,6 +1,7 @@
 """List IPC command names referenced by the Avalonia host but absent from AwAUI."""
 from pathlib import Path
 import re
+import subprocess
 
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -19,7 +20,13 @@ def references(*projects):
 
 
 if __name__ == "__main__":
-    old = references("App", "Ui.Core")
+    # Last main revision containing the Avalonia host. Compare its tracked sources.
+    legacy = subprocess.run(
+        ["git", "grep", "-h", "-o", "-E", r"[[:alnum:]_]+Command", "23a41c6",
+         "--", "src/DougongDesktop.App", "src/DougongDesktop.Ui.Core"],
+        cwd=SRC.parent, check=True, capture_output=True, text=True,
+    )
+    old = set(legacy.stdout.splitlines()).intersection(METHODS)
     new = references("AwA", "AwA.Desktop", "AwA.Extensions", "Presentation")
     print(f"Avalonia {len(old)}   AwAUI {len(new)}   Shared {len(old & new)}   Legacy only {len(old - new)}")
     for name in sorted(old - new, key=METHODS.get):

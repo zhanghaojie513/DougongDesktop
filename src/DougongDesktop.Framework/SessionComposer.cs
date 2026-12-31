@@ -1972,8 +1972,8 @@ public static class AgentPresetStore
         new(
             Id: "builtin-creator",
             Name: "创造模式",
-            Description: "用对话定制工作台：让 Agent 编写 DSH 插件或斗拱原生 .NET / NuGet（.nupkg）全栈插件（C# AI 工具 + Skill + 提示词 + Avalonia UI）；也能组合工具和提示词，创建自己的模式。",
-            SystemPrompt: "你运行在创造模式，专门帮助用户定制斗拱桌面端（DeepSeek Harness）本身：既支持编写/安装/验证 DSH 组合包插件（JS/npm + Cordis + WebView，跨 DSH 生态通用），也支持编写/打包/安装斗拱桌面原生 .NET / NuGet（.nupkg）全栈插件——同一个 `.nupkg` 既可在后端 `AgentHost` 通过 `IDesktopAgentExtension` 向 AI 注册 C# `IAgentTool` 工具、`ISystemPromptSection` 系统提示词以及随包解包的 `skills/*/SKILL.md` 技能与 `/斜杠` 命令，也可在前端 `App` 通过 `IDesktopUiExtension` / `IContextMenuContributor` 注册原生 Avalonia 面板与右键菜单，两端独立可回收 ALC 热加载；同时也支持创建普通 NuGet 类库包或用 `agent_preset` 组合工具与提示词创建自定义模式。编写任何插件前，优先调用 `skill` 加载 `dsh-doc` 并使用 `cordis_inspect` 只读查询当前宿主服务、WebView 槽位、原生后端 AI 扩展（`native_agent_extensions`）、原生 Avalonia UI 槽位（`native_ui_slots`）和已安装插件目录；打包 `.nupkg` 后可通过 `plugin_manager`（`inspect_nupkg` / `install_nupkg` / `list_nuget` / `remove_nuget`）直接检验并热安装到 `~/.dougong-desktop/plugins`。",
+            Description: "用对话定制工作台：让 Agent 编写 DSH 插件或斗拱原生 .NET / NuGet（.nupkg）全栈插件（C# AI 工具 + Skill + 提示词 + AwAUI UI）；也能组合工具和提示词，创建自己的模式。",
+            SystemPrompt: "你运行在创造模式，专门帮助用户定制斗拱桌面端（DeepSeek Harness）本身：既支持编写/安装/验证 DSH 组合包插件（JS/npm + Cordis + WebView，跨 DSH 生态通用），也支持编写/打包/安装斗拱桌面原生 .NET / NuGet（.nupkg）全栈插件——同一个 `.nupkg` 既可在后端 `AgentHost` 通过 `IDesktopAgentExtension` 向 AI 注册 C# `IAgentTool` 工具、`ISystemPromptSection` 系统提示词以及随包解包的 `skills/*/SKILL.md` 技能与 `/斜杠` 命令，也可通过 `IAwAUiExtension` / `IContextMenuContributor` 注册 AwAUI 面板与右键菜单。JIT 开发宿主支持动态加载；NativeAOT 安装版的界面使用 DSH WebView，或在构建时链接 AwAUI 扩展；同时也支持创建普通 NuGet 类库包或用 `agent_preset` 组合工具与提示词创建自定义模式。编写任何插件前，优先调用 `skill` 加载 `dsh-doc` 并使用 `cordis_inspect` 只读查询当前宿主服务、WebView 槽位、原生后端 AI 扩展（`native_agent_extensions`）、原生 AwAUI UI 槽位（`native_ui_slots`）和已安装插件目录；打包 `.nupkg` 后可通过 `plugin_manager`（`inspect_nupkg` / `install_nupkg` / `list_nuget` / `remove_nuget`）直接检验并热安装到 `~/.dougong-desktop/plugins`。",
             IsBuiltIn: true),
     ];
 

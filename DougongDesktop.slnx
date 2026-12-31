@@ -13,7 +13,6 @@
     <Project Path="src/DougongDesktop.Ipc/DougongDesktop.Ipc.csproj" />
     <Project Path="src/DougongDesktop.Framework/DougongDesktop.Framework.csproj" />
     <Project Path="src/DougongDesktop.AgentHost/DougongDesktop.AgentHost.csproj" />
-    <Project Path="src/DougongDesktop.App/DougongDesktop.App.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DougongDesktop.AwA.Headless.Checks/DougongDesktop.AwA.Headless.Checks.csproj" />
@@ -22,6 +21,5 @@
     <Project Path="tests/DougongDesktop.TaskHandoff.Checks/DougongDesktop.TaskHandoff.Checks.csproj" />
     <Project Path="tests/DougongDesktop.ProjectMemory.Checks/DougongDesktop.ProjectMemory.Checks.csproj" />
     <Project Path="tests/DougongDesktop.Architecture.Checks/DougongDesktop.Architecture.Checks.csproj" />
-    <Project Path="tests/DougongDesktop.Ui.Headless.Checks/DougongDesktop.Ui.Headless.Checks.csproj" />
   </Folder>
 </Solution>

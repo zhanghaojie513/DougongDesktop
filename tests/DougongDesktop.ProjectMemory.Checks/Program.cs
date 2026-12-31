@@ -1,16 +1,7 @@
 using System.Text.Json;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Headless;
-using Avalonia.Interactivity;
-using Avalonia.LogicalTree;
 using Dougong.Agent;
-using DougongDesktop.App.Shell;
 using DougongDesktop.Framework;
 using DougongDesktop.Ipc;
-using TKCode.Arc;
-using ArcButton = TKCode.Arc.Button;
-using ArcInput = TKCode.Arc.Input;
 
 var failed = 0;
 void Check(string name, bool condition)
@@ -18,10 +9,7 @@ void Check(string name, bool condition)
     Console.WriteLine($"{(condition ? "PASS" : "FAIL")} {name}");
     if (!condition) failed++;
 }
-AppBuilder.Configure<DougongDesktop.App.App>()
-    .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).UseSkia()
-    .UseArc(arc => arc.UseArcControls().UseArcSpecialAi().UseArcBlocksApp().UseArcBlocksAi().UseArcDock().UseArcMarkdown().UseArcHighlighting().UseArcCodeEditor())
-    .SetupWithoutStarting();
+DesktopProtocol.RegisterMessages();
 
 var root = Path.Combine(Path.GetTempPath(), "dg-project-memory-ui-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
@@ -30,75 +18,42 @@ var path = Path.Combine(root, "decisions.jsonl");
 var service = new ProjectDecisionService(path);
 try
 {
-    var panel = new ProjectDecisionsPanel();
-    panel.SetWorkspace(workspace);
-    ProjectMemoryCommand? lastCommand = null;
-    ProjectMemoriesEvent? lastResult = null;
-    panel.Requested += command =>
+    Task<ProjectMemoriesEvent> Exchange(ProjectMemoryCommand request)
     {
-        // Use the production IPC serializer, including discriminators and new DTOs.
-        var wire = JsonSerializer.Serialize<ClientCommand>(command, DesktopProtocol.Json);
-        var request = (ProjectMemoryCommand)JsonSerializer.Deserialize<ClientCommand>(wire, DesktopProtocol.Json)!;
-        lastCommand = request;
-        var result = service.ExecuteAsync(request).GetAwaiter().GetResult();
-        lastResult = (ProjectMemoriesEvent)JsonSerializer.Deserialize<ServerEvent>(
+        var decoded = (ProjectMemoryCommand)JsonSerializer.Deserialize<ClientCommand>(
+            JsonSerializer.Serialize<ClientCommand>(request, DesktopProtocol.Json), DesktopProtocol.Json)!;
+        return RoundTrip(decoded);
+    }
+
+    async Task<ProjectMemoriesEvent> RoundTrip(ProjectMemoryCommand command)
+    {
+        var result = await service.ExecuteAsync(command);
+        return (ProjectMemoriesEvent)JsonSerializer.Deserialize<ServerEvent>(
             JsonSerializer.Serialize<ServerEvent>(result, DesktopProtocol.Json), DesktopProtocol.Json)!;
-        panel.Apply(lastResult);
+    }
+
+    ProjectMemoryCommand Request(string operation, int revision = 0, ProjectDecisionDraft? draft = null) => new()
+    {
+        RequestId = Guid.NewGuid().ToString("N"), Workspace = workspace, Operation = operation,
+        DecisionId = "transport", ExpectedRevision = revision, Draft = draft
     };
-    void Click(string label) => panel.GetLogicalDescendants().OfType<ArcButton>()
-        .First(b => b.Content?.ToString() == label).RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-    TextBox Field(string label) => panel.GetLogicalDescendants().OfType<TextBox>()
-        .Single(f => f is ArcInput input && input.Label == label || f is Textarea textarea && textarea.Label == label);
-    Click("新增决策");
-    Click("保存并启用");
-    Check("form-requires-source-evidence", lastCommand is null && !string.IsNullOrEmpty(((Textarea)Field("来源原文摘录")).ErrorMessage));
-    Field("决策标题").Text = "桌面端通信";
-    Field("决策内容").Text = "采用 stdio";
-    Field("原因与适用范围").Text = "桌面端进程内外边界";
-    Field("来源位置").Text = "session:desktop@42";
-    Field("来源原文摘录").Text = "用户确认桌面端采用 stdio。";
-    Click("保存并启用");
-    Check("ui-save-roundtrips-into-sdk", lastResult is { Error: null, Items.Count: 1 }
-        && lastResult.Items[0].State == "enabled" && lastResult.Items[0].Revision == 1);
-    var id = lastResult!.Items.Single().DecisionId;
-    Click("修订与来源");
-    Check("ui-shows-exact-source-and-history", lastResult.History?.Count == 1
-        && panel.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("原文摘录\n用户确认") == true));
-    Field("决策内容").Text = "改用 HTTP";
-    Field("来源位置").Text = "document:design.md:23";
-    Field("来源原文摘录").Text = "远程部署使用 HTTP。";
-    Click("保存并启用");
-    Check("ui-revision-uses-latest-version", lastCommand!.ExpectedRevision == 1
-        && lastResult.Items.Single().Revision == 2);
-    Click("修订与来源");
-    Check("revision-preserves-original-evidence", lastResult.History is { Count: 2 } history
+    var original = new ProjectDecisionDraft("桌面端通信", "采用 stdio", "本地工具", "session:desktop@42", "采用 stdio");
+    var incomplete = await Exchange(Request("save", draft: original with { SourceExcerpt = "" }));
+    Check("requires-source-evidence", incomplete.Error != null && incomplete.Items.Count == 0);
+    var first = await Exchange(Request("save", draft: original));
+    Check("save-roundtrips-into-sdk", first.Error == null && first.Items.Single() is { State: "enabled", Revision: 1 });
+    var second = await Exchange(Request("save", 1, original with
+        { Decision = "改用 HTTP", SourceReference = "document:design.md:23", SourceExcerpt = "远程部署使用 HTTP。" }));
+    Check("saves-new-revision", second.Error == null && second.Items.Single().Revision == 2);
+    var history = (await Exchange(Request("history"))).History;
+    Check("revision-preserves-original-evidence", history is { Count: 2 }
         && history.Last().Content.SourceReference == "session:desktop@42"
         && history.First().Content.SourceReference == "document:design.md:23");
+    var revoked = await Exchange(Request("revoke", 2));
+    Check("revokes-with-version-precondition", revoked.Items.Single().State == "revoked");
+    var other = await Exchange(Request("list") with { Workspace = workspace + "-other" });
+    Check("workspace-list-is-isolated", other.Items.Count == 0);
 
-    if (args.Contains("--render"))
-    {
-        var window = new Window
-        {
-            Width = 840, Height = 1000,
-            Content = new ScrollViewer { Content = panel }, Padding = new Thickness(24),
-        };
-        window.Show();
-        window.Measure(new Size(840, 1000)); window.Arrange(new Rect(0, 0, 840, 1000));
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-        using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(840, 1000), new Vector(96, 96));
-        bitmap.Render(window);
-        bitmap.Save(Path.Combine(Path.GetTempPath(), "dougong-project-memory-preview.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-        window.Close();
-    }
-    Click("停用决策");
-    Check("ui-revokes-with-version-precondition", lastResult.Items.Single().State == "revoked"
-        && lastCommand!.ExpectedRevision == 2);
-    panel.SetWorkspace(workspace + "-other");
-    Click("刷新");
-    Check("workspace-switch-clears-history-and-list", lastResult.Items.Count == 0
-        && !panel.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("原文摘录\n用户确认") == true));
-
-    SynchronizationContext.SetSynchronizationContext(null);
     var commandId = 0;
     ProjectMemoryCommand Cmd(string op, int revision = 0) => new()
     {

@@ -1,16 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Headless;
-using Avalonia.Interactivity;
-using Avalonia.LogicalTree;
 using Dougong.Agent;
-using DougongDesktop.App.Shell;
 using DougongDesktop.Framework;
 using DougongDesktop.Ipc;
-using TKCode.Arc;
-using ArcButton = TKCode.Arc.Button;
 
 var failed = 0;
 void Check(string name, bool condition)
@@ -18,10 +10,8 @@ void Check(string name, bool condition)
     Console.WriteLine($"{(condition ? "PASS" : "FAIL")} {name}");
     if (!condition) failed++;
 }
-AppBuilder.Configure<DougongDesktop.App.App>()
-    .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).UseSkia()
-    .UseArc(arc => arc.UseArcControls().UseArcSpecialAi().UseArcBlocksApp().UseArcBlocksAi().UseArcDock().UseArcMarkdown().UseArcHighlighting().UseArcCodeEditor())
-    .SetupWithoutStarting();
+DesktopProtocol.RegisterMessages();
+
 var root = Path.Combine(Path.GetTempPath(), "dg-task-handoff-" + Guid.NewGuid().ToString("N"));
 var workspace = Path.Combine(root, "workspace");
 var sessions = Path.Combine(root, "sessions");
@@ -66,44 +56,26 @@ try
         Write(StoreRecordKind.ModelResponse, new { text = "解析器实现完成，仍需运行测试。", calls = Array.Empty<object>() });
     }
     SessionIndexStore.SaveMetadata(sessions, new("original", "Parser", workspace, DateTimeOffset.UtcNow, 1));
-    var panel = new TaskHandoffsPanel();
-    panel.SetContext(workspace, "original");
-    TaskHandoffCommand? last = null;
-    TaskHandoffsEvent? result = null;
-    HandoffResumePlan? plan = null;
-    panel.Requested += command =>
+    TaskHandoffsEvent Exchange(TaskHandoffCommand command)
     {
-        last = (TaskHandoffCommand)JsonSerializer.Deserialize<ClientCommand>(
+        var request = (TaskHandoffCommand)JsonSerializer.Deserialize<ClientCommand>(
             JsonSerializer.Serialize<ClientCommand>(command, DesktopProtocol.Json), DesktopProtocol.Json)!;
-        if (last.Operation == "resume")
-        {
-            plan = service.BuildResumePlanAsync(last).GetAwaiter().GetResult();
-            panel.CompleteResume(last.RequestId);
-        }
-        else
-        {
-            result = (TaskHandoffsEvent)JsonSerializer.Deserialize<ServerEvent>(
-                JsonSerializer.Serialize<ServerEvent>(service.ExecuteAsync(last).GetAwaiter().GetResult(), DesktopProtocol.Json), DesktopProtocol.Json)!;
-            panel.Apply(result);
-        }
-    };
-    void Click(string label) => panel.GetLogicalDescendants().OfType<ArcButton>()
-        .First(b => b.Content?.ToString() == label).RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-    Textarea Field(string label) => panel.GetLogicalDescendants().OfType<Textarea>().Single(f => f.Label == label);
-    Click("生成交接草稿");
-    var draft = result!.Selected!;
+        var reply = service.ExecuteAsync(request).GetAwaiter().GetResult();
+        return (TaskHandoffsEvent)JsonSerializer.Deserialize<ServerEvent>(
+            JsonSerializer.Serialize<ServerEvent>(reply, DesktopProtocol.Json), DesktopProtocol.Json)!;
+    }
+    var result = Exchange(Command("prepare"));
+    var draft = result.Selected!;
     Check("prepare-uses-real-session-evidence-over-ipc", result.Error is null && draft.State == "draft"
         && draft.Content.Checks.Single() is { Status: "passed", Evidence.Reference: "session:original@3" }
         && draft.Content.Goal == "完成解析器实现");
     Check("draft-cannot-resume", Denied(Command("resume", draft)));
-    Click("确认保存交接");
-    Check("incomplete-draft-cannot-commit", result!.Error is not null);
-    Field("完成条件（每行一项）").Text = "构建和测试通过";
-    Field("下一步").Text = "读取 target.txt，执行 dotnet test。";
-    Field("需核对的文件路径（相对工作区，每行一项）").Text = "target.txt";
-    Field("尚未执行的检查命令（每行一项）").Text = "dotnet test";
-    Click("保存草稿");
-    var reviewed = result!.Selected!;
+    Check("incomplete-draft-cannot-commit", Exchange(Command("commit", draft) with { Content = draft.Content }).Error != null);
+    var reviewed = Exchange(Command("save-draft", draft) with { Content = draft.Content with
+    {
+        CompletionCriteria = ["构建和测试通过"], NextStep = "读取 target.txt，执行 dotnet test。",
+        ReferencedFiles = ["target.txt"], Checks = [.. draft.Content.Checks, new("dotnet test", "notRun", null)]
+    }}).Selected!;
     var fake = reviewed.Content with { Checks = [new("dotnet test", "passed", new("session:original@3", "fake"))] };
     var rejected = service.ExecuteAsync(Command("commit", reviewed) with { Content = fake }).GetAwaiter().GetResult();
     Check("fabricated-success-is-rejected", rejected.Error is not null);
@@ -113,18 +85,14 @@ try
         Draft = new ProjectDecisionDraft("Transport", "stdio", "local", "session:original@1", "Use stdio"),
     }).GetAwaiter().GetResult();
     Check("linked-decision-created", decision.Error is null);
-    Field("关联决策（每行 决策ID@修订号，可留空）").Text = "transport@1";
-    Click("确认保存交接");
-    var committed = result!.Selected!;
+    result = Exchange(Command("commit", reviewed) with { Content = reviewed.Content with { Decisions = [new("transport", 1)] } });
+    var committed = result.Selected!;
     Check("reviewed-content-commits-exact-revision", result.Error is null && committed.State == "committed"
-        && committed.Revision == reviewed.Revision + 1 && Field("任务目标").IsReadOnly);
-    var other = service.ExecuteAsync(Command("prepare") with { Workspace = workspace + "-other" }).GetAwaiter().GetResult();
+        && committed.Revision == reviewed.Revision + 1);
+    var other = Exchange(Command("prepare") with { Workspace = workspace + "-other" });
     Check("cross-workspace-source-is-rejected", other.Error is not null);
-    Click("检查后接续");
-    var inspection = result!.Inspection!;
+    var inspection = Exchange(Command("inspect", committed)).Inspection!;
     Check("inspection-marks-unrun-checks", inspection.Warnings.Any(w => w.Contains("dotnet test")));
-    Click("新建会话并接续");
-    Check("ui-requires-explicit-warning-acknowledgement", plan is null && last!.Operation == "inspect");
     var resume = Command("resume", committed) with { ReviewToken = inspection.ReviewToken };
     Check("host-requires-explicit-warning-acknowledgement", Denied(resume));
     File.WriteAllText(Path.Combine(workspace, "target.txt"), "changed after inspection");
@@ -133,14 +101,12 @@ try
     if (args.Contains("--break=review-token")) stale = stale with { ReviewToken = changed.Inspection!.ReviewToken };
     Check("changes-after-review-invalidate-token", Denied(stale));
     Check("inspection-reports-live-file-change", changed.Inspection!.Differences.Any(x => x.Contains("target.txt")));
-    Click("检查后接续");
-    panel.GetLogicalDescendants().OfType<TKCode.Arc.Switch>().Single().IsChecked = true;
-    Click("新建会话并接续");
-    Check("ui-resumes-with-only-reviewed-handoff", plan is not null && plan.SessionId != "original"
-        && plan.ContextLink is { } link && link.HandoffId == last!.HandoffId && link.Revision == last.Revision
-        && !plan.InitialInput.Contains("target.txt") && !plan.InitialInput.Contains("dotnet test")
-        && !plan.InitialInput.Contains("NotRun") && last.AcceptDifferences);
-    Check("replay-has-stable-new-session-id", plan!.SessionId == TaskHandoffService.ResumeSessionId(last!));
+    var last = resume with { ReviewToken = changed.Inspection!.ReviewToken, AcceptDifferences = true };
+    var plan = service.BuildResumePlanAsync(last).GetAwaiter().GetResult();
+    Check("resume-links-exact-reviewed-handoff", plan.SessionId != "original"
+        && plan.ContextLink is { } link && link.HandoffId == last.HandoffId && link.Revision == last.Revision
+        && !plan.InitialInput.Contains("target.txt") && !plan.InitialInput.Contains("dotnet test"));
+    Check("replay-has-stable-new-session-id", plan.SessionId == TaskHandoffService.ResumeSessionId(last));
     SessionIndexStore.SaveMetadata(sessions, new(plan.SessionId, plan.Title, workspace, DateTimeOffset.UtcNow, 0, plan.InitialInput));
     Check("interrupted-create-preserves-first-input", SessionIndexStore.ReadMetadata(sessions, plan.SessionId)?.HandoffInput == plan.InitialInput);
     decisions.ExecuteAsync(new ProjectMemoryCommand
@@ -156,25 +122,6 @@ try
         { AcceptDifferences = true, ReviewToken = beforeLoss.Inspection!.ReviewToken }));
     var lost = service.ExecuteAsync(Command("inspect", committed)).GetAwaiter().GetResult();
     Check("missing-source-is-visible", lost.Inspection!.Warnings.Any(w => w.Contains("原会话")));
-    // An actual transport failure must release pending state so a new request works.
-    panel.SetContext(workspace, "original");
-    var offline = new TaskHandoffsPanel(); offline.SetContext(workspace, "original");
-    TaskHandoffCommand? offlineRequest = null;
-    offline.Requested += c => offlineRequest = c;
-    void OfflineClick() => offline.GetLogicalDescendants().OfType<ArcButton>().First(b => b.Content?.ToString() == "刷新交接列表")
-        .RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-    OfflineClick(); var firstRequest = offlineRequest!.RequestId;
-    offline.ShowTransportError(firstRequest); OfflineClick();
-    Check("transport-failure-allows-retry", offlineRequest!.RequestId != firstRequest);
-    if (args.Contains("--render"))
-    {
-        var window = new Window { Width = 840, Height = 1100, Content = new ScrollViewer { Content = panel }, Padding = new Thickness(24) };
-        window.Show(); window.Measure(new Size(840, 1100)); window.Arrange(new Rect(0, 0, 840, 1100));
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-        using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(840, 1100), new Vector(96, 96));
-        bitmap.Render(window); bitmap.Save(Path.Combine(Path.GetTempPath(), "dougong-task-handoff-preview.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-        window.Close();
-    }
     service.DisposeAsync().AsTask().GetAwaiter().GetResult();
     service = new TaskHandoffService(decisions, sessions, handoffPath);
     var restored = service.ExecuteAsync(Command("load", committed)).GetAwaiter().GetResult();

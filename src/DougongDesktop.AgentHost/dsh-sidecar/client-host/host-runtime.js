@@ -628,7 +628,7 @@
     )
   }
 
-  // Allow native Avalonia shell to live-update session/theme/slot without page reload
+  // Allow native AwAUI shell to live-update session/theme/slot without page reload
   window.__DSH_HOST_UPDATE__ = function updateHost(patch) {
     if (!patch || typeof patch !== 'object') return
     if (typeof patch.theme === 'string') {

@@ -26,7 +26,7 @@ public static class BrowserUrlValidator
     [
         new("Localhost :3000", "http://localhost:3000", "常见 React / Next.js 本地开发服务"),
         new("Localhost :5173", "http://localhost:5173", "常见 Vite 前端开发服务"),
-        new("TKCode.Arc 文档", "https://docs.tkcode.si", "组件与主题参考文档"),
+        new("AwA.Arc 文档", "https://awaui.com/arc/", "组件与主题参考文档"),
     ];
 
     /// <summary>

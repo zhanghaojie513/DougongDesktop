@@ -14,7 +14,7 @@ env:
 
 jobs:
   build-check:
-    # 与 SDK 仓库一致跑双平台：Avalonia 是跨平台框架，
+    # 与 SDK 仓库一致跑双平台：AwAUI 是跨平台框架，
     # 只在 Windows 上绿说明不了 Linux/macOS 能用。
     # 两个平台跑同一份 scripts/all-checks.sh，保证检查内容不因平台分叉。
     strategy:

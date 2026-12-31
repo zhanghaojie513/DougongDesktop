@@ -60,4 +60,6 @@ public enum ExtensionLoadStatus
     Rejected,
     /// <summary>一个 dll 多个实现，需显式指定。</summary>
     Ambiguous,
+    /// <summary>UI 入口不适用于当前宿主。包及其后端由各自的加载器处理。</summary>
+    Incompatible,
 }

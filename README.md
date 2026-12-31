@@ -165,7 +165,7 @@ dotnet run --project src/DougongDesktop.AwA.Desktop -c Release
 
 首次使用时，在左下角「设置 → 模型提供商」中选择内置服务或新增自定义服务，填写地址、模型和 API Key，点击「保存并应用」。也可使用下方环境变量。
 
-「插件管理」可管理 DSH 组合包、内置与实验性插件、MCP 连接器和 NuGet 原生包。依赖 Avalonia 的插件自带界面仍需通过 `dotnet run --project src/DougongDesktop.App -c Release` 打开兼容宿主。
+「插件管理」可管理 DSH 组合包、内置与实验性插件、MCP 连接器和 NuGet 原生包。旧版 Avalonia 插件需要迁移界面入口。RC 安装版支持 DSH WebView 或预编译 AwAUI 扩展，后端插件仍由 AgentHost 独立加载。
 
 <details>
 <summary><b>高级：使用环境变量覆盖引擎配置（可选）</b></summary>
@@ -246,14 +246,13 @@ src/
 ├── DougongDesktop.Ipc/             纯 IPC 协议契约（NDJSON over TCP，零外部依赖）
 ├── DougongDesktop.Framework/       SDK 装配层、内置插件工具、NativeAgentExtensionLoader
 ├── DougongDesktop.AgentHost/       独立引擎宿主进程 + dsh-sidecar (Node Cordis / React 19 WebView)
-├── DougongDesktop.Ui.Core/         Avalonia 兼容契约和旧版槽位
+├── DougongDesktop.Ui.Core/         共享工作台模型与设置
 ├── DougongDesktop.Packages/        共享 NuGet 安装、市场检索与菜单注册表
 ├── DougongDesktop.Client/          引擎客户端与 PTY
 ├── DougongDesktop.Presentation/    会话与参考资料状态
 ├── DougongDesktop.AwA.Extensions/  AwAUI 插件入口与面板契约
 ├── DougongDesktop.AwA/             AwA.Arc 页面与 Dock
-├── DougongDesktop.AwA.Desktop/     默认桌面宿主
-└── DougongDesktop.App/             Avalonia 兼容宿主
+└── DougongDesktop.AwA.Desktop/     桌面宿主
 
 tests/
 ├── DougongDesktop.Architecture.Checks/   架构边界守卫、工具/插件/协议全链路验证（含 --break 反证）

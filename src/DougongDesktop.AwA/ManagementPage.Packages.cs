@@ -19,7 +19,7 @@ public sealed partial class ManagementPage
             content.Add(Note("未配置插件目录"));
             return;
         }
-        content.Add(Block("查找原生包", Note("仅安装可信来源的包。AwAUI 扩展安装后即时加载，Avalonia 扩展需要兼容宿主。"),
+        content.Add(Block("查找原生包", Note("仅安装可信来源的包。JIT 开发宿主可动态加载 AwAUI 扩展。旧版 Avalonia 界面应迁移至 AwAUI 或 DSH WebView。"),
             Field("native-query", "关键词或包 ID"),
             Row(Btn("搜索", SearchPackages, "native-search", true, Busy),
                 Btn("选择本地 .nupkg", PickPackage, "native-pick", disabled: Busy))));
