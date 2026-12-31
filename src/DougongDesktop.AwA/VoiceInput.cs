@@ -6,7 +6,7 @@ using Button = AwA.Arc.Button;
 
 namespace DougongDesktop.AwAFrontend;
 
-public sealed class VoiceInput : Component
+public sealed partial class VoiceInput : Component
 {
     public ConversationWorkspace Model { get; set; } = null!;
     public ConversationSession Session { get; set; } = null!;

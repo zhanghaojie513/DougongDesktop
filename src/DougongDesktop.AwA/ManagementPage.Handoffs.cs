@@ -413,10 +413,12 @@ public sealed partial class ManagementPage
         }
 
         var body = new List<Node>();
+        var diffIdx = 0;
         foreach (var diff in report.Differences)
-            body.Add(new Alert { Tone = AlertTone.Warning, Description = "变化 · " + diff });
+            body.Add(new Alert { Key = $"diff:{diffIdx++}", Tone = AlertTone.Warning, Description = "变化 · " + diff });
+        var warnIdx = 0;
         foreach (var warning in report.Warnings)
-            body.Add(new Alert { Tone = AlertTone.Danger, Description = "待核实 · " + warning });
+            body.Add(new Alert { Key = $"warn:{warnIdx++}", Tone = AlertTone.Danger, Description = "待核实 · " + warning });
         if (!NeedsAcceptance)
         {
             body.Add(new Alert

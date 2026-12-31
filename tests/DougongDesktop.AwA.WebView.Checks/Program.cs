@@ -276,7 +276,7 @@ sealed class ProbeApp(string hostUrl, string fixture, DesktopPreferences setting
     }
 }
 
-sealed class ProbePanel : Component
+sealed partial class ProbePanel : Component
 {
     public required string HostUrl { get; init; }
     public ArcExtensionHost Extensions { get; } = new();

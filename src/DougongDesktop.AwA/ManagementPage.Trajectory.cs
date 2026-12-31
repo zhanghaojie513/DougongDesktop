@@ -358,10 +358,13 @@ public sealed partial class ManagementPage
             {
                 string Name(string id) => turn.Agents.FirstOrDefault(a => a.Id == id)?.Name ?? id;
                 var handoffRows = new List<Node>();
+                var linkIdx = 0;
                 foreach (var link in links)
                 {
+                    var lKey = linkIdx++;
                     handoffRows.Add(new Div
                     {
+                        Key = $"handoff:{lKey}",
                         Style = "display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--dg-space-2);"
                             + "padding:var(--dg-space-1) var(--dg-space-2);border-radius:var(--dg-space-1);background-color:var(--dg-subtle);",
                         Children =
@@ -371,7 +374,7 @@ public sealed partial class ManagementPage
                                 Style = "display:flex;align-items:center;gap:var(--dg-space-1);font-size:var(--arc-type-sm);color:var(--dg-foreground);",
                                 Children =
                                 [
-                                    new Icon { Document = DesktopIcons.GitBranch, Size = DesktopIcons.HintSize },
+                                    new Icon { Key = $"handoff-icon:{lKey}", Document = DesktopIcons.GitBranch, Size = DesktopIcons.HintSize },
                                     new Text($"{Name(link.FromAgentId)} → {Name(link.ToAgentId)}")
                                 ]
                             },
@@ -679,7 +682,7 @@ public sealed partial class ManagementPage
                 Rest = new AttributeDictionary { ["aria-expanded"] = folded ? "false" : "true" },
                 Children =
                 [
-                    new Icon { Document = folded ? DesktopIcons.ChevronRight : DesktopIcons.ChevronDown, Size = DesktopIcons.HintSize },
+                    new Icon { Key = $"group-icon:{id}", Document = folded ? DesktopIcons.ChevronRight : DesktopIcons.ChevronDown, Size = DesktopIcons.HintSize },
                     new Text($"{(folded ? "展开" : "折叠")}第 {group.TurnNumber} 轮 · {groupEvents.Length} 个事件")
                 ],
                 OnClick = _ => { Toggle(_foldedTurns, id); RefreshContent(); }
@@ -796,6 +799,7 @@ public sealed partial class ManagementPage
                         var capturedRowId = row.Id;
                         rowLeft.Add(new Button
                         {
+                            Key = $"fold:{id}:{capturedRowId}",
                             Class = "trace-row-fold",
                             Variant = ButtonVariant.Ghost,
                             Rest = new AttributeDictionary
@@ -803,7 +807,7 @@ public sealed partial class ManagementPage
                                 ["aria-label"] = rowFolded ? "展开子项" : "折叠子项",
                                 ["aria-expanded"] = rowFolded ? "false" : "true"
                             },
-                            Children = [new Icon { Document = rowFolded ? DesktopIcons.ChevronRight : DesktopIcons.ChevronDown, Size = DesktopIcons.HintSize }],
+                            Children = [new Icon { Key = $"fold-icon:{id}:{capturedRowId}", Document = rowFolded ? DesktopIcons.ChevronRight : DesktopIcons.ChevronDown, Size = DesktopIcons.HintSize }],
                             OnClick = _ => { Toggle(foldSet, (id, capturedRowId)); RefreshContent(); }
                         });
                     }
@@ -816,7 +820,7 @@ public sealed partial class ManagementPage
                     eventBtn.Children =
                     [
                         TraceDot(colorToken),
-                        new Icon { Document = TraceKindIcon(row.Kind), Size = DesktopIcons.HintSize },
+                        new Icon { Key = $"row-icon:{id}:{row.Id}", Document = TraceKindIcon(row.Kind), Size = DesktopIcons.HintSize },
                         new Text($"{row.StepNumber} · {row.RoleLabel} · {TraceClip(row.Title, 44)}")
                     ];
                     rowLeft.Add(eventBtn);

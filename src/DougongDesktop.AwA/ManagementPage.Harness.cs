@@ -252,7 +252,7 @@ public sealed partial class ManagementPage
                 var campId = c.Id;
                 var lines = new List<Node>
                 {
-                    Row(new Badge { Variant = BadgeVariant.Secondary, Children = [new Text(c.Kind)] },
+                    Row(new Badge { Key = $"kind:{campId}", Variant = BadgeVariant.Secondary, Children = [new Text(c.Kind)] },
                         Note($"{c.Id} · 聚类 {c.ClusterId[..Math.Min(12, c.ClusterId.Length)]} · {c.Status} · {c.CreatedAt.LocalDateTime:g}")),
                     Note("理由：" + c.Reason + (c.RepositoryPath is { Length: > 0 } rp ? $" · 仓库 {rp}" : ""))
                 };
