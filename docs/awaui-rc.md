@@ -1,6 +1,6 @@
 # Dougong Desktop 0.1.0-rc.5 安装与验收
 
-RC5 使用 AwAUI 0.4.0 和 AwA.Arc 0.4.0。三端使用同一提交构建。安装包位于仓库的 `artifacts/rc5/`，桌面 UI 编译为 NativeAOT 可执行文件，独立的 `engine` 目录包含自包含 JIT AgentHost、.NET 11 运行时和 DSH sidecar 脚本。无需安装 .NET SDK。首次启动若未指定 `DOUGONG_WORKSPACE`，安装版使用用户主目录下的 `Dougong` 作为初始工作区。进入设置配置模型后即可对话。
+RC5 使用 AwAUI 0.4.0 和 AwA.Arc 0.4.1。三端使用同一提交构建。安装包位于仓库的 `artifacts/rc5/`，桌面 UI 编译为 NativeAOT 可执行文件，独立的 `engine` 目录包含自包含 JIT AgentHost、.NET 11 运行时和 DSH sidecar 脚本。无需安装 .NET SDK。首次启动若未指定 `DOUGONG_WORKSPACE`，安装版使用用户主目录下的 `Dougong` 作为初始工作区。进入设置配置模型后即可对话。
 
 ## 安装
 
