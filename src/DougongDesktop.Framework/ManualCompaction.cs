@@ -1,6 +1,4 @@
-using System.Security.Cryptography;
 using System.Text.Json;
-using Dougong.Agent;
 
 namespace DougongDesktop.Framework;
 
@@ -19,17 +17,6 @@ internal sealed record ManualCompaction(int LastIndex, string Summary, string Pr
             Console.Error.WriteLine($"[framework] 无法恢复手动压缩，使用原历史（{ex.GetType().Name}）。");
             return null;
         }
-    }
-
-    internal static string Fingerprint(IReadOnlyList<AgentMessage> history, int last) =>
-        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(history.Take(last + 1))));
-
-    internal IReadOnlyList<AgentMessage> Apply(IReadOnlyList<AgentMessage> history)
-    {
-        if (LastIndex < 2 || LastIndex >= history.Count || string.IsNullOrWhiteSpace(Summary) ||
-            PrefixHash != Fingerprint(history, LastIndex)) return history;
-        var checkpoint = new CompactionCheckpoint(CompactionPhase.Completed, 1, 1, LastIndex, 1, LastIndex, Summary, null);
-        return CompactionApply.TryApply(history, checkpoint) ?? history;
     }
 
     internal void Save(string path)

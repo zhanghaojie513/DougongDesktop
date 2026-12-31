@@ -1313,7 +1313,7 @@ public sealed class SessionRuntime : IAsyncDisposable
         }
 
         var raw = await RawHistoryAsync(cancellationToken).ConfigureAwait(false);
-        var history = _manualCompaction?.Apply(raw) ?? raw;
+        var history = ApplyManualCompaction(raw);
         if (history.Count < 4)
         {
             return new SessionCompactedEvent
@@ -1398,7 +1398,7 @@ public sealed class SessionRuntime : IAsyncDisposable
         if (compacted == null || string.IsNullOrWhiteSpace(checkpoint.Summary))
             throw new InvalidOperationException("无可用摘要，已保留原历史。");
         var lastIndex = checkpoint.LastIndex + raw.Count - history.Count;
-        var saved = new ManualCompaction(lastIndex, checkpoint.Summary, ManualCompaction.Fingerprint(raw, lastIndex));
+        var saved = new ManualCompaction(lastIndex, checkpoint.Summary, HistoryFingerprint(raw, lastIndex));
         if (_compactionPath != null) saved.Save(_compactionPath);
         _manualCompaction = saved;
 
@@ -1432,7 +1432,22 @@ public sealed class SessionRuntime : IAsyncDisposable
     public async Task<IReadOnlyList<AgentMessage>> BuildHistoryAsync(CancellationToken cancellationToken)
     {
         var history = await RawHistoryAsync(cancellationToken).ConfigureAwait(false);
-        return _manualCompaction?.Apply(history) ?? history;
+        return ApplyManualCompaction(history);
+    }
+
+    private static string HistoryFingerprint(IReadOnlyList<AgentMessage> history, int last) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(history.Take(last + 1))));
+
+    private IReadOnlyList<AgentMessage> ApplyManualCompaction(IReadOnlyList<AgentMessage> history)
+    {
+        var saved = _manualCompaction;
+        if (saved == null || saved.LastIndex < 2 || saved.LastIndex >= history.Count ||
+            string.IsNullOrWhiteSpace(saved.Summary) || saved.PrefixHash != HistoryFingerprint(history, saved.LastIndex))
+            return history;
+        var checkpoint = new CompactionCheckpoint(CompactionPhase.Completed, 1, 1,
+            saved.LastIndex, 1, saved.LastIndex, saved.Summary, null);
+        return CompactionApply.TryApply(history, checkpoint) ?? history;
     }
 
     private async Task<IReadOnlyList<AgentMessage>> RawHistoryAsync(CancellationToken cancellationToken)
