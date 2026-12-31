@@ -38,6 +38,12 @@ namespace DougongDesktop.Framework;
 /// </remarks>
 public sealed class SessionRuntime : IAsyncDisposable
 {
+    // The SDK dispatcher lives for the session, while IPC cards belong to one turn.
+    // Scope the routing ID to the originating async flow, including parallel tools.
+    private static readonly AsyncLocal<(string Session, string Turn)?> DecisionScope = new();
+    internal static string? DecisionTurn(string sessionId) =>
+        DecisionScope.Value is { } scope && scope.Session == sessionId ? scope.Turn : null;
+
     private readonly IAgentRuntime _runtime;
     private readonly List<TurnSnapshot> _turns = [];
     private readonly object _sync = new();
@@ -544,6 +550,7 @@ public sealed class SessionRuntime : IAsyncDisposable
             UpdatedAt = DateTimeOffset.Now;
         }
 
+        var previousScope = DecisionScope.Value;
         TurnCompletedEvent completion;
         _currentTurn = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _currentAssistantItemId = null;
@@ -643,6 +650,7 @@ public sealed class SessionRuntime : IAsyncDisposable
             var sawTurnCacheWrite = false;
             var turnIndex = Math.Max(0, _turns.Count - 1);
 
+            DecisionScope.Value = (SessionId, turnId);
             TaskContext?.BeginTurn(turnId, userInput, e => emit(e with { Sequence = NextSequence() }));
             await foreach (var evt in _runtime.RunAsync(request, _currentTurn.Token)
                                .ConfigureAwait(false))
@@ -880,6 +888,7 @@ public sealed class SessionRuntime : IAsyncDisposable
         }
         finally
         {
+            DecisionScope.Value = previousScope;
             TaskContext?.EndTurn();
             _currentTurn?.Dispose();
             _currentTurn = null;

@@ -270,7 +270,7 @@ public sealed class AskUserQuestionTool : IAgentTool
         var request = new UserQuestionRequest(
             RequestId: invocation.InvocationId,
             SessionId: _sessionId,
-            TurnId: string.Empty,
+            TurnId: SessionRuntime.DecisionTurn(_sessionId) ?? string.Empty,
             InvocationId: invocation.InvocationId,
             Questions: questions,
             ExpiresAt: DateTimeOffset.Now + _timeout);

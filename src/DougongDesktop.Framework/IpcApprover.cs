@@ -88,7 +88,7 @@ public sealed class IpcApprover : IToolApprover
         var approval = new ApprovalRequest(
             RequestId: request.InvocationId,
             SessionId: request.SessionId,
-            TurnId: request.TurnId,
+            TurnId: SessionRuntime.DecisionTurn(request.SessionId) ?? request.TurnId,
             InvocationId: request.InvocationId,
             ToolName: request.Tool.Name,
             Summary: DescribeSummary(request),

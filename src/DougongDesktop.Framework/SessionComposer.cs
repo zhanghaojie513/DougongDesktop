@@ -1221,6 +1221,7 @@ public sealed class SessionComposer : IDisposable
                     // dispatcher 是唯一执行入口，外层套 Agent 循环并发闸门 + 工具结果精简器（对齐 dsh tool-result-pruner）。
                     var innerDispatcher = new ToolDispatcher(
                         approver: resolvedApprover,
+                        sessionId: sessionId,
                         workspace: workspace,
                         pathGuard: new WorkspacePathGuard(workspace));
                     var cappedDispatcher = new ConcurrencyCappedDispatcher(
