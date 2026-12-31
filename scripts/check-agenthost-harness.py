@@ -22,16 +22,26 @@ class Model(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers['Content-Length']))
         body = json.loads(raw.decode('utf-8')) if raw else {}
         msgs = body.get('messages', [])
-        has_tool_result = any(m.get('role') == 'tool' for m in msgs)
+        results = [m for m in msgs if m.get('role') == 'tool']
+        retry = any('CHECK_READ_RETRY' in json.dumps(m) for m in msgs)
         want_tool_fail = any('TRIGGER_TOOL_FAILURE' in json.dumps(m) for m in msgs)
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
-        if want_tool_fail and not has_tool_result:
+        write = any('CHECK_WRITE_ROUTE' in json.dumps(m) for m in msgs)
+        ask = any('CHECK_QUESTION_ROUTE' in json.dumps(m) for m in msgs)
+        if (retry and len(results) < 2) or ((want_tool_fail or write or ask) and not results):
+            name, args = 'read_file', {'path': 'does-not-exist-harness-probe.txt'}
+            if retry:
+                args = {'path': 'retry.txt'}
+            elif write:
+                name, args = 'write_file', {'path': 'route.txt', 'content': 'approved'}
+            elif ask:
+                name, args = 'ask_user_question', {'questions': [{'question': 'Choose', 'options': [{'label': 'A'}, {'label': 'B'}]}]}
             rows = [
                 dict(choices=[dict(index=0, delta=dict(tool_calls=[dict(
-                    index=0, id='call_harness_probe', type='function',
-                    function=dict(name='read_file', arguments='{"path":"does-not-exist-harness-probe.txt"}'))]),
+                    index=0, id=f'call_harness_probe_{len(results)}', type='function',
+                    function=dict(name=name, arguments=json.dumps(args)))]),
                     finish_reason=None)]),
                 dict(choices=[dict(index=0, delta={}, finish_reason='tool_calls')],
                      usage=dict(prompt_tokens=30, completion_tokens=8, total_tokens=38))
@@ -57,11 +67,13 @@ def wait(read):
 
 
 @contextmanager
-def launch(home, server, enabled=True):
+def launch(home, server, enabled=True, policy=None):
     env = dict(os.environ, HOME=str(home), DOTNET_CLI_HOME=str(home), DOUGONG_SESSION_DIR=str(home/'sessions'),
                DOUGONG_PROVIDER_BASE=f'http://127.0.0.1:{server.server_port}/v1',
                DOUGONG_PROVIDER_MODEL='fixture', DOUGONG_PROVIDER_PROTOCOL='openai',
                DOUGONG_PROVIDER_KEY='PRIVATE_KEY', DOUGONG_HARNESS_CAPTURE=str(int(enabled)))
+    if policy:
+        env['DOUGONG_APPROVAL_POLICY'] = policy
     endpoint = home/'.dougong-desktop/endpoint.json'
     process = subprocess.Popen(['dotnet', host, '--workspace', home], cwd=home, env=env, stderr=subprocess.DEVNULL)
     try:
@@ -80,14 +92,40 @@ def launch(home, server, enabled=True):
 
 def turn(home, port, prompt="PRIVATE_PROMPT"):
     with socket.create_connection(('127.0.0.1', port), timeout=20) as conn, conn.makefile('rb') as reader:
+        turn_id = None
+        received = set()
+        statuses = []
         def exchange(command, expected):
+            nonlocal turn_id
             conn.sendall((json.dumps(command)+'\n').encode())
             for line in reader:
                 event = json.loads(line)
+                if event['method'] == 'item/updated' and 'toolName' in event['item']:
+                    item = event['item']
+                    status = item['status'].lower()
+                    if status in ('rejected', 'failed', 'succeeded'):
+                        statuses.append(status)
+                    if prompt == 'CHECK_READ_RETRY' and status == 'failed':
+                        (home/'retry.txt').write_text('retry succeeded')
+                if event['method'] == 'turn/started':
+                    turn_id = event['turnId']
+                if event['method'] in ('approval/requested', 'question/requested'):
+                    request = event['request']
+                    assert turn_id and (request['sessionId'], request['turnId']) == (session, turn_id), event['method']
+                    received.add(event['method'])
+                if event['method'] == 'question/requested':
+                    req_id = request['requestId']
+                    cancel = prompt == 'CHECK_QUESTION_ROUTE_CANCEL'
+                    answers = [] if cancel else [dict(questionId=request['questions'][0]['id'], selectedOptions=['B'])]
+                    reply = dict(method='question/respond', requestId='answer-' + req_id,
+                                 response=dict(requestId=req_id, answers=answers, cancelled=cancel))
+                    conn.sendall((json.dumps(reply)+'\n').encode())
+                    continue
                 if event['method'] == 'approval/requested':
                     req_id = event['request']['requestId']
+                    decision = 'Deny' if prompt == 'CHECK_WRITE_ROUTE_DENY' else 'AllowOnce'
                     reply = dict(method='approval/respond', requestId='apr-' + req_id,
-                                 response=dict(requestId=req_id, decision='AllowOnce', reason='harness probe'))
+                                 response=dict(requestId=req_id, decision=decision, reason='harness probe'))
                     conn.sendall((json.dumps(reply)+'\n').encode())
                     continue
                 if event['method'] == expected:
@@ -100,6 +138,16 @@ def turn(home, port, prompt="PRIVATE_PROMPT"):
         result = exchange(dict(method='turn/start', requestId='turn', sessionId=session, input=prompt),
                           'turn/completed')
         assert result['status'].lower() == 'completed', result
+        if prompt == 'CHECK_WRITE_ROUTE_DENY':
+            assert 'approval/requested' in received and not (home/'route.txt').exists()
+        if prompt == 'CHECK_WRITE_ROUTE':
+            assert 'approval/requested' in received and (home/'route.txt').read_text() == 'approved'
+        if prompt == 'CHECK_READ_RETRY':
+            assert statuses == ['failed', 'succeeded'], statuses
+        if prompt.startswith('CHECK_WRITE_ROUTE'):
+            assert statuses == (['rejected'] if prompt.endswith('_DENY') else ['succeeded']), statuses
+        if prompt.startswith('CHECK_QUESTION_ROUTE'):
+            assert 'question/requested' in received
         return session
 
 
@@ -236,5 +284,14 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             test(Path(tmp), server)
+            with tempfile.TemporaryDirectory() as isolated:
+                root = Path(isolated)
+                with launch(root, server, False, policy='AskAlways') as port:
+                    turn(root, port, 'CHECK_WRITE_ROUTE_DENY')
+                    turn(root, port, 'CHECK_WRITE_ROUTE')
+                    turn(root, port, 'CHECK_QUESTION_ROUTE')
+                    turn(root, port, 'CHECK_QUESTION_ROUTE_CANCEL')
+                    turn(root, port, 'CHECK_READ_RETRY')
+                print('PASS desktop approval, question routing and read retry')
         finally:
             server.shutdown()

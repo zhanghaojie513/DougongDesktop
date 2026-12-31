@@ -2529,7 +2529,7 @@ public sealed class ComputerUseTool(
             new UserQuestionRequest(
                 RequestId: reqId,
                 SessionId: sessionId,
-                TurnId: "cua",
+                TurnId: SessionRuntime.DecisionTurn(sessionId) ?? "cua",
                 InvocationId: reqId,
                 Questions: [question],
                 ExpiresAt: DateTimeOffset.UtcNow.AddMinutes(5)),
