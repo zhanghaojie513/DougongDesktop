@@ -148,7 +148,32 @@ def turn(home, port, prompt="PRIVATE_PROMPT"):
             assert statuses == (['rejected'] if prompt.endswith('_DENY') else ['succeeded']), statuses
         if prompt.startswith('CHECK_QUESTION_ROUTE'):
             assert 'question/requested' in received
+        if prompt == 'CHECK_LIVE_HANDOFF':
+            check_live_handoff(exchange, home, session)
         return session
+
+
+def check_live_handoff(exchange, home, session):
+    # Keep the original store leased throughout preparation, verification and resume.
+    def handoff(operation, expected='handoff/result', **fields):
+        result = exchange(dict(method='handoff/command', workspace=str(home), operation=operation,
+                               requestId='check-' + operation, **fields), expected)
+        assert not result.get('error'), result.get('error')
+        return result
+
+    draft = handoff('prepare', sourceSessionId=session)['selected']
+    content = draft['content']
+    assert content['sourceSessionId'] == session and 'CHECK_LIVE_HANDOFF' in content['goal']
+    content.update(completionCriteria=['verify continuity'], remainingWork=['continue'],
+                   nextStep='confirm continuity')
+    committed = handoff('commit', handoffId=draft['handoffId'], revision=draft['revision'],
+                        content=content)['selected']
+    ref = dict(handoffId=committed['handoffId'], revision=committed['revision'])
+    report = handoff('inspect', **ref)['inspection']
+    assert not any('原会话来源已不可复核' in w for w in report['warnings'])
+    opened = handoff('resume', 'session/opened', reviewToken=report['reviewToken'],
+                     acceptDifferences=True, **ref)
+    assert opened['snapshot']['id'] != session and opened['handoffInput']
 
 
 def send_feedback(port, session_id, item_id, rating, reason):
@@ -292,6 +317,7 @@ if __name__ == '__main__':
                     turn(root, port, 'CHECK_QUESTION_ROUTE')
                     turn(root, port, 'CHECK_QUESTION_ROUTE_CANCEL')
                     turn(root, port, 'CHECK_READ_RETRY')
-                print('PASS desktop approval, question routing and read retry')
+                    turn(root, port, 'CHECK_LIVE_HANDOFF')
+                print('PASS desktop approval, question routing, read retry and live handoff')
         finally:
             server.shutdown()

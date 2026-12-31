@@ -756,6 +756,7 @@ public sealed class SessionComposer : IDisposable
     private IMemoryInjector? _memoryInjector;
     private readonly ProjectDecisionService _projectDecisions;
     private readonly TaskHandoffService _handoffs;
+    public void AttachHandoffSourceLookup(Func<string, SessionRuntime?> lookup) => _handoffs.FindLiveSource = lookup;
     public Task<TaskHandoffsEvent> ExecuteHandoffAsync(TaskHandoffCommand command, CancellationToken ct) =>
         _handoffs.ExecuteAsync(command, ct);
     public Task<HandoffResumePlan> BuildHandoffResumeAsync(TaskHandoffCommand command, CancellationToken ct) =>

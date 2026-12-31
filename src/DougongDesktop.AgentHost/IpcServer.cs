@@ -62,6 +62,7 @@ public sealed class IpcServer : IAsyncDisposable
     public IpcServer(SessionComposer composer, EngineOptions options, string workspace)
     {
         _composer = composer;
+        _composer.AttachHandoffSourceLookup(id => _sessions.GetValueOrDefault(id));
         _options = options;
         _workspace = workspace;
         _dshSidecar = new DshSidecarBridge(_dshPlugins, workspace, shellHandler: ExecuteDshPluginShellAsync);
