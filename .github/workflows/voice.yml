@@ -1,0 +1,44 @@
+name: Voice capture and notification acceptance
+on:
+  push:
+    branches: ['verify/dg-voice-*']
+permissions:
+  contents: read
+jobs:
+  repro:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: dotnet run -c Release --project tests/DougongDesktop.AwA.Headless.Checks -- --stress-mcp
+      - run: dotnet build -c Release tests/VoiceProbe
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources update -qq
+          sudo apt-get install -y libxkbcommon-x11-0 libgtk-3-0t64 xvfb xauth dbus-x11 openbox dunst pulseaudio pulseaudio-utils
+          dbus-run-session -- xvfb-run -a bash -e -c '
+            openbox &
+            dunst &
+            pulseaudio --start
+            pactl load-module module-null-sink sink_name=Acceptance
+            pactl set-default-source Acceptance.monitor
+            AUDIO=1 SDL_AUDIO_DRIVER=pulseaudio dotnet run -c Release --no-build --project tests/VoiceProbe
+            dunstctl count displayed'
+      - if: runner.os == 'Windows'
+        run: |
+          Get-Service AudioSrv
+          Get-CimInstance Win32_SoundDevice | Select-Object Name,Status
+          $env:AUDIO="1"
+          dotnet run -c Release --no-build --project tests/VoiceProbe

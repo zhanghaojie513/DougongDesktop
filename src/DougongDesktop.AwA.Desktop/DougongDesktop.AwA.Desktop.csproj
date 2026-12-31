@@ -17,4 +17,14 @@
     <PackageReference Include="AwAUI.Desktop.Linux" />
     <PackageReference Include="AwAUI.DevTools" />
   </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <Content Include="$(IntermediateOutputPath)libDougongNotifications.dylib" Link="libDougongNotifications.dylib"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildMacNotifications" BeforeTargets="PrepareForBuild" Condition="$([MSBuild]::IsOSPlatform('OSX'))"
+          Inputs="../../native/notifications-macos/Notifications.m;$(MSBuildProjectFullPath)"
+          Outputs="$(IntermediateOutputPath)libDougongNotifications.dylib">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Exec Command="xcrun clang -dynamiclib -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 -fobjc-arc -fblocks -framework Foundation -framework UserNotifications -install_name @rpath/libDougongNotifications.dylib ../../native/notifications-macos/Notifications.m -o &quot;$(IntermediateOutputPath)libDougongNotifications.dylib&quot;" />
+  </Target>
 </Project>

@@ -37,6 +37,7 @@ public sealed class AwAApplication : Application
     public DesktopPreferences Preferences { get; init; } = new();
     public TaskContextViewModel? TaskContext { get; init; }
     public ConversationWorkspace? Workspace { get; init; }
+    public NotificationService? NotificationOverride { get; init; }
     public Func<IVoiceRecorder> CreateRecorder { get; init; } = () => new VoiceAudioRecorder();
     public DougongDesktop.App.Services.WorkspaceDesktop Desktop { get; init; } = new();
     public Action? Reconnect { get; init; }
@@ -111,7 +112,7 @@ public sealed class AwAApplication : Application
     {
         Extensions.Attach(workspace);
         Extensions.Reload(Preferences.PluginDirectory);
-        return new ConversationWorkspacePage { Mounted = MountWorkspace, Desktop = Desktop, Model = workspace, CreateRecorder = CreateRecorder, Reconnect = Reconnect, Preferences = Preferences, Extensions = Extensions };
+        return new ConversationWorkspacePage { Mounted = MountWorkspace, NotificationOverride = NotificationOverride, Desktop = Desktop, Model = workspace, CreateRecorder = CreateRecorder, Reconnect = Reconnect, Preferences = Preferences, Extensions = Extensions };
     }
 
     public void ConfigureHost(UIHost host, IAppearancePreference? preference, IReducedMotionPreference? reducedMotion = null)
